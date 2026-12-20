@@ -67,6 +67,8 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Мониторинг' })).toBeVisible()
     await expect(page.locator('.project-title')).toHaveCount(0)
     await expect(page.locator('.current-user')).toContainText('root')
+    await expect(sidebar).not.toContainText('Этап 1')
+    await expect(page.locator('.sidebar-version')).toHaveCount(0)
 
     // В верхней панели пользователь слева, кнопка выхода — справа.
     const topbarBox = await topbar.boundingBox()

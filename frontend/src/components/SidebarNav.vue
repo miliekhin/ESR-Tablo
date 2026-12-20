@@ -170,7 +170,6 @@ function handleSettingsClick(): void {
           <span class="theme-thumb"></span>
         </span>
       </button>
-      <p v-show="!collapsed" class="sidebar-version">ESR-3250 Табло · Этап 1</p>
     </div>
   </aside>
 </template>
@@ -499,14 +498,6 @@ function handleSettingsClick(): void {
   background: var(--on-accent);
 }
 
-.sidebar-version {
-  margin: 8px 10px 0;
-  color: var(--sidebar-muted);
-  font-size: 10.5px;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
 /* ---------- Свёрнутая боковая панель ---------- */
 
 .sidebar.is-collapsed {
@@ -522,10 +513,9 @@ function handleSettingsClick(): void {
 .sidebar.is-collapsed .nav-label,
 .sidebar.is-collapsed .nav-caption,
 .sidebar.is-collapsed .nav-chevron,
-.sidebar.is-collapsed .submenu,
-.sidebar.is-collapsed .theme-copy,
-.sidebar.is-collapsed .theme-switch,
-.sidebar.is-collapsed .sidebar-version {
+  .sidebar.is-collapsed .submenu,
+  .sidebar.is-collapsed .theme-copy,
+  .sidebar.is-collapsed .theme-switch {
   display: none;
 }
 
@@ -580,10 +570,9 @@ function handleSettingsClick(): void {
 
   .sidebar.is-collapsed .brand-copy,
   .sidebar.is-collapsed .nav-label,
-  .sidebar.is-collapsed .nav-chevron,
-  .sidebar.is-collapsed .theme-copy,
-  .sidebar.is-collapsed .theme-switch,
-  .sidebar.is-collapsed .sidebar-version {
+    .sidebar.is-collapsed .nav-chevron,
+    .sidebar.is-collapsed .theme-copy,
+    .sidebar.is-collapsed .theme-switch {
     display: initial;
   }
 
