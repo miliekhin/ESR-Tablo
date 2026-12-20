@@ -209,7 +209,7 @@ async function submit(): Promise<void> {
               required
               autofocus
               :aria-invalid="Boolean(errors.login)"
-              :aria-describedby="errors.login ? 'login-error' : 'login-hint'"
+              :aria-describedby="errors.login ? 'login-error' : undefined"
               :disabled="submitting"
               @blur="validateLogin"
               @input="errors.login = ''; clearServerError()"
@@ -217,7 +217,6 @@ async function submit(): Promise<void> {
             <p v-if="errors.login" id="login-error" class="field-error" role="alert">
               <AppIcon name="alert-circle" :size="14" />{{ errors.login }}
             </p>
-            <p v-else id="login-hint" class="field-hint">Для пользователей — email. Для суперадмина — root.</p>
           </div>
 
           <div class="field">

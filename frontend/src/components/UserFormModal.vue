@@ -329,7 +329,7 @@ const autocompletePassword = computed(() => 'new-password')
               <AppIcon name="alert-circle" :size="14" />
               <span>{{ errors.role }}</span>
             </p>
-            <p v-if="isSelf" class="field-hint">Нельзя изменить собственную роль. Это может сделать только root.</p>
+            <p v-if="isSelf" class="field-hint">Нельзя изменить собственную роль.</p>
           </div>
 
           <div v-if="form.role === 'user'" class="field">

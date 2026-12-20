@@ -254,6 +254,7 @@ class UserManagementTests(ApiTestMixin, TestCase):
         reserved = self.create_via_api(email=settings.ROOT_EMAIL.upper())
         self.assertEqual(reserved.status_code, 400)
         self.assertIn("email", reserved.json())
+        self.assertNotIn("суперадмин", str(reserved.json()).casefold())
         existing = self.create_via_api(email=self.admin.email.upper())
         self.assertEqual(existing.status_code, 400)
         self.assertIn("email", existing.json())

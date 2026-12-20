@@ -136,7 +136,7 @@ class UserWriteSerializer(serializers.Serializer):
             settings.ROOT_USERNAME.casefold(),
         }
         if email.casefold() in reserved:
-            raise serializers.ValidationError("Этот email зарезервирован для суперадмина.")
+            raise serializers.ValidationError("Этот email зарезервирован. Укажите другой адрес.")
         queryset = User.objects.filter(email__iexact=email)
         if self.instance is not None:
             queryset = queryset.exclude(pk=self.instance.pk)

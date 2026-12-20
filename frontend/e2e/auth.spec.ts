@@ -11,6 +11,9 @@ test.describe('Аутентификация, макет и темы', () => {
     expect(new URL(page.url()).searchParams.get('redirect')).toBe('/hosts')
     await expect(page.getByRole('heading', { name: 'С возвращением' })).toBeVisible()
     await expect(page.locator('.showcase')).toContainText('ESR-3250')
+    await expect(page.locator('body')).not.toContainText(/суперадмин/i)
+    await expect(page.locator('#login-hint')).toHaveCount(0)
+    await screenshot(page, 'login-desktop')
 
     // Пустая форма не отправляется: оба поля подсвечиваются, фокус — на первом.
     let loginRequests = 0
@@ -69,6 +72,7 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(page.locator('.current-user')).toContainText('root')
     await expect(sidebar).not.toContainText('Этап 1')
     await expect(page.locator('.sidebar-version')).toHaveCount(0)
+    await expect(page.locator('body')).not.toContainText(/суперадмин/i)
 
     // В верхней панели пользователь слева, кнопка выхода — справа.
     const topbarBox = await topbar.boundingBox()

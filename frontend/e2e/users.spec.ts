@@ -60,6 +60,31 @@ async function fillNewUser(
   await dialog.locator('#user-password').fill(password)
 }
 
+async function searchUsers(target: Page, query: string): Promise<void> {
+  const search = target.locator('#users-search')
+  const responsePromise = target.waitForResponse((response) => {
+    if (response.request().method() !== 'GET') return false
+    const url = new URL(response.url())
+    return (
+      url.pathname === '/api/users/' &&
+      url.searchParams.get('search') === query &&
+      (url.searchParams.get('role') ?? '') === '' &&
+      (url.searchParams.get('status') ?? '') === '' &&
+      url.searchParams.get('page') === '1'
+    )
+  })
+  await search.fill(query)
+  await expect(search).toHaveValue(query)
+  expect((await responsePromise).ok()).toBe(true)
+  await expect(target.locator('.users-panel')).toHaveAttribute('aria-busy', 'false')
+}
+
+// The local stand may contain real accounts. Scope all assertions and screenshots
+// to QA accounts created by this suite and never delete or capture user data.
+async function scopeToQaUsers(target: Page): Promise<void> {
+  await searchUsers(target, QA_PREFIX)
+}
+
 test.describe.configure({ mode: 'serial' })
 
 test.describe('Пользователи: управление доступом', () => {
@@ -86,16 +111,32 @@ test.describe('Пользователи: управление доступом',
     }
   })
 
-  test('пустой список, клиентская валидация, создание пользователя и администратора, защита root', async () => {
+  test('список и валидация, создание пользователя и администратора, защита root', async () => {
     await page.goto('/settings/users')
     await expect(page.getByRole('heading', { level: 1, name: 'Пользователи' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'Пока нет пользователей' })).toBeVisible()
-    await expect(page.locator('.users-table')).toHaveCount(0)
-    await expect(page.locator('.users-panel')).toContainText('Список пользователей пуст')
     await expect(page.locator('body')).not.toContainText('root@root.root')
+    await expect(page.locator('body')).not.toContainText(/суперадмин/i)
+    await expect(page.locator('.panel-note')).toHaveCount(0)
     await expect(page.locator('.page-header').getByRole('button', { name: 'Добавить пользователя' })).toBeVisible()
-    await expect(page.locator('.state-actions').getByRole('button', { name: 'Добавить пользователя' })).toBeVisible()
-    await screenshot(page, 'users-desktop')
+
+    // На локальном стенде могут быть реальные пользователи. Проверку пустого
+    // состояния и его снимок выполняем только для действительно пустой базы.
+    const emptyHeading = page.getByRole('heading', { name: 'Пока нет пользователей' })
+    const anyUserRow = page.locator('.users-table tbody tr')
+    await expect
+      .poll(async () => (await anyUserRow.count()) > 0 || (await emptyHeading.isVisible()))
+      .toBe(true)
+    if (await emptyHeading.isVisible()) {
+      await expect(page.locator('.users-table')).toHaveCount(0)
+      await expect(page.locator('.users-panel')).toContainText('Список пользователей пуст')
+      await expect(page.locator('.state-actions').getByRole('button', { name: 'Добавить пользователя' })).toBeVisible()
+      await screenshot(page, 'users-empty')
+    }
+
+    // Дальше работаем только с тестовыми учётными записями: поиск по QA_PREFIX
+    // исключает реальные аккаунты из проверок и скриншотов.
+    await scopeToQaUsers(page)
+    await expect(anyUserRow).toHaveCount(0)
 
     // Открытие пустой формы: фокус на первом поле.
     let dialog = await openCreateDialog(page)
@@ -207,6 +248,7 @@ test.describe('Пользователи: управление доступом',
 
   test('редактирование пользователя без смены пароля и назначение разделов', async () => {
     await page.goto('/settings/users')
+    await scopeToQaUsers(page)
     await expect(page.locator('.users-table tbody tr')).toHaveCount(2)
 
     const row = regularRow(page, USER_EMAIL)
@@ -328,6 +370,7 @@ test.describe('Пользователи: управление доступом',
     await expect(sidebar.getByRole('link', { name: 'Пользователи', exact: true })).toBeVisible()
     await sidebar.getByRole('link', { name: 'Пользователи', exact: true }).click()
     await expect(page).toHaveURL(/\/settings\/users$/)
+    await scopeToQaUsers(page)
     await expect(page.locator('.users-table tbody tr')).toHaveCount(2)
 
     // Собственную запись нельзя отключить или удалить, а роль — изменить.
@@ -370,6 +413,9 @@ test.describe('Пользователи: управление доступом',
       await expect(dialog.getByRole('heading', { name: 'Отключить пользователя?' })).toBeVisible()
       await expect(dialog).toContainText(USER_NEW_NAME)
       await expect(dialog).toContainText('все его активные сессии будут завершены')
+      // Дожидаемся завершения анимации модального окна перед снимком для документации.
+      await expect(dialog).toHaveCSS('opacity', '1')
+      await page.waitForTimeout(260)
       await screenshot(page, 'user-disable-confirm', false)
       const disableResponse = page.waitForResponse(
         (response) =>
@@ -400,11 +446,14 @@ test.describe('Пользователи: управление доступом',
       )
 
       // Поиск и фильтры работают по списку.
-      await page.locator('#users-search').fill('Сотрудник')
+      await searchUsers(page, 'Сотрудник')
       await expect(page.locator('.users-table tbody tr')).toHaveCount(1)
       await expect(regularRow(page, USER_EMAIL_NEW)).toBeVisible()
       await expect(page.locator('#users-search')).toHaveValue('Сотрудник')
       await page.getByRole('button', { name: 'Очистить поиск' }).click()
+      await expect(page.locator('#users-search')).toHaveValue('')
+      await expect(regularRow(page, USER_EMAIL_NEW)).toBeVisible()
+      await scopeToQaUsers(page)
       await expect(page.locator('.users-table tbody tr')).toHaveCount(2)
 
       await page.locator('#filter-status').selectOption('inactive')
@@ -414,9 +463,12 @@ test.describe('Пользователи: управление доступом',
       await expect(page.locator('.users-table tbody tr')).toHaveCount(0)
       await expect(page.getByRole('heading', { name: 'Пользователи не найдены' })).toBeVisible()
       await page.getByRole('button', { name: 'Сбросить фильтры', exact: true }).click()
-      await expect(page.locator('.users-table tbody tr')).toHaveCount(2)
+      await expect(page.locator('#users-search')).toHaveValue('')
       await expect(page.locator('#filter-status')).toHaveValue('')
       await expect(page.locator('#filter-role')).toHaveValue('')
+      await expect(regularRow(page, USER_EMAIL_NEW)).toBeVisible()
+      await scopeToQaUsers(page)
+      await expect(page.locator('.users-table tbody tr')).toHaveCount(2)
 
       // Включение возвращает доступ с прежним паролем и разделами.
       await regularRow(page, USER_EMAIL_NEW)

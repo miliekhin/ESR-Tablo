@@ -555,7 +555,7 @@ onBeforeUnmount(() => {
           <div class="table-scroll">
             <table class="users-table">
               <caption class="sr-only">
-                Зарегистрированные пользователи ESR-3250 Табло. Суперадминистратор root не отображается.
+                Зарегистрированные пользователи ESR-3250 Табло.
               </caption>
               <thead>
                 <tr>
@@ -761,14 +761,6 @@ onBeforeUnmount(() => {
         </footer>
       </template>
     </section>
-
-    <p class="panel-note">
-      <AppIcon name="lock" :size="14" />
-      <span>
-        Суперадминистратор <code>root</code> задаётся в <code>.env</code>, не отображается в списке и не
-        управляется из интерфейса.
-      </span>
-    </p>
 
     <UserFormModal
       v-if="formOpen"
@@ -1442,32 +1434,6 @@ onBeforeUnmount(() => {
   flex: none;
 }
 
-.panel-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-top: 13px;
-  padding: 0 4px;
-  color: var(--text-3);
-  font-size: 12px;
-  line-height: 1.55;
-}
-
-.panel-note svg {
-  margin-top: 1px;
-  flex: none;
-}
-
-.panel-note code {
-  padding: 1px 5px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--surface);
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-
 @media (max-width: 900px) {
   .search-box {
     max-width: none;
@@ -1661,9 +1627,6 @@ onBeforeUnmount(() => {
     display: none;
   }
 
-  .panel-note {
-    padding: 0 2px;
-  }
 }
 
 @media (max-width: 380px) {
