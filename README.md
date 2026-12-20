@@ -287,17 +287,19 @@ JWT и публичного API-ключа нет: SPA и API работают �
 
 - Реальный Eltex ESR-3250 и его API/SSH/SNMP не подключены; разделы-заглушки не собирают данные.
 - Нет самостоятельной регистрации, сброса пароля по email и журнала аудита действий — по условиям этапа.
-- Нет автоматического CI в GitLab: проект можно сразу добавить в репозиторий GitLab.
+- Автоматический CI пока не настроен: проект можно сразу добавить в репозиторий GitHub.
 
-Подготовка репозитория GitLab (выполняется там, где установлен Git и есть доступ к вашему GitLab):
+Публикация на GitHub (для аутентификации используйте personal access token или Git Credential Manager;
+не вставляйте токен в URL удалённого репозитория):
 
 ```bash
 git init
 git add .
 git commit -m "feat: ESR-3250 Табло — первый этап"
 git branch -M main
-git remote add origin https://gitlab.example.ru/<namespace>/esr3250-tablo.git
+git remote add origin https://github.com/<username>/esr-tablo.git
 git push -u origin main
 ```
 
-Перед коммитом убедитесь, что `.env` не добавлен в индекс (он указан в `.gitignore`).
+Перед коммитом убедитесь, что `.env` и файлы ключей (`*.key`, `*.pem`) не добавлены в индекс:
+они указаны в `.gitignore`.

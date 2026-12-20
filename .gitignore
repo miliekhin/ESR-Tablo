@@ -3,6 +3,12 @@
 .env.*
 !.env.example
 
+# Ключи и сертификаты — никогда не коммитить
+*.key
+*.pem
+*.p12
+*.pfx
+
 # Python
 __pycache__/
 *.py[cod]
