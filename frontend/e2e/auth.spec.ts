@@ -116,6 +116,10 @@ test.describe('Аутентификация, макет и темы', () => {
     // Смена темы находится внизу боковой панели, применяется и запоминается.
     const themeToggle = sidebar.locator('.theme-toggle')
     await expect(themeToggle).toBeVisible()
+    await expect(themeToggle).toHaveText('')
+    await expect(themeToggle.locator('.theme-icon')).toBeVisible()
+    await expect(themeToggle.locator('.theme-switch')).toBeVisible()
+    await expect(themeToggle.locator('.theme-copy, .theme-label, .theme-hint')).toHaveCount(0)
     expect((await themeToggle.boundingBox())!.y).toBeGreaterThan(
       (await usersLink.boundingBox())!.y + 100,
     )

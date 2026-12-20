@@ -39,7 +39,6 @@ const visibleSections = computed(() => sections.filter((item) => auth.canAccess(
 const settingsOpen = ref(true)
 const inSettings = computed(() => route.name === 'settings-users')
 const isDark = computed(() => theme.theme === 'dark')
-const themeActionLabel = computed(() => (isDark.value ? 'Светлая тема' : 'Тёмная тема'))
 const themeAriaLabel = computed(() =>
   isDark.value ? 'Включить светлую тему' : 'Включить тёмную тему',
 )
@@ -162,10 +161,6 @@ function handleSettingsClick(): void {
         @click="theme.toggle()"
       >
         <span class="theme-icon"><AppIcon :name="isDark ? 'sun' : 'moon'" :size="19" /></span>
-        <span class="theme-copy">
-          <span class="theme-label">{{ themeActionLabel }}</span>
-          <span class="theme-hint">{{ isDark ? 'Тёмное оформление' : 'Светлое оформление' }}</span>
-        </span>
         <span class="theme-switch" :class="{ on: isDark }" aria-hidden="true">
           <span class="theme-thumb"></span>
         </span>
@@ -414,6 +409,7 @@ function handleSettingsClick(): void {
 .theme-toggle {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   width: 100%;
   min-height: 54px;
@@ -442,30 +438,6 @@ function handleSettingsClick(): void {
   border-radius: 10px;
   background: var(--sidebar-hover);
   color: var(--sidebar-text);
-}
-
-.theme-copy {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  line-height: 1.3;
-}
-
-.theme-label {
-  color: var(--sidebar-text);
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.theme-hint {
-  margin-top: 1px;
-  color: var(--sidebar-muted);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .theme-switch {
@@ -513,9 +485,8 @@ function handleSettingsClick(): void {
 .sidebar.is-collapsed .nav-label,
 .sidebar.is-collapsed .nav-caption,
 .sidebar.is-collapsed .nav-chevron,
-  .sidebar.is-collapsed .submenu,
-  .sidebar.is-collapsed .theme-copy,
-  .sidebar.is-collapsed .theme-switch {
+.sidebar.is-collapsed .submenu,
+.sidebar.is-collapsed .theme-switch {
   display: none;
 }
 
@@ -570,14 +541,9 @@ function handleSettingsClick(): void {
 
   .sidebar.is-collapsed .brand-copy,
   .sidebar.is-collapsed .nav-label,
-    .sidebar.is-collapsed .nav-chevron,
-    .sidebar.is-collapsed .theme-copy,
-    .sidebar.is-collapsed .theme-switch {
+  .sidebar.is-collapsed .nav-chevron,
+  .sidebar.is-collapsed .theme-switch {
     display: initial;
-  }
-
-  .sidebar.is-collapsed .theme-copy {
-    display: flex;
   }
 
   .sidebar.is-collapsed .nav-caption {
@@ -601,7 +567,7 @@ function handleSettingsClick(): void {
   }
 
   .sidebar.is-collapsed .theme-toggle {
-    justify-content: flex-start;
+    justify-content: space-between;
     padding: 7px 10px;
   }
 
