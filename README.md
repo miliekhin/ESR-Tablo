@@ -1,0 +1,303 @@
+# ESR-3250 Табло
+
+Веб-интерфейс для управления доступом и будущего мониторинга роутера Eltex ESR-3250.
+Первый этап реализует оболочку приложения, аутентификацию, роли, адаптивный интерфейс,
+светлую и тёмную темы и полноценное управление пользователями.
+
+> Название проекта в интерфейсе: **ESR-3250 Табло**. Доступ к реальному роутеру на
+> первом этапе не используется: разделы «Мониторинг», «Хосты», «Туннели» и «Маршруты»
+> показывают состояние «Находится в разработке».
+
+## Возможности первого этапа
+
+- Страница входа с валидацией логина и пароля, показом/скрытием пароля и возвратом на
+  запрошенный защищённый маршрут после входа.
+- Роли **Пользователь** и **Администратор**, а также виртуальный суперадмин **root** из `.env`.
+  root не хранится в базе и не отображается в списке пользователей.
+- Раздел «Настройки → Пользователи» только для администраторов: создание, изменение,
+  отключение, включение и удаление пользователей; поиск, фильтры по роли и статусу, пагинация.
+- Для роли «Пользователь» администратор выбирает доступные разделы из «Мониторинг», «Хосты»,
+  «Туннели», «Маршруты». Раздел «Настройки» для этой роли всегда скрыт и недоступен по прямому URL.
+- Защита от опасных действий над собственной учётной записью: нельзя изменить себе роль,
+  отключить или удалить себя. Отключение пользователя завершает его активные сессии.
+- Сворачиваемая боковая панель, кнопка смены темы в её нижней части, отдельная мобильная
+  навигация-шторка, адаптивные таблицы и формы (на телефоне форма открывается как bottom sheet).
+- Сохранение выбранной темы и состояния боковой панели в `localStorage`.
+- Сессионная аутентификация на cookie, CSRF-защита, проверка прав на каждом API-запросе.
+
+### Скриншоты
+
+| Вход | Мониторинг |
+| --- | --- |
+| ![Страница входа](artifacts/screenshots/login-desktop.png) | ![Раздел «Мониторинг»](artifacts/screenshots/monitoring-desktop.png) |
+
+| Список пользователей | Форма пользователя |
+| --- | --- |
+| ![Список пользователей](artifacts/screenshots/users-list.png) | ![Форма создания пользователя](artifacts/screenshots/user-form.png) |
+
+| Тёмная тема | Мобильная навигация |
+| --- | --- |
+| ![Тёмная тема](artifacts/screenshots/theme-dark-desktop.png) | ![Мобильная навигация](artifacts/screenshots/mobile-navigation.png) |
+
+Дополнительные снимки: `artifacts/screenshots/user-form-mobile.png`,
+`artifacts/screenshots/user-disable-confirm.png`, `artifacts/screenshots/users-desktop.png`.
+
+## Стек
+
+- **Frontend:** Vue 3, Vue Router, Pinia, TypeScript, Vite.
+- **Backend:** Python 3.12, Django 5.2, Django REST Framework, Gunicorn.
+- **База данных:** PostgreSQL 16.
+- **Инфраструктура:** Docker Compose; frontend раздаётся Nginx, API проксируется через `/api/`
+  на одном origin (CORS не требуется).
+- **Тестирование:** Django TestCase (25 API-тестов), Playwright (7 E2E-тестов в Chromium/Edge).
+
+## Быстрый старт (Docker)
+
+Требования: Docker Engine 24+ с плагином Docker Compose v2.
+
+```bash
+cp .env.example .env
+```
+
+Откройте `.env` и замените все значения-заглушки. Для генерации секретов:
+
+```bash
+openssl rand -base64 48   # DJANGO_SECRET_KEY
+openssl rand -base64 24   # ROOT_PASSWORD
+openssl rand -base64 24   # POSTGRES_PASSWORD
+```
+
+Минимальные правила для локального запуска:
+
+- `ROOT_PASSWORD` — не короче 8 символов; это пароль входа суперадмина.
+- `POSTGRES_PASSWORD` — пароль пользователя БД (используется только внутри compose-сети).
+- `DJANGO_SECRET_KEY` — случайная строка длиной 32+ символа.
+- `DJANGO_ALLOWED_HOSTS` и `DJANGO_CSRF_TRUSTED_ORIGINS` должны содержать ваш домен/адрес и порт.
+- `ROOT_USERNAME=root`, `ROOT_FULL_NAME=root`, `ROOT_EMAIL=root@root.root` уже заданы по умолчанию.
+
+Запуск:
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+Откройте <http://localhost:8080> и войдите как `root` с паролем из `ROOT_PASSWORD`.
+Первый администратор создаётся через интерфейс root: «Настройки → Пользователи → Добавить пользователя».
+Обычные пользователи также создаются только администратором или root.
+
+Полезные команды:
+
+```bash
+docker compose logs -f backend      # логи API
+docker compose down                 # остановить; данные PostgreSQL сохраняются
+docker compose down -v              # остановить и удалить том БД (необратимо)
+docker compose up -d --build        # пересобрать и перезапустить после изменений
+```
+
+При старте backend автоматически применяет миграции Django (`entrypoint.sh`). Пароли
+пользователей хранятся только в виде хешей.
+
+## Переменные окружения
+
+| Переменная | Назначение | Пример / значение по умолчанию |
+| --- | --- | --- |
+| `DJANGO_SECRET_KEY` | Ключ подписи Django; обязателен, 32+ случайных символа вне DEBUG | — |
+| `DJANGO_DEBUG` | Режим отладки; в production `0` | `0` |
+| `DJANGO_ALLOWED_HOSTS` | Разрешённые `Host` через запятую | `localhost,127.0.0.1` |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | Origin с протоколом и портом через запятую | `http://localhost:8080,http://127.0.0.1:8080` |
+| `DJANGO_SECURE_COOKIES` | Только HTTPS-cookie; включайте за TLS | `0` |
+| `ROOT_USERNAME` | Логин суперадмина | `root` |
+| `ROOT_PASSWORD` | Пароль суперадмина; минимум 8 символов | — |
+| `ROOT_FULL_NAME` | ФИО суперадмина | `root` |
+| `ROOT_EMAIL` | Email суперадмина; зарезервирован | `root@root.root` |
+| `POSTGRES_DB` | Имя базы | `tablo` |
+| `POSTGRES_USER` | Пользователь PostgreSQL | `tablo` |
+| `POSTGRES_PASSWORD` | Пароль PostgreSQL | — |
+| `HTTP_PORT` | Порт frontend на хосте | `8080` |
+| `BACKEND_PORT` | Порт API на loopback (`127.0.0.1`) для разработки | `8000` |
+
+`.env` исключён из Git. Не коммитьте реальные секреты. Изменение любого из `ROOT_*`
+параметров делает недействительными существующие сессии root и требует перезапуска backend:
+`docker compose up -d --force-recreate backend`.
+
+## Развёртывание на Ubuntu Server
+
+1. Установите Docker Engine и плагин Compose (официальная инструкция Docker для Ubuntu).
+2. Склонируйте репозиторий, например в `/opt/esr3250-tablo`, и создайте `.env` из `.env.example`.
+3. Для работы через домен с HTTPS укажите:
+
+   ```dotenv
+   DJANGO_ALLOWED_HOSTS=tablo.example.ru
+   DJANGO_CSRF_TRUSTED_ORIGINS=https://tablo.example.ru
+   DJANGO_SECURE_COOKIES=1
+   HTTP_PORT=8080
+   ```
+
+4. Установите Nginx на хост и разместите конфигурацию по образцу
+   [`deploy/nginx/tablo.conf.example`](deploy/nginx/tablo.conf.example): замените домен и пути
+   к TLS-сертификатам, затем выполните `nginx -t` и `systemctl reload nginx`. Пример
+   проксирует весь трафик на `127.0.0.1:8080`, поэтому API и SPA остаются на одном origin.
+5. Закройте внешний доступ к порту `8080` файрволом (например, UFW: разрешите только 22, 80, 443).
+   Backend опубликован только на `127.0.0.1:8000` и наружу не доступен.
+6. Запустите стек: `docker compose up -d --build`. Контейнеры имеют `restart: unless-stopped`,
+   тома БД и healthcheck-проверки. Проверьте: `docker compose ps` и `curl -I https://tablo.example.ru`.
+
+Обновление: `git pull`, затем `docker compose up -d --build`. Перед обновлением сделайте резервную
+копию тома PostgreSQL, если в системе уже есть пользователи.
+
+## Локальная разработка без пересборки frontend
+
+Frontend можно запустить в dev-режиме Vite с горячей перезагрузкой, а backend и PostgreSQL — в Docker:
+
+```bash
+docker compose up -d db backend
+cd frontend
+npm ci
+npm run dev
+```
+
+Vite откроется на <http://localhost:5173> и проксирует `/api` на `http://127.0.0.1:8000`.
+Для dev-режима задайте в `.env` `DJANGO_DEBUG=1`; при DEBUG Django автоматически разрешает
+CSRF-origin `http://localhost:5173` и `http://127.0.0.1:5173`. После правок backend пересоберите:
+`docker compose up -d --build backend`. После изменения моделей создайте и закоммитьте миграцию:
+`docker compose exec backend python manage.py makemigrations accounts`.
+
+## Тесты и проверки
+
+### Backend
+
+```bash
+docker compose up -d --build
+docker compose exec -T backend python manage.py test accounts --verbosity=1
+```
+
+Покрываются вход/выход и CSRF, root, ограничения ролей и разделов, CRUD пользователей,
+валидация, самозащита администратора, инвалидация сессий, пагинация и фильтры.
+
+### Frontend
+
+```bash
+cd frontend
+npm ci
+npm run typecheck
+npm run build
+npx playwright install chromium     # один раз, если браузер Playwright ещё не установлен
+npm run test:e2e
+```
+
+E2E-тесты работают против **уже запущенного** стека (`http://127.0.0.1:8080`) и требуют root-доступ
+из локального `.env`. По умолчанию Playwright запускает Chromium; на Windows можно использовать
+установленный Edge:
+
+```powershell
+$env:PW_CHANNEL = 'msedge'
+npm run test:e2e
+```
+
+Тесты создают и удаляют только пользователей с префиксом `qa.tablo.`; **не запускайте их против
+production-базы**. Для другого адреса стенда задайте `E2E_BASE_URL`. Отчёт: `frontend/playwright-report/index.html`.
+Скриншоты для документации перезаписываются в `artifacts/screenshots/`.
+
+## Роли и доступ
+
+| Возможность | root | Администратор | Пользователь |
+| --- | --- | --- | --- |
+| Вход по логину/паролю | да (`root` или `ROOT_EMAIL`) | по email | по email |
+| Видеть «Мониторинг», «Хосты», «Туннели», «Маршруты» | все | все | только выбранные админом |
+| Видеть «Настройки → Пользователи» | да | да | нет, всегда скрыто |
+| Создавать/изменять/отключать/удалять пользователей | да | да | нет, API отвечает 403 |
+| Менять собственную роль/отключать/удалять себя | — | запрещено | нет доступа |
+| Отображаться в списке пользователей | нет | да | да |
+
+root задаётся только переменными окружения, в таблице `accounts_user` отсутствует.
+Регистрации через публичную форму нет: новых пользователей создаёт только администратор или root.
+
+## API
+
+Базовый префикс — `/api/`. Все ответы и тела запросов — JSON. Аутентификация — сессионная cookie
+`tablo_session`; для методов, изменяющих данные, нужен заголовок `X-CSRFToken` (значение cookie
+`csrftoken`). `GET /api/auth/me/` заодно устанавливает CSRF-cookie.
+
+| Метод | Путь | Доступ | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/api/health/` | без входа | Проверка приложения и соединения с БД; `200 {"status":"ok"}` или `503` |
+| `GET` | `/api/auth/me/` | любой | Текущий пользователь `{user}` или `401`; выдаёт CSRF-cookie |
+| `POST` | `/api/auth/login/` | без входа | `{login, password}` → `{user}`, сессия и ротация CSRF; неверные данные → `401` |
+| `POST` | `/api/auth/logout/` | любой | Завершение сессии, `204` |
+| `GET` | `/api/users/` | админ/root | Список: `search`, `role=user\|admin`, `status=active\|inactive`, `page`, `page_size` (1–100, по умолчанию 8) |
+| `POST` | `/api/users/` | админ/root | Создание: `full_name`, `email`, `role`, `password`, `allowed_sections` → `201 {user}` |
+| `PATCH` | `/api/users/{uuid}/` | админ/root | Частичное изменение; `password` необязателен. Свою роль изменить нельзя |
+| `DELETE` | `/api/users/{uuid}/` | админ/root | Удаление, `204`; себя удалить нельзя |
+| `POST` | `/api/users/{uuid}/disable/` | админ/root | Отключить и завершить сессии; себя отключить нельзя |
+| `POST` | `/api/users/{uuid}/enable/` | админ/root | Включить снова; старый пароль снова действует |
+
+Поля пользователя в ответах: `id` (UUID), `full_name`, `email`, `role`, `allowed_sections`,
+`is_active`, `created_at`, `updated_at`. Пароль и внутренний `session_version` никогда не возвращаются.
+Для администратора `allowed_sections` всегда содержит все четыре раздела; для обычного пользователя —
+только реально назначенные. API принимает только четыре перечисленных раздела: `settings` и
+неизвестные значения отклоняются валидацией.
+Ответ списка: `{count, page, page_size, total_pages, results}`.
+
+Ошибки валидации имеют вид `{"field": ["сообщение"]}`; общие ошибки — `{"detail": "..."}`.
+JWT и публичного API-ключа нет: SPA и API работают на одном origin, поэтому CORS не настроен.
+
+## Безопасность
+
+- Сессия Django в БД, cookie `HttpOnly`, `SameSite=Lax`; при HTTPS включайте `DJANGO_SECURE_COOKIES=1`.
+- CSRF-проверка включена для всех изменяющих запросов; после входа/выхода токен ротируется.
+- Пароли хешируются Django; действуют валидаторы длины (8+), распространённых/числовых паролей и
+  схожести с ФИО/email. Одинаково обрабатываются несуществующий email и неверный пароль.
+- Отключение, удаление и смена пароля увеличивают `session_version` — старые сессии перестают действовать.
+- root не хранится в БД, сравнивается за постоянное время, а отпечаток его параметров привязан к сессии.
+- Nginx отдаёт заголовки безопасности (CSP, `X-Frame-Options: DENY`, `nosniff`, Referrer-Policy,
+  Permissions-Policy).
+- Секреты — только в `.env`; пример без секретов — `.env.example`. Контейнер backend работает
+  не от root. В production отключайте `DJANGO_DEBUG` и используйте HTTPS reverse proxy.
+
+## Структура проекта
+
+```text
+.
+├── backend/
+│   ├── accounts/                 # приложение пользователей: модели, API, права, тесты, миграции
+│   ├── config/                   # настройки Django, urls, wsgi/asgi
+│   ├── Dockerfile, entrypoint.sh # Gunicorn, ожидание БД, migrate при старте
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   │   ├── api/http.ts           # fetch-клиент: CSRF, ошибки, 401
+│   │   ├── stores/               # auth, theme, toast (Pinia)
+│   │   ├── router/index.ts       # маршруты и guard-проверки доступа
+│   │   ├── layouts/AppLayout.vue # topbar, sidebar, мобильная шторка
+│   │   ├── components/           # SidebarNav, TopBar, UserFormModal, BaseModal, ConfirmDialog…
+│   │   ├── pages/                # LoginPage, UsersPage, SectionPage, NoAccessPage
+│   │   └── assets/styles/main.css
+│   ├── e2e/                      # Playwright-сценарии и вспомогательные функции
+│   ├── Dockerfile, nginx.conf    # сборка Vite → Nginx + прокси /api
+│   └── playwright.config.ts
+├── deploy/nginx/tablo.conf.example
+├── artifacts/screenshots/
+├── docker-compose.yml
+├── .env.example
+└── README.md
+```
+
+## Границы первого этапа и дальнейшая работа
+
+- Реальный Eltex ESR-3250 и его API/SSH/SNMP не подключены; разделы-заглушки не собирают данные.
+- Нет самостоятельной регистрации, сброса пароля по email и журнала аудита действий — по условиям этапа.
+- Нет автоматического CI в GitLab: проект можно сразу добавить в репозиторий GitLab.
+
+Подготовка репозитория GitLab (выполняется там, где установлен Git и есть доступ к вашему GitLab):
+
+```bash
+git init
+git add .
+git commit -m "feat: ESR-3250 Табло — первый этап"
+git branch -M main
+git remote add origin https://gitlab.example.ru/<namespace>/esr3250-tablo.git
+git push -u origin main
+```
+
+Перед коммитом убедитесь, что `.env` не добавлен в индекс (он указан в `.gitignore`).

@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import uuid
+
+from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
+from django.db import models
+
+from .sections import SECTION_ORDER, normalize_sections
+
+
+class UserManager(BaseUserManager):
+    use_in_migrations = True
+
+    def create_user(
+        self,
+        email: str,
+        full_name: str,
+        password: str | None = None,
+        **extra_fields,
+    ) -> "User":
+        if not email:
+            raise ValueError("Необходимо указать email.")
+        if not full_name or not full_name.strip():
+            raise ValueError("Необходимо указать ФИО.")
+        email = self.normalize_email(email).lower()
+        user = self.model(
+            email=email,
+            full_name=" ".join(full_name.split()),
+            **extra_fields,
+        )
+        user.set_password(password)
+        user.save(using=self._db)
+        return user
+
+
+class User(AbstractBaseUser):
+    class Role(models.TextChoices):
+        USER = "user", "Пользователь"
+        ADMIN = "admin", "Администратор"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    email = models.EmailField("Email", max_length=254, unique=True)
+    full_name = models.CharField("ФИО", max_length=200)
+    role = models.CharField(
+        "Роль",
+        max_length=16,
+        choices=Role.choices,
+        default=Role.USER,
+    )
+    # Хранимый перечень имеет смысл только для роли user. Для администратора
+    # effective_sections() всегда возвращает все разделы.
+    allowed_sections = models.JSONField("Доступные разделы", default=list, blank=True)
+    is_active = models.BooleanField("Активен", default=True)
+    created_at = models.DateTimeField("Создан", auto_now_add=True)
+    updated_at = models.DateTimeField("Обновлён", auto_now=True)
+    session_version = models.UUIDField(default=uuid.uuid4, editable=False)
+
+    objects = UserManager()
+
+    USERNAME_FIELD = "email"
+    REQUIRED_FIELDS = ["full_name"]
+
+    class Meta:
+        ordering = ("-created_at", "-email")
+        verbose_name = "Пользователь"
+        verbose_name_plural = "Пользователи"
+        indexes = [
+            models.Index(fields=["role", "is_active"], name="accounts_role_active_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.full_name} <{self.email}>"
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == self.Role.ADMIN
+
+    def effective_sections(self) -> list[str]:
+        if self.is_admin:
+            return list(SECTION_ORDER)
+        return normalize_sections(self.allowed_sections)
+
+    def save(self, *args, **kwargs):
+        # Страховка от обхода API: настройки нельзя сохранить как доступ
+        # обычного пользователя ни при каком сценарии.
+        if self.is_admin:
+            self.allowed_sections = []
+        else:
+            self.allowed_sections = normalize_sections(self.allowed_sections)
+        super().save(*args, **kwargs)
