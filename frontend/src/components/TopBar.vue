@@ -55,6 +55,9 @@ async function logout(): Promise<void> {
         <span class="user-avatar" aria-hidden="true">{{ initials }}</span>
         <span class="user-name">{{ auth.user.full_name }}</span>
       </div>
+    </div>
+
+    <div class="topbar-right">
       <button
         type="button"
         class="logout-button"
@@ -66,10 +69,6 @@ async function logout(): Promise<void> {
         <span v-if="loggingOut" class="spinner spinner-sm" aria-hidden="true"></span>
         <AppIcon v-else name="logout" :size="19" />
       </button>
-    </div>
-
-    <div class="topbar-right">
-      <span class="project-title">ESR-3250 Табло</span>
     </div>
   </header>
 </template>
@@ -156,7 +155,6 @@ async function logout(): Promise<void> {
   width: 36px;
   height: 36px;
   flex: none;
-  margin-left: 2px;
   border-radius: var(--radius-sm);
   color: var(--text-3);
   transition:
@@ -177,14 +175,6 @@ async function logout(): Promise<void> {
   display: flex;
   align-items: center;
   flex: none;
-}
-
-.project-title {
-  color: var(--text);
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.012em;
-  white-space: nowrap;
 }
 
 @media (max-width: 960px) {
@@ -216,11 +206,6 @@ async function logout(): Promise<void> {
     font-size: 13px;
   }
 
-  .project-title {
-    font-size: 13.5px;
-    letter-spacing: -0.01em;
-  }
-
   .mobile-menu-button {
     width: 34px;
     height: 34px;
@@ -228,10 +213,6 @@ async function logout(): Promise<void> {
 }
 
 @media (max-width: 380px) {
-  .project-title {
-    font-size: 12.5px;
-  }
-
   .user-name {
     max-width: 96px;
   }

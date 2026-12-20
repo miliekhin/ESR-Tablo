@@ -95,6 +95,7 @@ test.describe('Пользователи: управление доступом',
     await expect(page.locator('body')).not.toContainText('root@root.root')
     await expect(page.locator('.page-header').getByRole('button', { name: 'Добавить пользователя' })).toBeVisible()
     await expect(page.locator('.state-actions').getByRole('button', { name: 'Добавить пользователя' })).toBeVisible()
+    await screenshot(page, 'users-desktop')
 
     // Открытие пустой формы: фокус на первом поле.
     let dialog = await openCreateDialog(page)

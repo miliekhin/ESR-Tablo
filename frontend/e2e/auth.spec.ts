@@ -65,16 +65,17 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(sidebar).toBeVisible()
     await expect(sidebar).toHaveAttribute('aria-label', 'Боковая панель')
     await expect(page.getByRole('heading', { level: 1, name: 'Мониторинг' })).toBeVisible()
-    await expect(page.locator('.project-title')).toHaveText('ESR-3250 Табло')
+    await expect(page.locator('.project-title')).toHaveCount(0)
     await expect(page.locator('.current-user')).toContainText('root')
 
-    // В верхней панели пользователь слева, название проекта справа.
+    // В верхней панели пользователь слева, кнопка выхода — справа.
     const topbarBox = await topbar.boundingBox()
     const userBox = await page.locator('.current-user').boundingBox()
-    const titleBox = await page.locator('.project-title').boundingBox()
-    expect(topbarBox && userBox && titleBox).toBeTruthy()
-    expect(userBox!.x).toBeLessThan(titleBox!.x)
-    expect(titleBox!.x + titleBox!.width).toBeGreaterThan(topbarBox!.x + topbarBox!.width * 0.7)
+    const logoutBox = await topbar.getByRole('button', { name: 'Выйти из системы' }).boundingBox()
+    expect(topbarBox && userBox && logoutBox).toBeTruthy()
+    expect(userBox!.x).toBeLessThan(logoutBox!.x)
+    expect(logoutBox!.x + logoutBox!.width).toBeGreaterThan(topbarBox!.x + topbarBox!.width * 0.9)
+    await screenshot(page, 'monitoring-desktop')
 
     // Навигация по всем разделам и заглушки «Находится в разработке».
     const pages: Array<{ link: string; path: string; heading: string }> = [
@@ -161,8 +162,9 @@ test.describe('Мобильная версия', () => {
 
     const sidebar = page.locator('aside.sidebar')
     await expect(page.getByRole('button', { name: 'Открыть меню' })).toBeVisible()
-    await expect(page.locator('.project-title')).toHaveText('ESR-3250 Табло')
+    await expect(page.locator('.project-title')).toHaveCount(0)
     await expect(page.locator('.current-user')).toContainText('root')
+    await expect(page.locator('.topbar-right').getByRole('button', { name: 'Выйти из системы' })).toBeVisible()
     await expect(sidebar).not.toBeInViewport()
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(1)
