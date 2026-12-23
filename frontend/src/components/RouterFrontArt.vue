@@ -6,7 +6,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
  * Геометрия повторяет схему панели: круглый индикатор, группа разъёмов,
  * матрица 2×4 из мигающих индикаторов, экран и два вертикальных разъёма.
  * Контуры корпуса — 3 px; у каждого индикатора матрицы собственный
- * случайный интервал мигания 50–200 мс с чередованием жёлтого и зелёного.
+ * случайный интервал мигания 200–300 мс с чередованием жёлтого и зелёного.
  */
 const ledIndexes = [0, 1, 2, 3, 4, 5, 6, 7]
 
@@ -34,7 +34,7 @@ function scheduleLed(index: number): void {
       greenLeds.value[index] = !greenLeds.value[index]
       scheduleLed(index)
     },
-    50 + Math.random() * 150,
+    200 + Math.random() * 100,
   )
   timers.set(index, timer)
 }

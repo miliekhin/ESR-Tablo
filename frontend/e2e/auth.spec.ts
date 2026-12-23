@@ -51,7 +51,7 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(page.locator('.router-art [fill^="url("]')).toHaveCount(0)
 
     // Во время наблюдения каждый индикатор несколько раз меняет цвет.
-    // Заданный диапазон задержек 50–200 мс проверяется по коду компонента;
+    // Заданный диапазон задержек 200–300 мс проверяется по коду компонента;
     // здесь не ограничиваем верхнюю границу фактической доставки таймеров,
     // потому что она зависит от нагрузки на главный поток браузера.
     const blinkStats = await page.evaluate(
@@ -79,20 +79,20 @@ test.describe('Аутентификация, макет и темы', () => {
                   .map((event, index) => Math.round(event.at - events[index].at)),
               })),
             )
-          }, 900)
+          }, 1500)
         }),
     )
     const allowedLedColors = ['rgb(255, 209, 92)', 'rgb(78, 229, 159)']
     const allIntervals: number[] = []
     for (const led of blinkStats) {
-      expect(led.colors.length).toBeGreaterThanOrEqual(3)
+      expect(led.colors.length).toBeGreaterThanOrEqual(4)
       for (const color of led.colors) expect(allowedLedColors).toContain(color)
       for (let index = 1; index < led.colors.length; index++) {
         expect(led.colors[index]).not.toBe(led.colors[index - 1])
       }
-      expect(led.intervals.length).toBeGreaterThanOrEqual(2)
+      expect(led.intervals.length).toBeGreaterThanOrEqual(3)
       for (const interval of led.intervals) {
-        expect(interval).toBeGreaterThanOrEqual(30)
+        expect(interval).toBeGreaterThanOrEqual(150)
       }
       allIntervals.push(...led.intervals)
     }
