@@ -420,8 +420,9 @@ async function submit(): Promise<void> {
 }
 
 figure.showcase-router {
-  max-width: 680px;
-  margin: 12px auto 2px;
+  width: calc(100% + 56px);
+  max-width: 736px;
+  margin: 10px -28px 2px;
 }
 
 .showcase-points {
@@ -623,7 +624,6 @@ figure.showcase-router {
   }
 
   figure.showcase-router {
-    max-width: 548px;
     margin-top: 2px;
     margin-bottom: 0;
   }

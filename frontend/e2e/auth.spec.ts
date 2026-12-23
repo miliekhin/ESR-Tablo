@@ -13,12 +13,22 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(page.locator('.showcase')).toContainText('ESR-3250')
     await expect(page.locator('.router-art')).toHaveAttribute(
       'aria-label',
-      /индикаторов периодически мигают зелёным и жёлтым/,
+      /индикаторов одновременно мигают жёлтым и красным/,
     )
-    const ledAnimations = await page.locator('.router-art .ra-led').evaluateAll((nodes) =>
-      nodes.map((node) => node.getAnimations().filter((animation) => animation.playState === 'running').length),
-    )
-    expect(ledAnimations).toEqual([1, 1, 1, 1, 1, 1, 1, 1])
+    const leds = page.locator('.router-art .ra-led')
+    await expect(leds).toHaveCount(8)
+    const readLedColors = () =>
+      leds.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).fill))
+    const firstColors = await readLedColors()
+    expect(new Set(firstColors).size).toBe(1)
+    expect(['rgb(255, 209, 92)', 'rgb(255, 98, 98)']).toContain(firstColors[0])
+    await expect
+      .poll(async () => (await readLedColors())[0], { timeout: 2_000 })
+      .not.toBe(firstColors[0])
+    const nextColors = await readLedColors()
+    expect(new Set(nextColors).size).toBe(1)
+    expect(['rgb(255, 209, 92)', 'rgb(255, 98, 98)']).toContain(nextColors[0])
+    expect(nextColors[0]).not.toBe(firstColors[0])
     await expect(page.locator('body')).not.toContainText(/суперадмин/i)
     await expect(page.locator('#login-hint')).toHaveCount(0)
     await screenshot(page, 'login-desktop')
