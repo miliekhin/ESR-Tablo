@@ -13,6 +13,11 @@ RUN groupadd --system app \
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
+# ping нужен для проверки доступности роутера со страницы входа.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends iputils-ping \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --chown=app:app . .
 RUN chmod +x /app/entrypoint.sh
 

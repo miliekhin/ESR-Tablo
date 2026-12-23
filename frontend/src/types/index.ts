@@ -54,3 +54,11 @@ export interface RouterSettings {
 export interface RouterSettingsResponse {
   router: RouterSettings
 }
+
+export interface RouterAvailability {
+  available: boolean
+  router_address: string
+  ping_source: string
+  reason: 'reachable' | 'unreachable' | 'not_configured' | string
+  checked_at: string
+}

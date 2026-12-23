@@ -1,13 +1,22 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 /**
  * Плоская контурная иллюстрация фронтальной панели ESR-3250.
  * Геометрия повторяет схему панели: круглый индикатор, группа разъёмов,
  * матрица 2×4 из разъёмов с маленькими индикаторами, экран и два вертикальных
- * разъёма. Контуры корпуса — 3 px; левый индикатор каждого разъёма мигает
- * зелёным, правый — жёлтым, у каждого собственный случайный интервал 200–300 мс.
+ * разъёма. Контуры корпуса — 3 px. При доступном роутере левый индикатор
+ * каждого разъёма мигает зелёным, правый — жёлтым, у каждого собственный
+ * случайный интервал 200–300 мс. При недоступном роутере индикаторы погашены
+ * и не мигают, а круглый индикатор светится красным.
  */
+const props = withDefaults(
+  defineProps<{
+    available?: boolean | null
+  }>(),
+  { available: null },
+)
+
 const ledIndexes = [0, 1, 2, 3, 4, 5, 6, 7]
 
 const LED_X = 272
@@ -72,24 +81,38 @@ function scheduleLed(index: number): void {
 
 function startBlinking(): void {
   stopTimers()
+  lightsOn.value = initialLights()
+  if (props.available !== true || motionQuery?.matches) return
   for (const index of lightIndexes) scheduleLed(index)
 }
 
 function onMotionPreferenceChange(): void {
-  stopTimers()
-  lightsOn.value = initialLights()
-  if (!motionQuery?.matches) startBlinking()
+  startBlinking()
 }
 
 onMounted(() => {
   motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
   motionQuery.addEventListener('change', onMotionPreferenceChange)
-  if (!motionQuery.matches) startBlinking()
+  startBlinking()
 })
+
+watch(() => props.available, startBlinking)
 
 onBeforeUnmount(() => {
   stopTimers()
   motionQuery?.removeEventListener('change', onMotionPreferenceChange)
+})
+
+const artLabel = computed(() => {
+  const base =
+    'Упрощённая векторная панель Eltex ESR-3250: зелёный или красный круглый индикатор, экран и разъёмы; в матрице два на четыре восемь контурных разъёмов с маленькими индикаторами'
+  if (props.available === true) {
+    return `${base}; круглый индикатор светится зелёным, в каждом разъёме левый маленький индикатор мигает зелёным, правый — жёлтым, с индивидуальным случайным интервалом`
+  }
+  if (props.available === false) {
+    return `${base}; круглый индикатор светится красным, маленькие индикаторы погашены и не мигают`
+  }
+  return `${base}; доступность роутера проверяется`
 })
 </script>
 
@@ -97,7 +120,7 @@ onBeforeUnmount(() => {
   <figure
     class="router-art"
     role="img"
-    aria-label="Упрощённая векторная панель Eltex ESR-3250: зелёный круглый индикатор, экран и разъёмы; в матрице два на четыре восемь контурных разъёмов, внутри каждого левый маленький индикатор мигает зелёным, правый — жёлтым, с индивидуальным случайным интервалом"
+    :aria-label="artLabel"
   >
     <svg viewBox="0 0 820 206" aria-hidden="true" focusable="false">
       <defs>
@@ -145,8 +168,15 @@ onBeforeUnmount(() => {
           <rect class="ra-detail" x="554" y="96" width="24" height="45" rx="3" />
         </g>
 
-        <!-- Круглый индикатор: непрерывное зелёное свечение -->
-        <g class="ra-power-group">
+        <!-- Круглый индикатор: зелёный при доступном роутере, красный при недоступном -->
+        <g
+          class="ra-power-group"
+          :class="{
+            'is-available': available === true,
+            'is-unavailable': available === false,
+            'is-checking': available === null,
+          }"
+        >
           <circle class="ra-power-halo" cx="96" cy="122" r="18" />
           <circle class="ra-power" cx="96" cy="122" r="9.5" />
         </g>
@@ -166,7 +196,10 @@ onBeforeUnmount(() => {
               v-for="light in port.lights"
               :key="`light-${light.id}`"
               class="ra-led"
-              :class="[`ra-led--${light.tone}`, { 'is-on': lightsOn[light.id] }]"
+              :class="[
+                `ra-led--${light.tone}`,
+                { 'is-on': available === true && lightsOn[light.id] },
+              ]"
               :x="light.x"
               :y="light.y"
               :width="LED_LIGHT_SIZE"
@@ -211,14 +244,33 @@ onBeforeUnmount(() => {
 }
 
 .ra-power-halo {
-  fill: #4ee59f;
-  opacity: 0.16;
+  fill: #a8c6e3;
+  opacity: 0.1;
   filter: blur(4px);
 }
 
 .ra-power {
+  fill: #a8c6e3;
+}
+
+.ra-power-group.is-available .ra-power-halo {
+  fill: #4ee59f;
+  opacity: 0.16;
+}
+
+.ra-power-group.is-available .ra-power {
   fill: #4ee59f;
   filter: drop-shadow(0 0 4px rgba(78, 229, 159, 0.95)) drop-shadow(0 0 9px rgba(78, 229, 159, 0.5));
+}
+
+.ra-power-group.is-unavailable .ra-power-halo {
+  fill: #ff5d5d;
+  opacity: 0.18;
+}
+
+.ra-power-group.is-unavailable .ra-power {
+  fill: #ff5d5d;
+  filter: drop-shadow(0 0 4px rgba(255, 93, 93, 0.95)) drop-shadow(0 0 9px rgba(255, 93, 93, 0.45));
 }
 
 .ra-port-frame {

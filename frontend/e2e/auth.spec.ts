@@ -6,11 +6,31 @@ test.describe('Аутентификация, макет и темы', () => {
   test('защищённый маршрут ведёт на вход, неверный пароль отклоняется, после входа открывается запрошенный раздел', async ({
     page,
   }) => {
+    let routerAvailable = true
+    await page.route('**/api/router/availability/', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          available: routerAvailable,
+          router_address: '10.7.33.254',
+          ping_source: '172.18.0.2',
+          reason: routerAvailable ? 'reachable' : 'unreachable',
+          checked_at: new Date().toISOString(),
+        }),
+      })
+    })
+
     await page.goto('/hosts')
     await expect(page).toHaveURL(/\/login\?/)
     expect(new URL(page.url()).searchParams.get('redirect')).toBe('/hosts')
     await expect(page.getByRole('heading', { name: 'С возвращением' })).toBeVisible()
     await expect(page.locator('.showcase')).toContainText('ESR-3250')
+    const routerPing = page.locator('.router-ping')
+    await expect(routerPing).toHaveAttribute('data-state', 'available')
+    await expect(routerPing).toContainText(
+      'Роутер доступен: 10.7.33.254. Источник ping: 172.18.0.2',
+    )
     await expect(page.locator('.router-art')).toHaveAttribute(
       'aria-label',
       /левый маленький индикатор мигает зелёным, правый — жёлтым/,
@@ -153,6 +173,39 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(page.locator('body')).not.toContainText(/суперадмин/i)
     await expect(page.locator('#login-hint')).toHaveCount(0)
     await screenshot(page, 'login-desktop')
+
+    // Как только ping сообщает о недоступности, круглый индикатор краснеет,
+    // а все шестнадцать маленьких индикаторов гаснут и перестают мигать.
+    routerAvailable = false
+    await expect(routerPing).toHaveAttribute('data-state', 'unavailable', { timeout: 10_000 })
+    await expect(routerPing).toContainText(
+      'Роутер недоступен: 10.7.33.254. Источник ping: 172.18.0.2',
+    )
+    expect(await power.evaluate((node) => getComputedStyle(node).fill)).toBe('rgb(255, 93, 93)')
+    expect(await power.evaluate((node) => getComputedStyle(node).filter)).toMatch(/drop-shadow/)
+    await expect(page.locator('.router-art')).toHaveAttribute(
+      'aria-label',
+      /круглый индикатор светится красным, маленькие индикаторы погашены и не мигают/,
+    )
+    await expect(page.locator('.router-art .ra-led.is-on')).toHaveCount(0)
+    const unavailableFills = await leds.evaluateAll((nodes) =>
+      nodes.map((node) => getComputedStyle(node).fill),
+    )
+    expect(unavailableFills).toEqual(Array(16).fill('rgb(10, 33, 58)'))
+    await page.waitForTimeout(700)
+    await expect(page.locator('.router-art .ra-led.is-on')).toHaveCount(0)
+    await screenshot(page, 'login-router-unavailable')
+
+    // После восстановления доступности индикаторы снова начинают мигать.
+    routerAvailable = true
+    await expect(routerPing).toHaveAttribute('data-state', 'available', { timeout: 10_000 })
+    await expect(routerPing).toContainText(
+      'Роутер доступен: 10.7.33.254. Источник ping: 172.18.0.2',
+    )
+    expect(await power.evaluate((node) => getComputedStyle(node).fill)).toBe('rgb(78, 229, 159)')
+    await expect
+      .poll(() => page.locator('.router-art .ra-led.is-on').count(), { timeout: 5_000 })
+      .toBeGreaterThan(0)
 
     // Пустая форма не отправляется: оба поля подсвечиваются, фокус — на первом.
     let loginRequests = 0

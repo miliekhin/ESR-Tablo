@@ -26,6 +26,7 @@ from .authentication import (
 from .models import RouterSettings, User
 from .permissions import IsAdminPrincipal
 from .principals import Principal, principal_from_user, root_principal
+from .router_availability import get_router_availability
 from .serializers import (
     LoginSerializer,
     RouterSettingsSerializer,
@@ -309,3 +310,21 @@ class RouterSettingsView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response({"router": serializer.data})
+
+
+class RouterAvailabilityView(APIView):
+    """Публичный результат ping-проверки адреса роутера.
+
+    Нужен до входа в систему: страница логина показывает доступность роутера
+    и управляет анимацией его индикаторов. Настройки не создаёт и не меняет.
+    """
+
+    authentication_classes: list = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        router = RouterSettings.objects.filter(pk=1).only("address").first()
+        address = router.address if router is not None else ""
+        response = Response(get_router_availability(address))
+        response["Cache-Control"] = "no-store"
+        return response

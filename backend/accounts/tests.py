@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import json
+import socket
+import subprocess
+from unittest import mock
 
 from django.conf import settings
-from django.test import Client, TestCase
+from django.core.cache import cache
+from django.test import Client, TestCase, override_settings
 
-from .models import User
+from . import router_availability
+from .models import RouterSettings, User
 from .sections import SECTION_ORDER
 
 PASSWORD = "Secur3!Falcon-27"
@@ -602,3 +607,176 @@ class RouterSettingsTests(ApiTestMixin, TestCase):
             origin="https://evil.example",
         )
         self.assertEqual(wrong_origin.status_code, 403)
+
+
+class RouterAvailabilityTests(ApiTestMixin, TestCase):
+    """Публичная ping-проверка адреса роутера для страницы входа."""
+
+    url = "/api/router/availability/"
+
+    def setUp(self):
+        cache.clear()
+        self.client = Client(enforce_csrf_checks=True)
+        RouterSettings.objects.filter(pk=1).delete()
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_availability_is_public_and_handles_missing_address(self):
+        with (
+            mock.patch.object(
+                router_availability, "detect_ping_source", return_value="172.18.0.2"
+            ) as detect_source,
+            mock.patch.object(router_availability, "ping_router") as ping,
+        ):
+            response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertFalse(payload["available"])
+        self.assertEqual(payload["router_address"], "")
+        self.assertEqual(payload["ping_source"], "172.18.0.2")
+        self.assertEqual(payload["reason"], "not_configured")
+        self.assertTrue(payload["checked_at"])
+        self.assertEqual(response["Cache-Control"], "no-store")
+        ping.assert_not_called()
+        detect_source.assert_called_once_with("")
+
+    def test_availability_reports_reachable_router_and_caches_result(self):
+        RouterSettings.objects.create(pk=1, address="192.168.1.50")
+        with (
+            mock.patch.object(
+                router_availability, "detect_ping_source", return_value="172.18.0.2"
+            ) as source,
+            mock.patch.object(
+                router_availability, "ping_router", return_value=True
+            ) as ping,
+        ):
+            first = self.client.get(self.url)
+            second = self.client.get(self.url)
+
+        self.assertEqual(first.status_code, 200)
+        payload = first.json()
+        self.assertTrue(payload["available"])
+        self.assertEqual(payload["router_address"], "192.168.1.50")
+        self.assertEqual(payload["ping_source"], "172.18.0.2")
+        self.assertEqual(payload["reason"], "reachable")
+        self.assertTrue(payload["checked_at"])
+        self.assertEqual(second.json(), payload)
+        ping.assert_called_once_with("192.168.1.50")
+        source.assert_called_once_with("192.168.1.50")
+
+    def test_availability_reports_unreachable_router(self):
+        RouterSettings.objects.create(pk=1, address="192.0.2.1")
+        with (
+            mock.patch.object(
+                router_availability, "detect_ping_source", return_value="172.18.0.2"
+            ),
+            mock.patch.object(router_availability, "ping_router", return_value=False),
+        ):
+            response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertFalse(payload["available"])
+        self.assertEqual(payload["router_address"], "192.0.2.1")
+        self.assertEqual(payload["ping_source"], "172.18.0.2")
+        self.assertEqual(payload["reason"], "unreachable")
+        self.assertTrue(payload["checked_at"])
+
+    def test_availability_does_not_create_settings_row(self):
+        with mock.patch.object(
+            router_availability, "detect_ping_source", return_value="172.18.0.2"
+        ):
+            response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(RouterSettings.objects.filter(pk=1).exists())
+
+    def test_ping_router_uses_single_packet_and_safe_arguments(self):
+        completed = subprocess.CompletedProcess(["ping"], 0)
+        with mock.patch.object(
+            router_availability.subprocess, "run", return_value=completed
+        ) as run:
+            self.assertTrue(router_availability.ping_router("192.168.1.50"))
+
+        command = run.call_args.args[0]
+        self.assertEqual(command, ["ping", "-n", "-c", "1", "-W", "1", "192.168.1.50"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 3)
+        self.assertIsNone(run.call_args.kwargs.get("shell"))
+
+    def test_ping_router_uses_ipv6_flag_for_ipv6_literal(self):
+        completed = subprocess.CompletedProcess(["ping"], 0)
+        with mock.patch.object(
+            router_availability.subprocess, "run", return_value=completed
+        ) as run:
+            self.assertTrue(router_availability.ping_router("2001:db8::1"))
+
+        self.assertEqual(
+            run.call_args.args[0],
+            ["ping", "-n", "-c", "1", "-W", "1", "-6", "2001:db8::1"],
+        )
+
+    def test_ping_router_returns_false_on_failures_and_rejects_dash_target(self):
+        failed = subprocess.CompletedProcess(["ping"], 1)
+        with mock.patch.object(
+            router_availability.subprocess, "run", return_value=failed
+        ):
+            self.assertFalse(router_availability.ping_router("192.168.1.50"))
+
+        errors = (
+            FileNotFoundError("ping"),
+            subprocess.TimeoutExpired(cmd="ping", timeout=1),
+            OSError("network unavailable"),
+        )
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                with mock.patch.object(
+                    router_availability.subprocess, "run", side_effect=error
+                ):
+                    self.assertFalse(router_availability.ping_router("192.168.1.50"))
+
+        with mock.patch.object(router_availability.subprocess, "run") as run:
+            self.assertFalse(router_availability.ping_router("-c 99 192.168.1.50"))
+            run.assert_not_called()
+
+    @override_settings(PING_SOURCE_IP="192.168.77.10")
+    def test_ping_source_prefers_configured_value(self):
+        self.assertEqual(
+            router_availability.detect_ping_source("192.168.1.50"),
+            "192.168.77.10",
+        )
+
+    @override_settings(PING_SOURCE_IP="")
+    def test_ping_source_uses_route_for_target_ip(self):
+        created = []
+
+        class FakeSocket:
+            def __init__(self, family, socktype):
+                self.family = family
+                self.target = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def connect(self, target):
+                self.target = target
+
+            def getsockname(self):
+                return ("172.18.0.2", 53123)
+
+        def make_socket(*args, **kwargs):
+            instance = FakeSocket(*args)
+            created.append(instance)
+            return instance
+
+        with mock.patch.object(
+            router_availability.socket, "socket", side_effect=make_socket
+        ):
+            source = router_availability.detect_ping_source("192.168.1.50")
+
+        self.assertEqual(source, "172.18.0.2")
+        self.assertEqual(created[0].family, socket.AF_INET)
+        self.assertEqual(created[0].target, ("192.168.1.50", 53))
