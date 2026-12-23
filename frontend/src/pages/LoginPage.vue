@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import AppIcon from '../components/AppIcon.vue'
 import BrandMark from '../components/BrandMark.vue'
+import RouterFrontArt from '../components/RouterFrontArt.vue'
 import { ApiError, errorMessage, fieldErrors } from '../api/http'
 import { useAuthStore } from '../stores/auth'
 
@@ -120,38 +121,7 @@ async function submit(): Promise<void> {
           маршрутизатором Eltex ESR-3250.
         </p>
 
-        <div class="orbit" aria-hidden="true">
-          <div class="orbit-ring orbit-ring-one"></div>
-          <div class="orbit-ring orbit-ring-two"></div>
-          <div class="orbit-ring orbit-ring-three"></div>
-          <svg class="orbit-lines" viewBox="0 0 620 290" fill="none" preserveAspectRatio="xMidYMid meet">
-            <path d="M310 145 C260 115 220 80 162 71" />
-            <path d="M310 145 C380 115 424 82 470 73" />
-            <path d="M310 145 C390 168 430 202 468 222" />
-            <path d="M310 145 C254 170 213 203 162 223" />
-            <circle cx="308" cy="143" r="118" stroke-dasharray="2 7" />
-          </svg>
-          <div class="orbit-core">
-            <span class="core-pulse"></span>
-            <AppIcon name="router" :size="38" :stroke-width="1.5" />
-          </div>
-          <div class="orbit-node node-one">
-            <span class="node-icon"><AppIcon name="activity" :size="16" /></span>
-            <span>Мониторинг</span>
-          </div>
-          <div class="orbit-node node-two">
-            <span class="node-icon"><AppIcon name="server" :size="16" /></span>
-            <span>Хосты</span>
-          </div>
-          <div class="orbit-node node-three">
-            <span class="node-icon"><AppIcon name="route" :size="16" /></span>
-            <span>Маршруты</span>
-          </div>
-          <div class="orbit-node node-four">
-            <span class="node-icon"><AppIcon name="tunnel" :size="16" /></span>
-            <span>Туннели</span>
-          </div>
-        </div>
+        <RouterFrontArt class="showcase-router" />
 
         <ul class="showcase-points">
           <li><AppIcon name="shield-check" :size="16" /><span>Доступ по ролям</span></li>
@@ -449,152 +419,9 @@ async function submit(): Promise<void> {
   line-height: 1.65;
 }
 
-.orbit {
-  position: relative;
-  width: 100%;
-  max-width: 620px;
-  height: 250px;
+figure.showcase-router {
+  max-width: 680px;
   margin: 12px auto 2px;
-  flex: none;
-}
-
-.orbit-ring {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  border: 1px solid rgb(147 188 255 / 0.16);
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-}
-
-.orbit-ring-one {
-  width: 124px;
-  height: 124px;
-  border-color: rgb(147 188 255 / 0.28);
-  background: radial-gradient(circle, rgb(94 158 255 / 0.18), rgb(94 158 255 / 0.035) 62%, transparent 72%);
-}
-
-.orbit-ring-two {
-  width: 242px;
-  height: 242px;
-}
-
-.orbit-ring-three {
-  width: 342px;
-  height: 342px;
-  opacity: 0.45;
-}
-
-.orbit-lines {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 100%;
-  height: 100%;
-  transform: translate(-50%, -50%);
-}
-
-.orbit-lines path {
-  stroke: rgb(133 178 255 / 0.3);
-  stroke-width: 1;
-  stroke-dasharray: 3 7;
-}
-
-.orbit-lines circle {
-  stroke: rgb(133 178 255 / 0.24);
-  stroke-width: 1;
-}
-
-.orbit-core {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 84px;
-  height: 84px;
-  border: 1px solid rgb(171 205 255 / 0.35);
-  border-radius: 24px;
-  background: linear-gradient(160deg, rgb(65 131 255 / 0.5), rgb(21 62 146 / 0.5));
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.18),
-    0 0 50px rgb(58 130 255 / 0.35);
-  color: #f1f7ff;
-  transform: translate(-50%, -50%) rotate(45deg);
-}
-
-.orbit-core > :deep(svg) {
-  transform: rotate(-45deg);
-}
-
-.core-pulse {
-  position: absolute;
-  inset: -17px;
-  border: 1px solid rgb(122 174 255 / 0.3);
-  border-radius: 32px;
-  animation: core-pulse 3.6s ease-in-out infinite;
-}
-
-@keyframes core-pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-    transform: scale(0.94);
-  }
-  50% {
-    opacity: 0.85;
-    transform: scale(1.05);
-  }
-}
-
-.orbit-node {
-  position: absolute;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 6px 12px 6px 7px;
-  border: 1px solid rgb(255 255 255 / 0.12);
-  border-radius: var(--radius-pill);
-  background: rgb(15 39 79 / 0.72);
-  color: #d7e6ff;
-  box-shadow: 0 10px 26px rgb(0 8 28 / 0.28);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  backdrop-filter: blur(8px);
-}
-
-.node-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 23px;
-  height: 23px;
-  border-radius: 50%;
-  background: rgb(104 165 255 / 0.2);
-  color: #a8ccff;
-}
-
-.node-one {
-  top: 20%;
-  left: 8%;
-}
-
-.node-two {
-  top: 21%;
-  right: 3%;
-}
-
-.node-three {
-  bottom: 15%;
-  right: 7%;
-}
-
-.node-four {
-  bottom: 14%;
-  left: 9%;
 }
 
 .showcase-points {
@@ -774,10 +601,6 @@ async function submit(): Promise<void> {
     padding-left: 34px;
     padding-right: 34px;
   }
-
-  .orbit-node {
-    font-size: 11px;
-  }
 }
 
 @media (max-height: 820px) and (min-width: 861px) {
@@ -799,20 +622,10 @@ async function submit(): Promise<void> {
     margin-top: 13px;
   }
 
-  .orbit {
-    height: 206px;
+  figure.showcase-router {
+    max-width: 548px;
     margin-top: 2px;
     margin-bottom: 0;
-  }
-
-  .orbit-ring-three {
-    display: none;
-  }
-
-  .orbit-node {
-    min-height: 32px;
-    padding-top: 4px;
-    padding-bottom: 4px;
   }
 
   .showcase-points {
