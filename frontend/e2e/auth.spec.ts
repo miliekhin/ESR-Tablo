@@ -18,22 +18,28 @@ test.describe('Аутентификация, макет и темы', () => {
     const leds = page.locator('.router-art .ra-led')
     await expect(leds).toHaveCount(8)
 
-    // Индикаторы — квадраты 20×20 в SVG с зазором 20 px, контуры — 3 px, без градиентов.
+    // Индикаторы — квадраты 20×20 в SVG, собранные в матрицу 2×4 с шагом 25 px.
+    // Контуры корпуса — 3 px, заливки плоские, без градиентов.
     const ledGeometry = await leds.evaluateAll((nodes) =>
       nodes.map((node) => ({
         x: Number(node.getAttribute('x')),
-        y: node.getAttribute('y'),
+        y: Number(node.getAttribute('y')),
         width: node.getAttribute('width'),
         height: node.getAttribute('height'),
       })),
     )
     expect(ledGeometry).toHaveLength(8)
-    for (const [index, led] of ledGeometry.entries()) {
+    for (const led of ledGeometry) {
       expect(led.width).toBe('20')
       expect(led.height).toBe('20')
-      expect(led.y).toBe('110')
-      if (index > 0) expect(led.x - ledGeometry[index - 1].x).toBe(40)
     }
+    expect(ledGeometry.map((led) => led.x)).toEqual([272, 297, 322, 347, 272, 297, 322, 347])
+    expect(ledGeometry.map((led) => led.y)).toEqual([96, 96, 96, 96, 121, 121, 121, 121])
+    await expect(page.locator('.router-art .ra-detail')).toHaveCount(7)
+    const power = page.locator('.router-art .ra-power')
+    await expect(power).toHaveCount(1)
+    expect(await power.evaluate((node) => getComputedStyle(node).fill)).toBe('rgb(78, 229, 159)')
+    expect(await power.evaluate((node) => getComputedStyle(node).filter)).toMatch(/drop-shadow/)
     const contours = page.locator('.router-art .ra-contour')
     await expect(contours).toHaveCount(2)
     expect(
