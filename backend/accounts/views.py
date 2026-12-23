@@ -328,3 +328,23 @@ class RouterAvailabilityView(APIView):
         response = Response(get_router_availability(address))
         response["Cache-Control"] = "no-store"
         return response
+
+
+class RouterSettingsAvailabilityView(APIView):
+    """Проверка адреса, введённого в настройках, до его сохранения.
+
+    Доступна только администраторам: в отличие от публичной страницы входа,
+    здесь можно проверить произвольный ещё не сохранённый адрес.
+    """
+
+    permission_classes = [IsAdminPrincipal]
+
+    def get(self, request):
+        serializer = RouterSettingsSerializer(
+            data={"address": request.query_params.get("address", "")}
+        )
+        serializer.is_valid(raise_exception=True)
+        address = serializer.validated_data["address"]
+        response = Response(get_router_availability(address))
+        response["Cache-Control"] = "no-store"
+        return response

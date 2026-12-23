@@ -780,3 +780,111 @@ class RouterAvailabilityTests(ApiTestMixin, TestCase):
         self.assertEqual(source, "172.18.0.2")
         self.assertEqual(created[0].family, socket.AF_INET)
         self.assertEqual(created[0].target, ("192.168.1.50", 53))
+
+
+class RouterSettingsAvailabilityTests(ApiTestMixin, TestCase):
+    """Ping-проверка адреса, введённого в настройках роутера."""
+
+    url = "/api/settings/router/availability/"
+
+    def setUp(self):
+        cache.clear()
+        self.client = Client(enforce_csrf_checks=True)
+        self.admin = self.make_user(
+            "admin@example.test", "Анна Администратор", role=User.Role.ADMIN
+        )
+        self.user = self.make_user(
+            "user@example.test", "Иван Пользователь", sections=["monitoring"]
+        )
+        RouterSettings.objects.filter(pk=1).delete()
+
+    def tearDown(self):
+        cache.clear()
+
+    def login_admin(self):
+        self.assertEqual(self.login(self.admin.email, PASSWORD).status_code, 200)
+
+    def test_entered_address_availability_is_admin_only(self):
+        self.assertEqual(self.client.get(self.url).status_code, 401)
+
+        self.assertEqual(self.login(self.user.email, PASSWORD).status_code, 200)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+
+        admin_client = Client(enforce_csrf_checks=True)
+        admin_login = self.login(self.admin.email, PASSWORD, client=admin_client)
+        self.assertEqual(admin_login.status_code, 200)
+        with mock.patch.object(
+            router_availability, "detect_ping_source", return_value="172.18.0.2"
+        ):
+            self.assertEqual(admin_client.get(self.url).status_code, 200)
+
+    def test_checks_entered_address_without_saving_or_pinging_saved_one(self):
+        RouterSettings.objects.create(pk=1, address="10.0.0.1")
+        self.login_admin()
+        with (
+            mock.patch.object(
+                router_availability, "detect_ping_source", return_value="172.18.0.2"
+            ) as source,
+            mock.patch.object(
+                router_availability, "ping_router", return_value=True
+            ) as ping,
+        ):
+            response = self.client.get(self.url, {"address": "  ESR-3250.Lab.Example.  "})
+
+        self.assertEqual(response.status_code, 200, response.content)
+        payload = response.json()
+        self.assertTrue(payload["available"])
+        self.assertEqual(payload["router_address"], "esr-3250.lab.example")
+        self.assertEqual(payload["ping_source"], "172.18.0.2")
+        self.assertEqual(payload["reason"], "reachable")
+        self.assertTrue(payload["checked_at"])
+        self.assertEqual(response["Cache-Control"], "no-store")
+        ping.assert_called_once_with("esr-3250.lab.example")
+        source.assert_called_once_with("esr-3250.lab.example")
+        self.assertEqual(RouterSettings.objects.get(pk=1).address, "10.0.0.1")
+
+    def test_entered_address_reports_unavailable_and_is_cached(self):
+        self.login_admin()
+        with (
+            mock.patch.object(
+                router_availability, "detect_ping_source", return_value="172.18.0.2"
+            ),
+            mock.patch.object(
+                router_availability, "ping_router", return_value=False
+            ) as ping,
+        ):
+            first = self.client.get(self.url, {"address": "192.0.2.1"})
+            second = self.client.get(self.url, {"address": "  192.0.2.1  "})
+
+        self.assertEqual(first.status_code, 200, first.content)
+        payload = first.json()
+        self.assertFalse(payload["available"])
+        self.assertEqual(payload["router_address"], "192.0.2.1")
+        self.assertEqual(payload["reason"], "unreachable")
+        self.assertEqual(second.json(), payload)
+        ping.assert_called_once_with("192.0.2.1")
+
+    def test_empty_entered_address_is_not_pinged(self):
+        self.login_admin()
+        with mock.patch.object(router_availability, "ping_router") as ping:
+            missing = self.client.get(self.url)
+            blank = self.client.get(self.url, {"address": "   "})
+
+        for response in (missing, blank):
+            with self.subTest(response=response.request["QUERY_STRING"]):
+                payload = response.json()
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertFalse(payload["available"])
+                self.assertEqual(payload["router_address"], "")
+                self.assertEqual(payload["reason"], "not_configured")
+        ping.assert_not_called()
+        self.assertFalse(RouterSettings.objects.filter(pk=1).exists())
+
+    def test_invalid_entered_address_is_rejected_without_ping(self):
+        self.login_admin()
+        with mock.patch.object(router_availability, "ping_router") as ping:
+            response = self.client.get(self.url, {"address": "http://192.168.1.1"})
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("address", response.json())
+        ping.assert_not_called()

@@ -14,12 +14,15 @@ import {
 } from './support'
 
 const ROUTER_URL = '/api/settings/router/'
+const ROUTER_AVAILABILITY_URL = '/api/settings/router/availability/'
 const USER_PASSWORD = 'Tablo-QA-2026!'
 const VIEWER_NAME = 'QA Просмотр роутера'
 const VIEWER_EMAIL = `${QA_PREFIX}router-viewer@example.test`
 
 let api: APIRequestContext
 let originalAddress = ''
+let availabilityMode: 'available' | 'unavailable' = 'available'
+let availabilityRequests: string[] = []
 
 async function readAddress(apiContext: APIRequestContext): Promise<string> {
   const response = await apiContext.get(ROUTER_URL)
@@ -40,6 +43,46 @@ function saveButton(page: Page) {
   return page.getByRole('button', { name: 'Сохранить адрес', exact: true })
 }
 
+function normalizeMockAddress(value: string): string {
+  return value.trim().replace(/\.$/, '').toLowerCase()
+}
+
+function looksInvalidMockAddress(value: string): boolean {
+  const trimmed = value.trim()
+  return trimmed.includes('://') || /[\s/]/.test(trimmed) || trimmed.length > 253
+}
+
+async function installAvailabilityRoute(page: Page): Promise<void> {
+  await page.route('**/api/settings/router/availability/**', async (route) => {
+    const raw = new URL(route.request().url()).searchParams.get('address') ?? ''
+    availabilityRequests.push(raw)
+
+    if (looksInvalidMockAddress(raw)) {
+      await route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: JSON.stringify({ address: ['Укажите корректное имя хоста или ip-адрес.'] }),
+      })
+      return
+    }
+
+    const address = normalizeMockAddress(raw)
+    const available = Boolean(address) && availabilityMode === 'available'
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'Cache-Control': 'no-store' },
+      body: JSON.stringify({
+        available,
+        router_address: address,
+        ping_source: '172.18.0.2',
+        reason: !address ? 'not_configured' : available ? 'reachable' : 'unreachable',
+        checked_at: new Date().toISOString(),
+      }),
+    })
+  })
+}
+
 test.describe.configure({ mode: 'serial' })
 
 test.describe('Настройки роутера', () => {
@@ -49,8 +92,11 @@ test.describe('Настройки роутера', () => {
     originalAddress = await readAddress(api)
   })
 
-  test.beforeEach(async () => {
+  test.beforeEach(async ({ page }) => {
     // Каждый сценарий начинается с исходного адреса, даже если предыдущий его изменил.
+    availabilityMode = 'available'
+    availabilityRequests = []
+    await installAvailabilityRoute(page)
     await saveAddress(api, originalAddress)
   })
 
@@ -123,6 +169,11 @@ test.describe('Настройки роутера', () => {
     await expect(page.locator('.change-note')).toContainText('Адрес сохранён')
     await expect(saveButton(page)).toBeDisabled()
     expect(await readAddress(api)).toBe('192.168.10.20')
+    const availabilityBadge = page.locator('.router-availability .router-ping')
+    await expect(availabilityBadge).toHaveAttribute('data-state', 'available')
+    await expect(availabilityBadge).toContainText(
+      'Роутер доступен: 192.168.10.20. Источник ping: 172.18.0.2',
+    )
 
     await page.reload()
     await expect(input).toHaveValue('192.168.10.20')
@@ -139,6 +190,10 @@ test.describe('Настройки роутера', () => {
     await expect(input).toHaveValue('esr-3250.lab.example')
     await expect(saveButton(page)).toBeDisabled()
     expect(await readAddress(api)).toBe('esr-3250.lab.example')
+    await expect(availabilityBadge).toHaveAttribute('data-state', 'available')
+    await expect(availabilityBadge).toContainText(
+      'Роутер доступен: esr-3250.lab.example. Источник ping: 172.18.0.2',
+    )
     await screenshot(page, 'router-settings')
 
     // Пустое значение допустимо и сбрасывает настроенный адрес.
@@ -154,6 +209,62 @@ test.describe('Настройки роутера', () => {
     await expect(page.locator('.change-note')).toContainText('Адрес ещё не указан')
     await expect(saveButton(page)).toBeDisabled()
     expect(await readAddress(api)).toBe('')
+    await expect(availabilityBadge).toHaveAttribute('data-state', 'idle')
+    await expect(availabilityBadge).toContainText(
+      'Введите адрес роутера, чтобы проверить доступность.',
+    )
+    expect(availabilityRequests.every(Boolean)).toBe(true)
+  })
+
+  test('проверяет доступность введённого адреса до сохранения и обновляет статус по таймеру', async ({
+    page,
+  }) => {
+    await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
+    const sidebar = page.locator('aside.sidebar')
+    await sidebar.getByRole('link', { name: 'Роутер', exact: true }).click()
+    await expect(page).toHaveURL(/\/settings\/router$/)
+
+    const input = page.getByLabel('Имя хоста или ip-адрес', { exact: true })
+    const availabilityBadge = page.locator('.router-availability .router-ping')
+    const availabilityArt = page.locator('.router-availability .router-art')
+    await expect(input).toHaveValue(originalAddress)
+
+    // Пустой адрес не проверяется.
+    await input.fill('')
+    await expect(availabilityBadge).toHaveAttribute('data-state', 'idle')
+    await expect(availabilityBadge).toContainText(
+      'Введите адрес роутера, чтобы проверить доступность.',
+    )
+    const requestsWithEmptyField = availabilityRequests.length
+    await page.waitForTimeout(700)
+    expect(availabilityRequests).toHaveLength(requestsWithEmptyField)
+
+    // Проверяется именно введённый адрес, ещё до нажатия «Сохранить адрес».
+    availabilityMode = 'unavailable'
+    await input.fill('192.168.10.20')
+    await expect(availabilityBadge).toHaveAttribute('data-state', 'unavailable')
+    await expect(availabilityBadge).toContainText(
+      'Роутер недоступен: 192.168.10.20. Источник ping: 172.18.0.2',
+    )
+    await expect(availabilityArt).toHaveAttribute('aria-label', /красным/)
+    await expect(saveButton(page)).toBeEnabled()
+    expect(await readAddress(api)).toBe(originalAddress)
+
+    // Следующий автоматический опрос подхватывает смену состояния роутера.
+    availabilityMode = 'available'
+    await expect(availabilityBadge).toHaveAttribute('data-state', 'available', {
+      timeout: 6000,
+    })
+    await expect(availabilityBadge).toContainText(
+      'Роутер доступен: 192.168.10.20. Источник ping: 172.18.0.2',
+    )
+    await expect(availabilityArt).toHaveAttribute('aria-label', /зелёным/)
+    expect(availabilityRequests.every(Boolean)).toBe(true)
+    await screenshot(page, 'router-settings-availability')
+
+    await input.fill('')
+    await expect(availabilityBadge).toHaveAttribute('data-state', 'idle')
+    expect(availabilityRequests.every(Boolean)).toBe(true)
   })
 
   test('раздел скрыт от обычного пользователя, прямой переход и API недоступны', async ({
@@ -186,6 +297,7 @@ test.describe('Настройки роутера', () => {
     try {
       await apiLogin(viewerApi, VIEWER_EMAIL, USER_PASSWORD)
       expect((await viewerApi.get(ROUTER_URL)).status()).toBe(403)
+      expect((await viewerApi.get(ROUTER_AVAILABILITY_URL, { params: { address: '192.168.1.1' } })).status()).toBe(403)
       const updateResponse = await viewerApi.fetch(ROUTER_URL, {
         method: 'PATCH',
         data: { address: '10.10.10.10' },
@@ -220,6 +332,11 @@ test.describe('Настройки роутера', () => {
       await expect(input).toHaveValue(originalAddress)
       await expect(saveButton(page)).toBeVisible()
       await expect(sidebar).not.toHaveClass(/is-open/)
+      const availabilityBadge = page.locator('.router-availability .router-ping')
+      await expect(availabilityBadge).toHaveAttribute(
+        'data-state',
+        originalAddress ? 'available' : 'idle',
+      )
 
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth,

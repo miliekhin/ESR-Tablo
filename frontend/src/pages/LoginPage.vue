@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import AppIcon from '../components/AppIcon.vue'
 import BrandMark from '../components/BrandMark.vue'
+import RouterAvailabilityBadge from '../components/RouterAvailabilityBadge.vue'
 import RouterFrontArt from '../components/RouterFrontArt.vue'
 import { ApiError, apiRequest, errorMessage, fieldErrors } from '../api/http'
 import { useAuthStore } from '../stores/auth'
@@ -199,22 +200,7 @@ async function submit(): Promise<void> {
 
         <RouterFrontArt class="showcase-router" :available="routerArtState" />
 
-        <div
-          class="router-ping"
-          :class="`is-${routerPhase}`"
-          :data-state="routerPhase"
-          role="status"
-        >
-          <span class="router-ping-icon" aria-hidden="true">
-            <span v-if="routerPhase === 'checking'" class="spinner spinner-sm"></span>
-            <AppIcon
-              v-else
-              :name="routerPhase === 'available' ? 'check' : 'alert-circle'"
-              :size="15"
-            />
-          </span>
-          <p>{{ routerStatusText }}</p>
-        </div>
+        <RouterAvailabilityBadge :state="routerPhase" :message="routerStatusText" />
 
         <ul class="showcase-points">
           <li><AppIcon name="shield-check" :size="16" /><span>Доступ по ролям</span></li>
@@ -518,70 +504,8 @@ figure.showcase-router {
   margin: 10px -28px 2px;
 }
 
-.router-ping {
-  display: inline-flex;
-  align-items: center;
-  align-self: flex-start;
-  gap: 8px;
-  max-width: 100%;
-  min-height: 31px;
+.showcase-router + .router-ping {
   margin-top: 2px;
-  padding: 6px 13px 6px 10px;
-  border: 1px solid rgb(168 198 227 / 0.2);
-  border-radius: var(--radius-pill);
-  background: rgb(10 32 58 / 0.72);
-  color: #c4d5eb;
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.35;
-  text-align: left;
-  transition:
-    border-color 240ms var(--ease),
-    background-color 240ms var(--ease),
-    color 240ms var(--ease);
-}
-
-.router-ping p {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.router-ping-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  flex: none;
-  color: #a8c6e3;
-}
-
-.router-ping.is-available {
-  border-color: rgb(78 229 159 / 0.28);
-  background: rgb(10 43 50 / 0.62);
-  color: #b8f0d5;
-}
-
-.router-ping.is-available .router-ping-icon {
-  color: #4ee59f;
-}
-
-.router-ping.is-unavailable,
-.router-ping.is-error {
-  border-color: rgb(255 93 93 / 0.28);
-  background: rgb(55 21 36 / 0.62);
-  color: #ffc0c0;
-}
-
-.router-ping.is-unavailable .router-ping-icon,
-.router-ping.is-error .router-ping-icon {
-  color: #ff6b6b;
-}
-
-.router-ping-icon .spinner {
-  width: 14px;
-  height: 14px;
-  border-width: 2px;
 }
 
 .showcase-points {
