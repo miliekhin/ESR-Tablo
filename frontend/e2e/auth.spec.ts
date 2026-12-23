@@ -13,14 +13,19 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(page.locator('.showcase')).toContainText('ESR-3250')
     await expect(page.locator('.router-art')).toHaveAttribute(
       'aria-label',
-      /индикаторов поочерёдно мигают жёлтым и зелёным/,
+      /левый маленький индикатор мигает зелёным, правый — жёлтым/,
     )
+    const portFrames = page.locator('.router-art .ra-port-frame')
     const leds = page.locator('.router-art .ra-led')
-    await expect(leds).toHaveCount(8)
+    await expect(page.locator('.router-art .ra-port')).toHaveCount(8)
+    await expect(portFrames).toHaveCount(8)
+    await expect(leds).toHaveCount(16)
 
-    // Индикаторы — квадраты 20×20 в SVG, собранные в матрицу 2×4 с шагом 25 px.
+    // Восемь контурных разъёмов 20×20 собраны в матрицу 2×4 с шагом 25 px.
+    // Внутри каждого — два маленьких индикатора 5×5: зелёный слева, жёлтый справа.
+    // У верхнего ряда они у верхних углов, у нижнего — у нижних.
     // Контуры корпуса — 3 px, заливки плоские, без градиентов.
-    const ledGeometry = await leds.evaluateAll((nodes) =>
+    const portGeometry = await portFrames.evaluateAll((nodes) =>
       nodes.map((node) => ({
         x: Number(node.getAttribute('x')),
         y: Number(node.getAttribute('y')),
@@ -28,13 +33,45 @@ test.describe('Аутентификация, макет и темы', () => {
         height: node.getAttribute('height'),
       })),
     )
-    expect(ledGeometry).toHaveLength(8)
-    for (const led of ledGeometry) {
-      expect(led.width).toBe('20')
-      expect(led.height).toBe('20')
+    expect(portGeometry).toHaveLength(8)
+    for (const port of portGeometry) {
+      expect(port.width).toBe('20')
+      expect(port.height).toBe('20')
     }
-    expect(ledGeometry.map((led) => led.x)).toEqual([272, 297, 322, 347, 272, 297, 322, 347])
-    expect(ledGeometry.map((led) => led.y)).toEqual([96, 96, 96, 96, 121, 121, 121, 121])
+    expect(portGeometry.map((port) => port.x)).toEqual([272, 297, 322, 347, 272, 297, 322, 347])
+    expect(portGeometry.map((port) => port.y)).toEqual([96, 96, 96, 96, 121, 121, 121, 121])
+    const portFills = await portFrames.evaluateAll((nodes) =>
+      nodes.map((node) => getComputedStyle(node).fill),
+    )
+    expect(portFills).toEqual(Array(8).fill('rgb(10, 33, 58)'))
+
+    const ledGeometry = await leds.evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        x: Number(node.getAttribute('x')),
+        y: Number(node.getAttribute('y')),
+        width: node.getAttribute('width'),
+        height: node.getAttribute('height'),
+        green: node.classList.contains('ra-led--green'),
+        yellow: node.classList.contains('ra-led--yellow'),
+      })),
+    )
+    expect(ledGeometry).toHaveLength(16)
+    for (let index = 0; index < portGeometry.length; index++) {
+      const port = portGeometry[index]
+      const left = ledGeometry[index * 2]
+      const right = ledGeometry[index * 2 + 1]
+      const lightY = port.y + (index < 4 ? 3 : 12)
+
+      expect([left.width, left.height, right.width, right.height]).toEqual(['5', '5', '5', '5'])
+      expect(left.green).toBe(true)
+      expect(left.yellow).toBe(false)
+      expect(right.green).toBe(false)
+      expect(right.yellow).toBe(true)
+      expect(left.x).toBe(port.x + 3)
+      expect(right.x).toBe(port.x + 12)
+      expect(left.y).toBe(lightY)
+      expect(right.y).toBe(lightY)
+    }
     await expect(page.locator('.router-art .ra-detail')).toHaveCount(7)
     const power = page.locator('.router-art .ra-power')
     await expect(power).toHaveCount(1)
@@ -50,14 +87,18 @@ test.describe('Аутентификация, макет и темы', () => {
     ).toHaveCount(0)
     await expect(page.locator('.router-art [fill^="url("]')).toHaveCount(0)
 
-    // Во время наблюдения каждый индикатор несколько раз меняет цвет.
+    // Во время наблюдения каждый маленький индикатор несколько раз меняет состояние:
+    // левый — между зелёным и тёмным, правый — между жёлтым и тёмным.
     // Заданный диапазон задержек 200–300 мс проверяется по коду компонента;
     // здесь не ограничиваем верхнюю границу фактической доставки таймеров,
     // потому что она зависит от нагрузки на главный поток браузера.
     const blinkStats = await page.evaluate(
       () =>
-        new Promise<Array<{ colors: string[]; intervals: number[] }>>((resolve) => {
+        new Promise<Array<{ fixedColor: string; colors: string[]; intervals: number[] }>>((resolve) => {
           const nodes = Array.from(document.querySelectorAll('.router-art .ra-led'))
+          const fixedColors = nodes.map((node) =>
+            node.classList.contains('ra-led--green') ? 'rgb(78, 229, 159)' : 'rgb(255, 209, 92)',
+          )
           const observations: Array<Array<{ at: number; color: string }>> = nodes.map(() => [])
           const observers = nodes.map((node, index) => {
             const observer = new MutationObserver(() => {
@@ -72,7 +113,8 @@ test.describe('Аутентификация, макет и темы', () => {
           window.setTimeout(() => {
             observers.forEach((observer) => observer.disconnect())
             resolve(
-              observations.map((events) => ({
+              observations.map((events, index) => ({
+                fixedColor: fixedColors[index],
                 colors: events.map((event) => event.color),
                 intervals: events
                   .slice(1)
@@ -82,11 +124,17 @@ test.describe('Аутентификация, макет и темы', () => {
           }, 1500)
         }),
     )
-    const allowedLedColors = ['rgb(255, 209, 92)', 'rgb(78, 229, 159)']
+    const offLedColor = 'rgb(10, 33, 58)'
+    const greenLedColor = 'rgb(78, 229, 159)'
+    const yellowLedColor = 'rgb(255, 209, 92)'
     const allIntervals: number[] = []
+    let greenLeds = 0
+    let yellowLeds = 0
     for (const led of blinkStats) {
       expect(led.colors.length).toBeGreaterThanOrEqual(4)
-      for (const color of led.colors) expect(allowedLedColors).toContain(color)
+      for (const color of led.colors) expect([offLedColor, led.fixedColor]).toContain(color)
+      expect(led.colors).toContain(led.fixedColor)
+      expect(led.colors).toContain(offLedColor)
       for (let index = 1; index < led.colors.length; index++) {
         expect(led.colors[index]).not.toBe(led.colors[index - 1])
       }
@@ -95,7 +143,11 @@ test.describe('Аутентификация, макет и темы', () => {
         expect(interval).toBeGreaterThanOrEqual(150)
       }
       allIntervals.push(...led.intervals)
+      if (led.fixedColor === greenLedColor) greenLeds += 1
+      if (led.fixedColor === yellowLedColor) yellowLeds += 1
     }
+    expect(greenLeds).toBe(8)
+    expect(yellowLeds).toBe(8)
     expect(new Set(allIntervals).size).toBeGreaterThan(2)
 
     await expect(page.locator('body')).not.toContainText(/суперадмин/i)

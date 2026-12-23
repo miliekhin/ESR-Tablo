@@ -4,9 +4,9 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 /**
  * Плоская контурная иллюстрация фронтальной панели ESR-3250.
  * Геометрия повторяет схему панели: круглый индикатор, группа разъёмов,
- * матрица 2×4 из мигающих индикаторов, экран и два вертикальных разъёма.
- * Контуры корпуса — 3 px; у каждого индикатора матрицы собственный
- * случайный интервал мигания 200–300 мс с чередованием жёлтого и зелёного.
+ * матрица 2×4 из разъёмов с маленькими индикаторами, экран и два вертикальных
+ * разъёма. Контуры корпуса — 3 px; левый индикатор каждого разъёма мигает
+ * зелёным, правый — жёлтым, у каждого собственный случайный интервал 200–300 мс.
  */
 const ledIndexes = [0, 1, 2, 3, 4, 5, 6, 7]
 
@@ -15,10 +15,41 @@ const LED_Y = 96
 const LED_SIZE = 20
 const LED_COLUMNS = 4
 const LED_STEP = 25 // квадрат 20 + зазор 5
+const LED_LIGHT_SIZE = 5
+const LED_LIGHT_INSET = 3
 
-// Чередование цветов видно сразу; далее каждый индикатор мигает независимо.
-const initialLights = (): boolean[] => ledIndexes.map((index) => index % 2 === 1)
-const greenLeds = ref<boolean[]>(initialLights())
+const ports = ledIndexes.map((index) => {
+  const x = LED_X + (index % LED_COLUMNS) * LED_STEP
+  const y = LED_Y + Math.floor(index / LED_COLUMNS) * LED_STEP
+  const isBottomRow = index >= LED_COLUMNS
+  const lightY = y + (isBottomRow ? LED_SIZE - LED_LIGHT_INSET - LED_LIGHT_SIZE : LED_LIGHT_INSET)
+
+  return {
+    index,
+    x,
+    y,
+    lights: [
+      {
+        id: index * 2,
+        tone: 'green' as const,
+        x: x + LED_LIGHT_INSET,
+        y: lightY,
+      },
+      {
+        id: index * 2 + 1,
+        tone: 'yellow' as const,
+        x: x + LED_SIZE - LED_LIGHT_INSET - LED_LIGHT_SIZE,
+        y: lightY,
+      },
+    ],
+  }
+})
+
+const lightIndexes = ports.flatMap((port) => port.lights.map((light) => light.id))
+
+// В начале все маленькие индикаторы включены; далее каждый мигает независимо.
+const initialLights = (): boolean[] => lightIndexes.map(() => true)
+const lightsOn = ref<boolean[]>(initialLights())
 
 const timers = new Map<number, number>()
 let motionQuery: MediaQueryList | undefined
@@ -31,7 +62,7 @@ function stopTimers(): void {
 function scheduleLed(index: number): void {
   const timer = window.setTimeout(
     () => {
-      greenLeds.value[index] = !greenLeds.value[index]
+      lightsOn.value[index] = !lightsOn.value[index]
       scheduleLed(index)
     },
     200 + Math.random() * 100,
@@ -41,12 +72,12 @@ function scheduleLed(index: number): void {
 
 function startBlinking(): void {
   stopTimers()
-  for (const index of ledIndexes) scheduleLed(index)
+  for (const index of lightIndexes) scheduleLed(index)
 }
 
 function onMotionPreferenceChange(): void {
   stopTimers()
-  greenLeds.value = initialLights()
+  lightsOn.value = initialLights()
   if (!motionQuery?.matches) startBlinking()
 }
 
@@ -66,7 +97,7 @@ onBeforeUnmount(() => {
   <figure
     class="router-art"
     role="img"
-    aria-label="Упрощённая векторная панель Eltex ESR-3250: зелёный круглый индикатор, экран и разъёмы; восемь квадратных индикаторов поочерёдно мигают жёлтым и зелёным с индивидуальным случайным интервалом в матрице два на четыре"
+    aria-label="Упрощённая векторная панель Eltex ESR-3250: зелёный круглый индикатор, экран и разъёмы; в матрице два на четыре восемь контурных разъёмов, внутри каждого левый маленький индикатор мигает зелёным, правый — жёлтым, с индивидуальным случайным интервалом"
   >
     <svg viewBox="0 0 820 206" aria-hidden="true" focusable="false">
       <defs>
@@ -120,19 +151,29 @@ onBeforeUnmount(() => {
           <circle class="ra-power" cx="96" cy="122" r="9.5" />
         </g>
 
-        <!-- Матрица 2×4 из восьми квадратных индикаторов 20×20 -->
+        <!-- Матрица 2×4 из восьми контурных разъёмов; внутри каждого два маленьких индикатора -->
         <g class="ra-leds">
-          <rect
-            v-for="(isGreen, index) in greenLeds"
-            :key="`led-${index}`"
-            class="ra-led"
-            :class="{ 'ra-led--green': isGreen }"
-            :x="LED_X + (index % LED_COLUMNS) * LED_STEP"
-            :y="LED_Y + Math.floor(index / LED_COLUMNS) * LED_STEP"
-            :width="LED_SIZE"
-            :height="LED_SIZE"
-            rx="3"
-          />
+          <g v-for="port in ports" :key="`port-${port.index}`" class="ra-port">
+            <rect
+              class="ra-port-frame"
+              :x="port.x"
+              :y="port.y"
+              :width="LED_SIZE"
+              :height="LED_SIZE"
+              rx="2"
+            />
+            <rect
+              v-for="light in port.lights"
+              :key="`light-${light.id}`"
+              class="ra-led"
+              :class="[`ra-led--${light.tone}`, { 'is-on': lightsOn[light.id] }]"
+              :x="light.x"
+              :y="light.y"
+              :width="LED_LIGHT_SIZE"
+              :height="LED_LIGHT_SIZE"
+              rx="1"
+            />
+          </g>
         </g>
       </g>
     </svg>
@@ -180,19 +221,35 @@ onBeforeUnmount(() => {
   filter: drop-shadow(0 0 4px rgba(78, 229, 159, 0.95)) drop-shadow(0 0 9px rgba(78, 229, 159, 0.5));
 }
 
-.ra-led {
-  fill: #ffd15c;
-  filter: drop-shadow(0 0 3px rgba(255, 209, 92, 0.85));
+.ra-port-frame {
+  fill: #0a213a;
+  stroke: #a8c6e3;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
 }
 
-.ra-led.ra-led--green {
+.ra-led {
+  fill: #0a213a;
+  stroke: #a8c6e3;
+  stroke-width: 1.25;
+  vector-effect: non-scaling-stroke;
+}
+
+.ra-led.is-on.ra-led--green {
   fill: #4ee59f;
-  filter: drop-shadow(0 0 3px rgba(78, 229, 159, 0.85));
+  stroke: #4ee59f;
+  filter: drop-shadow(0 0 2px rgba(78, 229, 159, 0.95)) drop-shadow(0 0 5px rgba(78, 229, 159, 0.45));
+}
+
+.ra-led.is-on.ra-led--yellow {
+  fill: #ffd15c;
+  stroke: #ffd15c;
+  filter: drop-shadow(0 0 2px rgba(255, 209, 92, 0.95)) drop-shadow(0 0 5px rgba(255, 209, 92, 0.45));
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ra-led,
-  .ra-led.ra-led--green {
+  .ra-led.is-on.ra-led--green,
+  .ra-led.is-on.ra-led--yellow {
     filter: none;
   }
 }
