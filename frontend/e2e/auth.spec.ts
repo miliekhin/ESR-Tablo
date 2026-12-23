@@ -13,22 +13,85 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(page.locator('.showcase')).toContainText('ESR-3250')
     await expect(page.locator('.router-art')).toHaveAttribute(
       'aria-label',
-      /индикаторов одновременно мигают жёлтым и красным/,
+      /индикаторов поочерёдно мигают жёлтым и зелёным/,
     )
     const leds = page.locator('.router-art .ra-led')
     await expect(leds).toHaveCount(8)
-    const readLedColors = () =>
-      leds.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).fill))
-    const firstColors = await readLedColors()
-    expect(new Set(firstColors).size).toBe(1)
-    expect(['rgb(255, 209, 92)', 'rgb(255, 98, 98)']).toContain(firstColors[0])
-    await expect
-      .poll(async () => (await readLedColors())[0], { timeout: 2_000 })
-      .not.toBe(firstColors[0])
-    const nextColors = await readLedColors()
-    expect(new Set(nextColors).size).toBe(1)
-    expect(['rgb(255, 209, 92)', 'rgb(255, 98, 98)']).toContain(nextColors[0])
-    expect(nextColors[0]).not.toBe(firstColors[0])
+
+    // Индикаторы — квадраты 20×20 в SVG с зазором 20 px, контуры — 3 px, без градиентов.
+    const ledGeometry = await leds.evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        x: Number(node.getAttribute('x')),
+        y: node.getAttribute('y'),
+        width: node.getAttribute('width'),
+        height: node.getAttribute('height'),
+      })),
+    )
+    expect(ledGeometry).toHaveLength(8)
+    for (const [index, led] of ledGeometry.entries()) {
+      expect(led.width).toBe('20')
+      expect(led.height).toBe('20')
+      expect(led.y).toBe('110')
+      if (index > 0) expect(led.x - ledGeometry[index - 1].x).toBe(40)
+    }
+    const contours = page.locator('.router-art .ra-contour')
+    await expect(contours).toHaveCount(2)
+    expect(
+      await contours.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).strokeWidth)),
+    ).toEqual(['3px', '3px'])
+    await expect(
+      page.locator('.router-art linearGradient, .router-art radialGradient'),
+    ).toHaveCount(0)
+    await expect(page.locator('.router-art [fill^="url("]')).toHaveCount(0)
+
+    // Во время наблюдения каждый индикатор несколько раз меняет цвет.
+    // Заданный диапазон задержек 50–200 мс проверяется по коду компонента;
+    // здесь не ограничиваем верхнюю границу фактической доставки таймеров,
+    // потому что она зависит от нагрузки на главный поток браузера.
+    const blinkStats = await page.evaluate(
+      () =>
+        new Promise<Array<{ colors: string[]; intervals: number[] }>>((resolve) => {
+          const nodes = Array.from(document.querySelectorAll('.router-art .ra-led'))
+          const observations: Array<Array<{ at: number; color: string }>> = nodes.map(() => [])
+          const observers = nodes.map((node, index) => {
+            const observer = new MutationObserver(() => {
+              observations[index].push({
+                at: performance.now(),
+                color: getComputedStyle(node).fill,
+              })
+            })
+            observer.observe(node, { attributes: true, attributeFilter: ['class'] })
+            return observer
+          })
+          window.setTimeout(() => {
+            observers.forEach((observer) => observer.disconnect())
+            resolve(
+              observations.map((events) => ({
+                colors: events.map((event) => event.color),
+                intervals: events
+                  .slice(1)
+                  .map((event, index) => Math.round(event.at - events[index].at)),
+              })),
+            )
+          }, 900)
+        }),
+    )
+    const allowedLedColors = ['rgb(255, 209, 92)', 'rgb(78, 229, 159)']
+    const allIntervals: number[] = []
+    for (const led of blinkStats) {
+      expect(led.colors.length).toBeGreaterThanOrEqual(3)
+      for (const color of led.colors) expect(allowedLedColors).toContain(color)
+      for (let index = 1; index < led.colors.length; index++) {
+        expect(led.colors[index]).not.toBe(led.colors[index - 1])
+      }
+      expect(led.intervals.length).toBeGreaterThanOrEqual(2)
+      for (const interval of led.intervals) {
+        expect(interval).toBeGreaterThanOrEqual(30)
+      }
+      allIntervals.push(...led.intervals)
+    }
+    expect(new Set(allIntervals).size).toBeGreaterThan(2)
+
     await expect(page.locator('body')).not.toContainText(/суперадмин/i)
     await expect(page.locator('#login-hint')).toHaveCount(0)
     await screenshot(page, 'login-desktop')

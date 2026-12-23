@@ -3,49 +3,66 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 /**
  * Упрощённая вытянутая иллюстрация фронтальной панели ESR-3250.
- * Белые контуры имеют фиксированную толщину 7 px, а восемь малых
- * индикаторов одновременно переключаются между жёлтым и красным
- * через случайные интервалы 300–600 мс.
+ * Плоские заливки, белые контуры фиксированной толщины 3 px.
+ * Каждый из восьми индикаторов независимо переключается между
+ * жёлтым и зелёным через собственный случайный интервал 50–200 мс.
  */
 const ledIndexes = [0, 1, 2, 3, 4, 5, 6, 7]
 const indicatorTicks = [1, 3, 5, 7]
 const portColumns = [0, 1]
 const portRows = [0, 1]
 
-const lightsRed = ref(false)
-let blinkTimer: number | undefined
+const LED_X = 160
+const LED_Y = 110
+const LED_SIZE = 20
+const LED_STEP = 40 // 20 px индикатор + 20 px расстояние между индикаторами
+const PORT_X = 600
+const PORT_Y = 90
+const PORT_SIZE = 20
+const PORT_STEP = 40
+
+// Чередование цветов видно сразу; далее каждый индикатор мигает независимо.
+const initialLights = (): boolean[] => ledIndexes.map((index) => index % 2 === 1)
+const greenLeds = ref<boolean[]>(initialLights())
+
+const timers = new Map<number, number>()
 let motionQuery: MediaQueryList | undefined
 
-function scheduleBlink(): void {
-  if (blinkTimer !== undefined) window.clearTimeout(blinkTimer)
-  if (motionQuery?.matches) return
+function stopTimers(): void {
+  for (const timer of timers.values()) window.clearTimeout(timer)
+  timers.clear()
+}
 
-  blinkTimer = window.setTimeout(() => {
-    lightsRed.value = !lightsRed.value
-    scheduleBlink()
-  }, 300 + Math.random() * 300)
+function scheduleLed(index: number): void {
+  const timer = window.setTimeout(
+    () => {
+      greenLeds.value[index] = !greenLeds.value[index]
+      scheduleLed(index)
+    },
+    50 + Math.random() * 150,
+  )
+  timers.set(index, timer)
+}
+
+function startBlinking(): void {
+  stopTimers()
+  for (const index of ledIndexes) scheduleLed(index)
 }
 
 function onMotionPreferenceChange(): void {
-  if (blinkTimer !== undefined) {
-    window.clearTimeout(blinkTimer)
-    blinkTimer = undefined
-  }
-  if (motionQuery?.matches) {
-    lightsRed.value = false
-    return
-  }
-  scheduleBlink()
+  stopTimers()
+  greenLeds.value = initialLights()
+  if (!motionQuery?.matches) startBlinking()
 }
 
 onMounted(() => {
   motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
   motionQuery.addEventListener('change', onMotionPreferenceChange)
-  scheduleBlink()
+  if (!motionQuery.matches) startBlinking()
 })
 
 onBeforeUnmount(() => {
-  if (blinkTimer !== undefined) window.clearTimeout(blinkTimer)
+  stopTimers()
   motionQuery?.removeEventListener('change', onMotionPreferenceChange)
 })
 </script>
@@ -54,109 +71,86 @@ onBeforeUnmount(() => {
   <figure
     class="router-art"
     role="img"
-    aria-label="Упрощённая векторная панель Eltex ESR-3250: восемь малых индикаторов одновременно мигают жёлтым и красным, справа — блок из четырёх портов"
+    aria-label="Упрощённая векторная панель Eltex ESR-3250: восемь индикаторов поочерёдно мигают жёлтым и зелёным с индивидуальным случайным интервалом, справа — блок из четырёх портов"
   >
     <svg viewBox="0 0 820 206" aria-hidden="true" focusable="false">
       <defs>
-        <radialGradient id="ra-halo" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stop-color="#4c9dff" stop-opacity="0.3" />
-          <stop offset="55%" stop-color="#3b86f6" stop-opacity="0.11" />
-          <stop offset="100%" stop-color="#3b86f6" stop-opacity="0" />
-        </radialGradient>
-        <linearGradient id="ra-body" x1="180" y1="24" x2="640" y2="176" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stop-color="#1a4775" />
-          <stop offset="0.5" stop-color="#0e2c4d" />
-          <stop offset="1" stop-color="#07182d" />
-        </linearGradient>
-        <linearGradient id="ra-top" x1="410" y1="33" x2="410" y2="60" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stop-color="#2c6096" />
-          <stop offset="1" stop-color="#0d2946" />
-        </linearGradient>
-        <linearGradient id="ra-panel" x1="410" y1="78" x2="410" y2="162" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stop-color="#0c2541" />
-          <stop offset="0.55" stop-color="#081c34" />
-          <stop offset="1" stop-color="#061426" />
-        </linearGradient>
-        <linearGradient id="ra-port" x1="672" y1="88" x2="736" y2="152" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stop-color="#f9fcff" />
-          <stop offset="1" stop-color="#c9dff5" />
-        </linearGradient>
         <filter id="ra-soft-shadow" x="-30%" y="-300%" width="160%" height="700%">
           <feGaussianBlur stdDeviation="6" />
         </filter>
       </defs>
 
-      <ellipse cx="410" cy="108" rx="390" ry="98" fill="url(#ra-halo)" />
       <ellipse cx="410" cy="185" rx="286" ry="9" fill="#010817" opacity="0.62" filter="url(#ra-soft-shadow)" />
 
       <g class="ra-device">
-        <!-- Внешний контур корпуса: 7 px -->
+        <!-- Внешний контур корпуса: 3 px, плоская заливка -->
         <path
           class="ra-contour ra-body"
           d="M26 66 L122 24 H698 L794 66 V166 Q794 176 784 176 H36 Q26 176 26 166 Z"
-          fill="url(#ra-body)"
+          fill="#123a5e"
           stroke="#eef6ff"
-          stroke-width="7"
+          stroke-width="3"
           stroke-linejoin="round"
           vector-effect="non-scaling-stroke"
         />
 
         <!-- Верхняя плоскость в лёгкой перспективе -->
-        <path d="M46 59 L104 34 H716 L774 59 Z" fill="url(#ra-top)" />
+        <path class="ra-top" d="M46 59 L104 34 H716 L774 59 Z" fill="#0b2542" />
 
-        <!-- Фронтальная панель: контур 7 px -->
+        <!-- Фронтальная панель: контур 3 px, плоская заливка -->
         <rect
-          class="ra-contour"
+          class="ra-contour ra-panel"
           x="40"
           y="78"
           width="740"
           height="84"
           rx="10"
-          fill="url(#ra-panel)"
+          fill="#081a30"
           stroke="#eef6ff"
-          stroke-width="7"
+          stroke-width="3"
           stroke-linejoin="round"
           vector-effect="non-scaling-stroke"
         />
 
         <!-- Тонкие штифты над рядом индикаторов -->
-        <g fill="#b5cde4" opacity="0.6">
+        <g fill="#93adc7" opacity="0.62">
           <rect
             v-for="index in indicatorTicks"
             :key="`tick-${index}`"
-            :x="84 + index * 76 + 9.5"
+            :x="LED_X + index * LED_STEP + 8"
             y="92"
-            width="5"
-            height="11"
-            rx="2.5"
+            width="4"
+            height="10"
+            rx="2"
           />
         </g>
 
-        <!-- Восемь малых индикаторов: все переключаются одновременно -->
-        <g class="ra-leds" :class="{ 'ra-leds--red': lightsRed }">
+        <!-- Восемь индикаторов 20×20 px с независимым случайным миганием -->
+        <g class="ra-leds">
           <rect
-            v-for="index in ledIndexes"
+            v-for="(isGreen, index) in greenLeds"
             :key="`led-${index}`"
             class="ra-led"
-            :x="84 + index * 76"
-            y="108"
-            width="24"
-            height="24"
-            rx="4.5"
+            :class="{ 'ra-led--green': isGreen }"
+            :x="LED_X + index * LED_STEP"
+            :y="LED_Y"
+            :width="LED_SIZE"
+            :height="LED_SIZE"
+            rx="4"
           />
         </g>
 
-        <!-- Блок из четырёх крупных портов справа -->
-        <g>
+        <!-- Блок из четырёх портов справа -->
+        <g fill="#eef6ff">
           <template v-for="column in portColumns" :key="`port-column-${column}`">
             <template v-for="row in portRows" :key="`port-row-${row}`">
               <rect
-                :x="672 + column * 38"
-                :y="88 + row * 38"
-                width="26"
-                height="26"
+                class="ra-port"
+                :x="PORT_X + column * PORT_STEP"
+                :y="PORT_Y + row * PORT_STEP"
+                :width="PORT_SIZE"
+                :height="PORT_SIZE"
                 rx="4"
-                fill="url(#ra-port)"
               />
             </template>
           </template>
@@ -186,17 +180,17 @@ onBeforeUnmount(() => {
 
 .ra-led {
   fill: #ffd15c;
-  filter: drop-shadow(0 0 6px rgba(255, 209, 92, 0.9));
+  filter: drop-shadow(0 0 3px rgba(255, 209, 92, 0.85));
 }
 
-.ra-leds--red .ra-led {
-  fill: #ff6262;
-  filter: drop-shadow(0 0 6px rgba(255, 98, 98, 0.9));
+.ra-led.ra-led--green {
+  fill: #4ee59f;
+  filter: drop-shadow(0 0 3px rgba(78, 229, 159, 0.85));
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ra-led {
-    fill: #ffd15c;
+  .ra-led,
+  .ra-led.ra-led--green {
     filter: none;
   }
 }
