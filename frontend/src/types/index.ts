@@ -45,3 +45,12 @@ export interface UsersQuery {
   page: number
   page_size: number
 }
+
+export interface RouterSettings {
+  address: string
+  updated_at: string
+}
+
+export interface RouterSettingsResponse {
+  router: RouterSettings
+}

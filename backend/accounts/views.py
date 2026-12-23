@@ -23,10 +23,15 @@ from .authentication import (
     enforce_csrf,
     principal_from_session,
 )
-from .models import User
+from .models import RouterSettings, User
 from .permissions import IsAdminPrincipal
 from .principals import Principal, principal_from_user, root_principal
-from .serializers import LoginSerializer, UserSerializer, UserWriteSerializer
+from .serializers import (
+    LoginSerializer,
+    RouterSettingsSerializer,
+    UserSerializer,
+    UserWriteSerializer,
+)
 
 # Фиктивный хеш для выравнивания времени ответа при несуществующем email.
 _DUMMY_PASSWORD_HASH = make_password("tablo-dummy-password-not-used")
@@ -276,3 +281,31 @@ class UserActivationView(APIView):
             raise Http404
 
         return Response({"user": UserSerializer(user).data})
+
+
+class RouterSettingsView(APIView):
+    """Адрес роутера — общая настройка, доступная только администраторам."""
+
+    permission_classes = [IsAdminPrincipal]
+    parser_classes = [JSONParser]
+
+    @staticmethod
+    def _settings() -> RouterSettings:
+        settings_row, _ = RouterSettings.objects.get_or_create(pk=1)
+        return settings_row
+
+    def get(self, request):
+        return Response({"router": RouterSettingsSerializer(self._settings()).data})
+
+    def put(self, request):
+        return self._update(request, partial=False)
+
+    def patch(self, request):
+        return self._update(request, partial=True)
+
+    def _update(self, request, *, partial: bool):
+        router = self._settings()
+        serializer = RouterSettingsSerializer(router, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response({"router": serializer.data})

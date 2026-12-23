@@ -88,3 +88,28 @@ class User(AbstractBaseUser):
         else:
             self.allowed_sections = normalize_sections(self.allowed_sections)
         super().save(*args, **kwargs)
+
+
+class RouterSettings(models.Model):
+    """Единственная запись с адресом управляемого роутера."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    address = models.CharField(
+        "Имя хоста или ip-адрес",
+        max_length=253,
+        blank=True,
+        default="",
+    )
+    updated_at = models.DateTimeField("Обновлён", auto_now=True)
+
+    class Meta:
+        verbose_name = "Настройки роутера"
+        verbose_name_plural = "Настройки роутера"
+
+    def __str__(self) -> str:
+        return self.address or "Адрес не указан"
+
+    def save(self, *args, **kwargs):
+        # Настройка всегда хранится в одной строке.
+        self.pk = 1
+        super().save(*args, **kwargs)

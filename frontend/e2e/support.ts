@@ -60,14 +60,18 @@ export async function screenshot(page: Page, name: string, fullPage = true): Pro
   await page.screenshot({ path: resolve(dir, `${name}.png`), fullPage })
 }
 
-async function csrfToken(api: APIRequestContext): Promise<string> {
+export async function csrfToken(api: APIRequestContext): Promise<string> {
   const state = await api.storageState()
   const cookie = state.cookies.find((item) => item.name === 'csrftoken')
   if (!cookie) throw new Error('CSRF-cookie не получена')
   return cookie.value
 }
 
-async function apiLogin(api: APIRequestContext, login: string, password: string): Promise<void> {
+export async function apiLogin(
+  api: APIRequestContext,
+  login: string,
+  password: string,
+): Promise<void> {
   await api.get('/api/auth/me/')
   const response = await api.post('/api/auth/login/', {
     data: { login, password },

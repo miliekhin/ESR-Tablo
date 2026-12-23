@@ -482,3 +482,123 @@ class UserManagementTests(ApiTestMixin, TestCase):
         self.assertEqual(blank_password.status_code, 400)
         self.assertEqual(blank_password.json().get("password"), ["Укажите пароль."])
         self.assertTrue(User.objects.get(pk=created["id"]).check_password(PASSWORD))
+
+
+class RouterSettingsTests(ApiTestMixin, TestCase):
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.admin = self.make_user(
+            "admin@example.test", "Анна Администратор", role=User.Role.ADMIN
+        )
+        self.user = self.make_user(
+            "user@example.test", "Иван Пользователь", sections=["monitoring"]
+        )
+
+    def login_admin(self):
+        response = self.login(self.admin.email, PASSWORD)
+        self.assertEqual(response.status_code, 200)
+
+    def test_router_settings_are_available_only_to_admins(self):
+        self.assertEqual(self.client.get("/api/settings/router/").status_code, 401)
+
+        self.assertEqual(self.login(self.user.email, PASSWORD).status_code, 200)
+        for method, payload in [("get", None), ("put", {"address": "10.0.0.1"})]:
+            with self.subTest(method=method):
+                response = self.request(method, "/api/settings/router/", payload)
+                self.assertEqual(response.status_code, 403)
+
+        root_client = Client(enforce_csrf_checks=True)
+        root_login = self.login(
+            settings.ROOT_USERNAME, settings.ROOT_PASSWORD, client=root_client
+        )
+        self.assertEqual(root_login.status_code, 200)
+        self.assertEqual(root_client.get("/api/settings/router/").status_code, 200)
+
+    def test_default_address_is_empty_and_valid_values_are_normalized(self):
+        self.login_admin()
+        default = self.request("get", "/api/settings/router/")
+        self.assertEqual(default.status_code, 200)
+        self.assertEqual(default.json()["router"]["address"], "")
+        self.assertIn("updated_at", default.json()["router"])
+
+        host = self.request(
+            "put", "/api/settings/router/", {"address": "  ESR-3250.Lab.Example.  "}
+        )
+        self.assertEqual(host.status_code, 200, host.content)
+        self.assertEqual(host.json()["router"]["address"], "esr-3250.lab.example")
+
+        ipv6 = self.request(
+            "put",
+            "/api/settings/router/",
+            {"address": "2001:0db8:0000:0000:0000:0000:0000:0001"},
+        )
+        self.assertEqual(ipv6.status_code, 200, ipv6.content)
+        self.assertEqual(ipv6.json()["router"]["address"], "2001:db8::1")
+
+        bracketed = self.request("patch", "/api/settings/router/", {"address": "[fe80::1]"})
+        self.assertEqual(bracketed.status_code, 200, bracketed.content)
+        self.assertEqual(bracketed.json()["router"]["address"], "fe80::1")
+
+        single_label = self.request(
+            "patch", "/api/settings/router/", {"address": "  Router  "}
+        )
+        self.assertEqual(single_label.status_code, 200, single_label.content)
+        self.assertEqual(single_label.json()["router"]["address"], "router")
+
+        saved = self.request("get", "/api/settings/router/").json()["router"]
+        self.assertEqual(saved["address"], "router")
+
+    def test_invalid_addresses_are_rejected_without_changing_saved_value(self):
+        self.login_admin()
+        saved = self.request(
+            "put", "/api/settings/router/", {"address": "192.168.1.10"}
+        )
+        self.assertEqual(saved.status_code, 200, saved.content)
+
+        invalid_addresses = [
+            "http://192.168.1.10",
+            "https://router.local",
+            "192.168.1.10:8080",
+            "router.local/path",
+            "router local",
+            "-router.local",
+            "router-.local",
+            "router..local",
+            f"{'a' * 64}.local",
+            "999.1.1.1",
+            "router_local",
+            "[2001:db8::1",
+            "fe80::1%eth0",
+        ]
+        for address in invalid_addresses:
+            with self.subTest(address=address):
+                response = self.request("put", "/api/settings/router/", {"address": address})
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assertIn("address", response.json())
+
+        missing = self.request("put", "/api/settings/router/", {})
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("address", missing.json())
+        current = self.request("get", "/api/settings/router/").json()["router"]
+        self.assertEqual(current["address"], "192.168.1.10")
+
+        cleared = self.request("put", "/api/settings/router/", {"address": "   "})
+        self.assertEqual(cleared.status_code, 200, cleared.content)
+        self.assertEqual(cleared.json()["router"]["address"], "")
+
+    def test_updating_router_settings_requires_csrf(self):
+        self.login_admin()
+        without_token = self.request(
+            "put",
+            "/api/settings/router/",
+            {"address": "10.0.0.1"},
+            csrf=False,
+        )
+        self.assertEqual(without_token.status_code, 403)
+        wrong_origin = self.request(
+            "put",
+            "/api/settings/router/",
+            {"address": "10.0.0.1"},
+            origin="https://evil.example",
+        )
+        self.assertEqual(wrong_origin.status_code, 403)

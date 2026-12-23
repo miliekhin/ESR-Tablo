@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ipaddress
+import re
 import uuid
 
 from django.conf import settings
@@ -7,8 +9,51 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from .models import User
+from .models import RouterSettings, User
 from .sections import SECTION_CHOICES, SECTION_ORDER, normalize_sections
+
+_HOST_LABEL_RE = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
+ROUTER_ADDRESS_ERROR = (
+    "Укажите корректное имя хоста или ip-адрес без http://, порта и пути. "
+    "Например: 192.168.1.1, 10.0.0.1 или router.local."
+)
+
+
+def normalize_router_address(raw_address: str) -> str:
+    """Проверяет адрес без сетевых запросов и возвращает его канонический вид."""
+    value = raw_address.strip()
+    if not value:
+        # Пустое значение допустимо и означает, что адрес ещё не задан.
+        return ""
+    if len(value) > 253 or "%" in value:
+        raise serializers.ValidationError(ROUTER_ADDRESS_ERROR)
+
+    # Допускаем IPv6 в квадратных скобках, но храним без них.
+    ip_candidate = value[1:-1] if value.startswith("[") and value.endswith("]") else value
+    try:
+        return str(ipaddress.ip_address(ip_candidate))
+    except ValueError:
+        pass
+
+    if any(character.isspace() or character in "/\\:@[]" for character in value):
+        raise serializers.ValidationError(ROUTER_ADDRESS_ERROR)
+
+    hostname = value[:-1] if value.endswith(".") else value
+    if not hostname:
+        raise serializers.ValidationError(ROUTER_ADDRESS_ERROR)
+    try:
+        ascii_hostname = hostname.encode("idna").decode("ascii").lower()
+    except UnicodeError as exc:
+        raise serializers.ValidationError(ROUTER_ADDRESS_ERROR) from exc
+
+    labels = ascii_hostname.split(".")
+    if (
+        len(ascii_hostname) > 253
+        or not all(_HOST_LABEL_RE.fullmatch(label) for label in labels)
+        or all(label.isdigit() for label in labels)
+    ):
+        raise serializers.ValidationError(ROUTER_ADDRESS_ERROR)
+    return ascii_hostname
 
 PASSWORD_ERROR_MESSAGES = {
     "password_too_short": "Пароль должен содержать не менее 8 символов.",
@@ -194,3 +239,25 @@ class UserWriteSerializer(serializers.Serializer):
             instance.session_version = uuid.uuid4()
         instance.save()
         return instance
+
+
+class RouterSettingsSerializer(serializers.ModelSerializer):
+    address = serializers.CharField(
+        max_length=253,
+        trim_whitespace=True,
+        allow_blank=True,
+        required=True,
+        error_messages={
+            "required": "Укажите имя хоста или ip-адрес.",
+            "null": "Укажите имя хоста или ip-адрес или передайте пустую строку.",
+            "max_length": "Адрес не должен превышать 253 символа.",
+        },
+    )
+
+    class Meta:
+        model = RouterSettings
+        fields = ("address", "updated_at")
+        read_only_fields = ("updated_at",)
+
+    def validate_address(self, value: str) -> str:
+        return normalize_router_address(value)

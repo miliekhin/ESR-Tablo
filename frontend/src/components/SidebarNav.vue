@@ -37,7 +37,8 @@ const sections: NavItem[] = [
 
 const visibleSections = computed(() => sections.filter((item) => auth.canAccess(item.name)))
 const settingsOpen = ref(true)
-const inSettings = computed(() => route.name === 'settings-users')
+const settingsRouteNames = ['settings-users', 'settings-router']
+const inSettings = computed(() => settingsRouteNames.includes(String(route.name)))
 const isDark = computed(() => theme.theme === 'dark')
 const themeAriaLabel = computed(() =>
   isDark.value ? 'Включить светлую тему' : 'Включить тёмную тему',
@@ -46,7 +47,7 @@ const themeAriaLabel = computed(() =>
 watch(
   () => route.name,
   (name) => {
-    if (name === 'settings-users') settingsOpen.value = true
+    if (settingsRouteNames.includes(String(name))) settingsOpen.value = true
   },
   { immediate: true },
 )
@@ -138,10 +139,19 @@ function handleSettingsClick(): void {
             class="submenu"
           >
             <RouterLink
+              :to="{ name: 'settings-router' }"
+              class="nav-item nav-child"
+              :class="{ active: route.name === 'settings-router' }"
+              :aria-current="route.name === 'settings-router' ? 'page' : undefined"
+            >
+              <span class="nav-icon"><AppIcon name="router" :size="18" /></span>
+              <span class="nav-label">Роутер</span>
+            </RouterLink>
+            <RouterLink
               :to="{ name: 'settings-users' }"
               class="nav-item nav-child"
-              :class="{ active: inSettings }"
-              :aria-current="inSettings ? 'page' : undefined"
+              :class="{ active: route.name === 'settings-users' }"
+              :aria-current="route.name === 'settings-users' ? 'page' : undefined"
             >
               <span class="nav-icon"><AppIcon name="users" :size="18" /></span>
               <span class="nav-label">Пользователи</span>

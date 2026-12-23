@@ -72,6 +72,12 @@ const routes: RouteRecordRaw[] = [
         meta: { admin: true, title: 'Пользователи' },
       },
       {
+        path: 'settings/router',
+        name: 'settings-router',
+        component: () => import('../pages/RouterSettingsPage.vue'),
+        meta: { admin: true, title: 'Роутер' },
+      },
+      {
         path: 'no-access',
         name: 'no-access',
         component: () => import('../pages/NoAccessPage.vue'),
