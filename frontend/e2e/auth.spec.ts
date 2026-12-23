@@ -11,6 +11,14 @@ test.describe('Аутентификация, макет и темы', () => {
     expect(new URL(page.url()).searchParams.get('redirect')).toBe('/hosts')
     await expect(page.getByRole('heading', { name: 'С возвращением' })).toBeVisible()
     await expect(page.locator('.showcase')).toContainText('ESR-3250')
+    await expect(page.locator('.router-art')).toHaveAttribute(
+      'aria-label',
+      /индикаторов периодически мигают зелёным и жёлтым/,
+    )
+    const ledAnimations = await page.locator('.router-art .ra-led').evaluateAll((nodes) =>
+      nodes.map((node) => node.getAnimations().filter((animation) => animation.playState === 'running').length),
+    )
+    expect(ledAnimations).toEqual([1, 1, 1, 1, 1, 1, 1, 1])
     await expect(page.locator('body')).not.toContainText(/суперадмин/i)
     await expect(page.locator('#login-hint')).toHaveCount(0)
     await screenshot(page, 'login-desktop')
