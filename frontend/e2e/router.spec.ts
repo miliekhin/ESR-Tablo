@@ -43,6 +43,10 @@ function saveButton(page: Page) {
   return page.getByRole('button', { name: 'Сохранить адрес', exact: true })
 }
 
+function statusLine(page: Page) {
+  return page.locator('.router-status')
+}
+
 function normalizeMockAddress(value: string): string {
   return value.trim().replace(/\.$/, '').toLowerCase()
 }
@@ -139,6 +143,9 @@ test.describe('Настройки роутера', () => {
     await expect(input).toHaveAttribute('placeholder', '192.168.1.1 или router.local')
     await expect(saveButton(page)).toBeDisabled()
     await expect(page.locator('.card-loading')).toHaveCount(0)
+    await expect(page.locator('.router-availability')).toHaveCount(0)
+    await expect(page.locator('.router-art')).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Проверка доступности' })).toHaveCount(0)
 
     // Некорректный адрес отклоняет backend, ошибка показывается у поля.
     await input.fill('http://192.168.1.1')
@@ -169,9 +176,9 @@ test.describe('Настройки роутера', () => {
     await expect(page.locator('.change-note')).toContainText('Адрес сохранён')
     await expect(saveButton(page)).toBeDisabled()
     expect(await readAddress(api)).toBe('192.168.10.20')
-    const availabilityBadge = page.locator('.router-availability .router-ping')
-    await expect(availabilityBadge).toHaveAttribute('data-state', 'available')
-    await expect(availabilityBadge).toContainText(
+    const availabilityStatus = statusLine(page)
+    await expect(availabilityStatus).toHaveAttribute('data-state', 'available')
+    await expect(availabilityStatus).toContainText(
       'Роутер доступен: 192.168.10.20. Источник ping: 172.18.0.2',
     )
 
@@ -190,8 +197,8 @@ test.describe('Настройки роутера', () => {
     await expect(input).toHaveValue('esr-3250.lab.example')
     await expect(saveButton(page)).toBeDisabled()
     expect(await readAddress(api)).toBe('esr-3250.lab.example')
-    await expect(availabilityBadge).toHaveAttribute('data-state', 'available')
-    await expect(availabilityBadge).toContainText(
+    await expect(availabilityStatus).toHaveAttribute('data-state', 'available')
+    await expect(availabilityStatus).toContainText(
       'Роутер доступен: esr-3250.lab.example. Источник ping: 172.18.0.2',
     )
     await screenshot(page, 'router-settings')
@@ -209,10 +216,7 @@ test.describe('Настройки роутера', () => {
     await expect(page.locator('.change-note')).toContainText('Адрес ещё не указан')
     await expect(saveButton(page)).toBeDisabled()
     expect(await readAddress(api)).toBe('')
-    await expect(availabilityBadge).toHaveAttribute('data-state', 'idle')
-    await expect(availabilityBadge).toContainText(
-      'Введите адрес роутера, чтобы проверить доступность.',
-    )
+    await expect(availabilityStatus).toHaveCount(0)
     expect(availabilityRequests.every(Boolean)).toBe(true)
   })
 
@@ -225,16 +229,17 @@ test.describe('Настройки роутера', () => {
     await expect(page).toHaveURL(/\/settings\/router$/)
 
     const input = page.getByLabel('Имя хоста или ip-адрес', { exact: true })
-    const availabilityBadge = page.locator('.router-availability .router-ping')
-    const availabilityArt = page.locator('.router-availability .router-art')
+    const availabilityStatus = statusLine(page)
     await expect(input).toHaveValue(originalAddress)
+    if (originalAddress) {
+      await expect(availabilityStatus).toHaveAttribute('data-state', 'available')
+    } else {
+      await expect(availabilityStatus).toHaveCount(0)
+    }
 
     // Пустой адрес не проверяется.
     await input.fill('')
-    await expect(availabilityBadge).toHaveAttribute('data-state', 'idle')
-    await expect(availabilityBadge).toContainText(
-      'Введите адрес роутера, чтобы проверить доступность.',
-    )
+    await expect(availabilityStatus).toHaveCount(0)
     const requestsWithEmptyField = availabilityRequests.length
     await page.waitForTimeout(700)
     expect(availabilityRequests).toHaveLength(requestsWithEmptyField)
@@ -242,28 +247,26 @@ test.describe('Настройки роутера', () => {
     // Проверяется именно введённый адрес, ещё до нажатия «Сохранить адрес».
     availabilityMode = 'unavailable'
     await input.fill('192.168.10.20')
-    await expect(availabilityBadge).toHaveAttribute('data-state', 'unavailable')
-    await expect(availabilityBadge).toContainText(
+    await expect(availabilityStatus).toHaveAttribute('data-state', 'unavailable')
+    await expect(availabilityStatus).toContainText(
       'Роутер недоступен: 192.168.10.20. Источник ping: 172.18.0.2',
     )
-    await expect(availabilityArt).toHaveAttribute('aria-label', /красным/)
     await expect(saveButton(page)).toBeEnabled()
     expect(await readAddress(api)).toBe(originalAddress)
 
     // Следующий автоматический опрос подхватывает смену состояния роутера.
     availabilityMode = 'available'
-    await expect(availabilityBadge).toHaveAttribute('data-state', 'available', {
+    await expect(availabilityStatus).toHaveAttribute('data-state', 'available', {
       timeout: 6000,
     })
-    await expect(availabilityBadge).toContainText(
+    await expect(availabilityStatus).toContainText(
       'Роутер доступен: 192.168.10.20. Источник ping: 172.18.0.2',
     )
-    await expect(availabilityArt).toHaveAttribute('aria-label', /зелёным/)
     expect(availabilityRequests.every(Boolean)).toBe(true)
     await screenshot(page, 'router-settings-availability')
 
     await input.fill('')
-    await expect(availabilityBadge).toHaveAttribute('data-state', 'idle')
+    await expect(availabilityStatus).toHaveCount(0)
     expect(availabilityRequests.every(Boolean)).toBe(true)
   })
 
@@ -332,11 +335,11 @@ test.describe('Настройки роутера', () => {
       await expect(input).toHaveValue(originalAddress)
       await expect(saveButton(page)).toBeVisible()
       await expect(sidebar).not.toHaveClass(/is-open/)
-      const availabilityBadge = page.locator('.router-availability .router-ping')
-      await expect(availabilityBadge).toHaveAttribute(
-        'data-state',
-        originalAddress ? 'available' : 'idle',
-      )
+      if (originalAddress) {
+        await expect(statusLine(page)).toHaveAttribute('data-state', 'available')
+      } else {
+        await expect(statusLine(page)).toHaveCount(0)
+      }
 
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth,

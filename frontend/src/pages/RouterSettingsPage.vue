@@ -4,8 +4,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { apiRequest, errorMessage, fieldErrors } from '../api/http'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
-import RouterAvailabilityBadge from '../components/RouterAvailabilityBadge.vue'
-import RouterFrontArt from '../components/RouterFrontArt.vue'
 import { useToastStore } from '../stores/toast'
 import type { RouterAvailability, RouterSettingsResponse } from '../types'
 
@@ -40,12 +38,6 @@ const availabilityPhase = computed<AvailabilityPhase>(() => {
   if (availabilityError.value) return 'error'
   if (!availability.value) return 'checking'
   return availability.value.available ? 'available' : 'unavailable'
-})
-
-const availabilityArtState = computed<boolean | null>(() => {
-  if (availabilityPhase.value === 'available') return true
-  if (availabilityPhase.value === 'unavailable') return false
-  return null
 })
 
 const availabilityText = computed(() => {
@@ -341,29 +333,24 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
-        </form>
-        </section>
 
-        <section
-          v-if="!loading && !loadError"
-          class="router-availability"
-          aria-labelledby="router-availability-title"
-        >
-          <div class="availability-heading">
-            <p class="availability-kicker">Проверка доступности</p>
-            <h2 id="router-availability-title">Состояние роутера</h2>
+          <div
+            v-if="checkedAddress"
+            class="router-status"
+            :class="`is-${availabilityPhase}`"
+            :data-state="availabilityPhase"
+            role="status"
+            aria-live="polite"
+          >
+            <span
+              v-if="availabilityPhase === 'checking'"
+              class="spinner router-status-spinner"
+              aria-hidden="true"
+            ></span>
+            <span v-else class="router-status-dot" aria-hidden="true"></span>
+            <p>{{ availabilityText }}</p>
           </div>
-
-          <RouterFrontArt class="availability-art" :available="availabilityArtState" />
-          <RouterAvailabilityBadge
-            class="availability-pill"
-            :state="availabilityPhase"
-            :message="availabilityText"
-          />
-          <p class="availability-hint">
-            Проверка запускается автоматически, только когда адрес введён, и повторяется
-            каждые 3 секунды. Адрес сохраняется отдельно.
-          </p>
+        </form>
         </section>
       </div>
 
@@ -395,19 +382,6 @@ onBeforeUnmount(() => {
           </ul>
         </section>
 
-        <section class="aside-card aside-note">
-          <span class="note-icon" aria-hidden="true">
-            <AppIcon name="info" :size="18" />
-          </span>
-          <div>
-            <h2>Проверка доступности</h2>
-            <p>
-              Табло отправляет ICMP ping на введённый адрес. Проверка запускается автоматически
-              и повторяется каждые 3 секунды. Сохранение адреса происходит отдельно — кнопкой
-              «Сохранить адрес».
-            </p>
-          </div>
-        </section>
       </aside>
     </div>
   </div>
@@ -583,6 +557,56 @@ onBeforeUnmount(() => {
   color: var(--warning);
 }
 
+.router-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: -2px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.router-status p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.router-status-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.router-status.is-available .router-status-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px var(--success-soft);
+}
+
+.router-status.is-unavailable .router-status-dot,
+.router-status.is-error .router-status-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
+.router-status.is-error p {
+  color: var(--danger-text);
+}
+
+.router-status-spinner {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-top: 1px;
+  color: var(--accent-text);
+}
+
 .action-buttons {
   display: flex;
   align-items: center;
@@ -597,60 +621,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 16px;
   min-width: 0;
-}
-
-.router-availability {
-  position: relative;
-  overflow: hidden;
-  padding: 22px clamp(20px, 2.4vw, 26px);
-  border: 1px solid rgb(141 184 255 / 0.14);
-  border-radius: var(--radius-xl);
-  background:
-    linear-gradient(rgb(168 198 227 / 0.055) 1px, transparent 1px) 0 0 / 42px 42px,
-    linear-gradient(90deg, rgb(168 198 227 / 0.055) 1px, transparent 1px) 0 0 / 42px 42px,
-    radial-gradient(440px 220px at 90% 0%, rgb(47 110 230 / 0.34), transparent 70%),
-    linear-gradient(155deg, #07162d 0%, #0b2142 48%, #07142a 100%);
-  box-shadow: 0 18px 42px rgb(6 20 42 / 0.14);
-  color: #eaf3ff;
-}
-
-.availability-heading {
-  margin-bottom: 8px;
-}
-
-.availability-kicker {
-  margin-bottom: 4px;
-  color: #91b9ff;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.11em;
-  text-transform: uppercase;
-}
-
-.availability-heading h2 {
-  color: #f4f8ff;
-  font-size: 19px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.3;
-}
-
-.availability-art {
-  width: 100%;
-  max-width: 640px;
-  margin: 0 auto 2px;
-}
-
-.availability-pill {
-  margin-top: 2px;
-}
-
-.availability-hint {
-  max-width: 560px;
-  margin: 9px 0 0;
-  color: #8ea9ce;
-  font-size: 12px;
-  line-height: 1.55;
 }
 
 .aside-card {
@@ -717,32 +687,6 @@ onBeforeUnmount(() => {
   line-height: 1.4;
 }
 
-.aside-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-}
-
-.note-icon {
-  display: inline-flex;
-  flex: none;
-  margin-top: 1px;
-  color: var(--accent-text);
-}
-
-.aside-note h2 {
-  color: var(--text);
-}
-
-.aside-note p {
-  margin-top: 6px;
-  color: var(--text-2);
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-
 @media (max-width: 1180px) {
   .router-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -750,7 +694,7 @@ onBeforeUnmount(() => {
 
   .router-aside {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 360px);
     align-items: start;
   }
 }
@@ -763,21 +707,6 @@ onBeforeUnmount(() => {
 
   .router-card {
     border-radius: var(--radius-lg);
-  }
-
-  .router-availability {
-    padding: 18px;
-    border-radius: var(--radius-lg);
-  }
-
-  .availability-heading h2 {
-    font-size: 17px;
-  }
-
-  .availability-art {
-    margin-right: -6px;
-    margin-left: -6px;
-    width: calc(100% + 12px);
   }
 
   .card-header {
