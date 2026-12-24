@@ -229,7 +229,7 @@ onBeforeUnmount(() => {
     <PageHeader
       kicker="Состояние системы"
       title="Мониторинг"
-      description="Загрузка процессора и оперативной памяти Eltex ESR-3250 по данным SNMP."
+      description="Загрузка процессора, оперативной памяти и температура CPU Eltex ESR-3250 по данным SNMP."
     >
       <template #actions>
         <button
@@ -261,6 +261,7 @@ onBeforeUnmount(() => {
     <div v-else-if="!data" class="monitor-skeleton" role="status" aria-label="Загружаем метрики">
       <div class="skeleton-summary skeleton-shimmer"></div>
       <div class="skeleton-grid">
+        <div class="skeleton-card skeleton-shimmer"></div>
         <div class="skeleton-card skeleton-shimmer"></div>
         <div class="skeleton-card skeleton-shimmer"></div>
       </div>
@@ -314,7 +315,7 @@ onBeforeUnmount(() => {
         <h2>Адрес роутера не задан</h2>
         <p>
           Укажите адрес Eltex ESR-3250 в настройках роутера — после этого сборщик начнёт
-          собирать метрики загрузки CPU и RAM.
+          собирать метрики загрузки CPU и RAM, а также температуры процессора.
         </p>
         <RouterLink v-if="auth.isAdmin" :to="{ name: 'settings-router' }" class="btn btn-primary">
           <AppIcon name="settings" :size="17" />
@@ -365,6 +366,17 @@ onBeforeUnmount(() => {
           kind="ram"
           title="Использование RAM"
           description="Оперативная память Eltex ESR-3250"
+          :points="points"
+          :latest="latest"
+          :range="data.range"
+          :from="data.from"
+          :to="data.to"
+          :refreshing="showRefreshing"
+        />
+        <ResourceChartCard
+          kind="cpu_temperature"
+          title="Температура CPU"
+          description="Температура процессора Eltex ESR-3250"
           :points="points"
           :latest="latest"
           :range="data.range"
@@ -523,7 +535,7 @@ onBeforeUnmount(() => {
 
 .metrics-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 20px;
   margin-top: 20px;
 }
@@ -623,7 +635,7 @@ onBeforeUnmount(() => {
 
 .skeleton-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 20px;
   margin-top: 20px;
 }
@@ -654,10 +666,27 @@ onBeforeUnmount(() => {
   }
 }
 
+@media (max-width: 1680px) {
+  .metrics-grid,
+  .skeleton-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .metrics-grid :deep(.metric-card--cpu_temperature),
+  .skeleton-grid .skeleton-card:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (max-width: 1040px) {
   .metrics-grid,
   .skeleton-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .metrics-grid :deep(.metric-card--cpu_temperature),
+  .skeleton-grid .skeleton-card:last-child {
+    grid-column: auto;
   }
 
   .skeleton-card {

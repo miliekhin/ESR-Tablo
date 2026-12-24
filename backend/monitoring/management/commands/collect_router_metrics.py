@@ -19,7 +19,7 @@ from monitoring.services import (
 
 class Command(BaseCommand):
     help = (
-        "Периодически собирает загрузку CPU и RAM роутера по SNMP "
+        "Периодически собирает загрузку CPU и RAM, температуру CPU роутера по SNMP "
         "и сохраняет измерения в PostgreSQL."
     )
 
@@ -33,12 +33,7 @@ class Command(BaseCommand):
     def _report_once(self) -> None:
         sample = run_monitoring_cycle()
         if sample is not None:
-            self.stdout.write(
-                self.style.SUCCESS(
-                    "Метрики получены: "
-                    f"CPU {sample.cpu_percent:.1f}%, RAM {sample.ram_percent:.1f}%."
-                )
-            )
+            self.stdout.write(self.style.SUCCESS(f"Метрики получены: {self._sample_text(sample)}"))
             return
 
         state = CollectorState.objects.filter(pk=1).first()
@@ -49,6 +44,13 @@ class Command(BaseCommand):
             return
         detail = f" ({state.last_error_detail})" if state.last_error_detail else ""
         raise CommandError(f"Сбор метрик завершился ошибкой: {state.last_error_code}{detail}.")
+
+    @staticmethod
+    def _sample_text(sample: MetricSample) -> str:
+        text = f"CPU {sample.cpu_percent:.1f}%, RAM {sample.ram_percent:.1f}%"
+        if sample.cpu_temperature_c is not None:
+            text += f", температура CPU {sample.cpu_temperature_c:.1f}°C"
+        return f"{text}."
 
     def handle(self, *args, **options) -> None:
         if options["once"]:
@@ -80,8 +82,7 @@ class Command(BaseCommand):
                     label = timezone.localtime().strftime("%H:%M:%S")
                     if sample is not None:
                         self.stdout.write(
-                            f"[{label}] Метрики получены: "
-                            f"CPU {sample.cpu_percent:.1f}%, RAM {sample.ram_percent:.1f}%."
+                            f"[{label}] Метрики получены: {self._sample_text(sample)}"
                         )
                     elif state is not None and state.status == CollectorStatus.NOT_CONFIGURED:
                         self.stdout.write(f"[{label}] Сбор не настроен: {state.last_error_code}.")

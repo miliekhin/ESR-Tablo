@@ -141,6 +141,11 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
 
     cpu = Decimal(str(reading.cpu_percent)).quantize(Decimal("0.01"))
     ram = Decimal(str(reading.ram_percent)).quantize(Decimal("0.01"))
+    temperature = (
+        Decimal(str(reading.cpu_temperature_c)).quantize(Decimal("0.01"))
+        if reading.cpu_temperature_c is not None
+        else None
+    )
     with transaction.atomic():
         sample = MetricSample.objects.create(
             router_address=address,
@@ -149,6 +154,7 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             ram_percent=ram,
             ram_used_kb=reading.ram_used_kb,
             ram_total_kb=reading.ram_total_kb,
+            cpu_temperature_c=temperature,
         )
         _save_state(
             status=CollectorStatus.OK,
@@ -178,6 +184,7 @@ def _latest_payload(sample: MetricSample | None) -> dict | None:
         "t": iso_utc(sample.recorded_at),
         "cpu": _round_percent(sample.cpu_percent),
         "ram": _round_percent(sample.ram_percent),
+        "cpu_temperature": _round_percent(sample.cpu_temperature_c),
         "ram_used_kb": sample.ram_used_kb,
         "ram_total_kb": sample.ram_total_kb,
     }
@@ -212,10 +219,20 @@ def build_metrics_payload(range_key: str, now: datetime | None = None) -> dict:
         for sample in samples:
             bucket_ts = math.floor(sample.recorded_at.timestamp() / step_seconds) * step_seconds
             bucket = buckets.setdefault(
-                bucket_ts, {"cpu_sum": 0.0, "ram_sum": 0.0, "count": 0}
+                bucket_ts,
+                {
+                    "cpu_sum": 0.0,
+                    "ram_sum": 0.0,
+                    "temperature_sum": 0.0,
+                    "temperature_count": 0,
+                    "count": 0,
+                },
             )
             bucket["cpu_sum"] += float(sample.cpu_percent)
             bucket["ram_sum"] += float(sample.ram_percent)
+            if sample.cpu_temperature_c is not None:
+                bucket["temperature_sum"] += float(sample.cpu_temperature_c)
+                bucket["temperature_count"] += 1
             bucket["count"] += 1
         if buckets:
             for ts in range(start_ts, end_ts + step_seconds, step_seconds):
@@ -228,6 +245,11 @@ def build_metrics_payload(range_key: str, now: datetime | None = None) -> dict:
                         else None,
                         "ram": _round_percent(bucket["ram_sum"] / bucket["count"])
                         if bucket
+                        else None,
+                        "cpu_temperature": _round_percent(
+                            bucket["temperature_sum"] / bucket["temperature_count"]
+                        )
+                        if bucket and bucket["temperature_count"]
                         else None,
                     }
                 )

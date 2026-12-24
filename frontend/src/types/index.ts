@@ -73,18 +73,20 @@ export interface SnmpAvailability {
 }
 
 export type MetricsRange = '1h' | '6h' | '24h' | '7d'
-export type MetricKey = 'cpu' | 'ram'
+export type MetricKey = 'cpu' | 'ram' | 'cpu_temperature'
 
 export interface MetricPoint {
   t: string
   cpu: number | null
   ram: number | null
+  cpu_temperature: number | null
 }
 
 export interface LatestMetric {
   t: string
   cpu: number | null
   ram: number | null
+  cpu_temperature: number | null
   ram_used_kb: number | null
   ram_total_kb: number | null
 }

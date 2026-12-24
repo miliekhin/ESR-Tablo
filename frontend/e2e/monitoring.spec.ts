@@ -8,31 +8,41 @@ type MockMode = 'ok' | 'stale' | 'empty' | 'not-configured' | 'error'
 
 const RANGE_CONFIG: Record<
   MetricsRange,
-  { seconds: number; step: number; cpu: Array<number | null>; ram: Array<number | null> }
+  {
+    seconds: number
+    step: number
+    cpu: Array<number | null>
+    ram: Array<number | null>
+    cpu_temperature: Array<number | null>
+  }
 > = {
   '1h': {
     seconds: 3600,
     step: 300,
     cpu: [24, 29, 26, 34, 32, null, 38, 41, 37, 40, 36, 34.6],
     ram: [48, 49, 49.5, 50.2, 51, null, 52.4, 53.1, 52.6, 52.9, 52.4, 52.8],
+    cpu_temperature: [37, 38, 37.5, 39, 38, null, 40, 42, 41, 40.5, 40, 39.2],
   },
   '6h': {
     seconds: 21600,
     step: 1800,
     cpu: [19, 24, 28, 33, 30, null, 39, 45, 43, 42, 44, 41.3],
     ram: [46, 47.8, 48.5, 50.4, 51.1, null, 53, 54.2, 53.8, 54.7, 55, 55.1],
+    cpu_temperature: [36, 37, 38, 37.5, 39, null, 40, 42, 41.5, 41, 40.5, 41.2],
   },
   '24h': {
     seconds: 86400,
     step: 7200,
     cpu: [16, 20, 18, 27, 31, null, 48, 62, 58, 55, 52, 57.2],
     ram: [45, 47, 46, 48, 51, null, 55, 59, 60, 58, 62, 61.4],
+    cpu_temperature: [35, 36, 37, 39, 40, null, 43, 46, 45, 44, 43, 42.8],
   },
   '7d': {
     seconds: 604800,
     step: 50400,
     cpu: [12, 18, 22, 17, 25, null, 35, 44, 41, 33, 30, 28.7],
     ram: [43, 45, 46, 44, 48, null, 52, 56, 55, 51, 50, 49.5],
+    cpu_temperature: [34, 35, 36, 35, 37, null, 40, 42, 41, 39, 38, 37.4],
   },
 }
 
@@ -54,6 +64,7 @@ function buildPayload(rawRange: string) {
   const startMs = endMs - config.seconds * 1000
   const points = config.cpu.map((cpu, index) => {
     const ram = config.ram[index]
+    const temperature = config.cpu_temperature[index]
     const isLast = index === config.cpu.length - 1
     return {
       t: iso(startMs + index * stepMs),
@@ -62,6 +73,10 @@ function buildPayload(rawRange: string) {
         ram === null
           ? null
           : Number((ram + (isLast ? tick * 0.1 : 0)).toFixed(1)),
+      cpu_temperature:
+        temperature === null
+          ? null
+          : Number((temperature + (isLast ? tick * 0.1 : 0)).toFixed(1)),
     }
   })
   const last = points[points.length - 1]
@@ -83,6 +98,7 @@ function buildPayload(rawRange: string) {
           t: last.t,
           cpu: last.cpu,
           ram: last.ram,
+          cpu_temperature: last.cpu_temperature,
           ram_used_kb: Math.round(((last.ram ?? 0) / 100) * 4194304),
           ram_total_kb: 4194304,
         }
@@ -123,7 +139,7 @@ async function installMonitoringRoute(page: Page): Promise<void> {
 
 test.describe.configure({ mode: 'serial' })
 
-test.describe('Мониторинг CPU и RAM', () => {
+test.describe('Мониторинг CPU, RAM и температуры', () => {
   test.beforeEach(async ({ page }) => {
     mode = 'ok'
     tick = 0
@@ -132,7 +148,7 @@ test.describe('Мониторинг CPU и RAM', () => {
     await installMonitoringRoute(page)
   })
 
-  test('root видит два графика, статистику и переключает период без перезагрузки', async ({
+  test('root видит три графика, статистику и переключает период без перезагрузки', async ({
     page,
   }) => {
     await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
@@ -146,14 +162,25 @@ test.describe('Мониторинг CPU и RAM', () => {
 
     const cpu = page.locator('.metric-card[data-metric="cpu"]')
     const ram = page.locator('.metric-card[data-metric="ram"]')
+    const temperature = page.locator('.metric-card[data-metric="cpu_temperature"]')
+    await expect(page.locator('.metric-card')).toHaveCount(3)
     await expect(cpu.getByRole('heading', { level: 2, name: 'Загрузка CPU', exact: true })).toBeVisible()
     await expect(
       ram.getByRole('heading', { level: 2, name: 'Использование RAM', exact: true }),
+    ).toBeVisible()
+    await expect(
+      temperature.getByRole('heading', { level: 2, name: 'Температура CPU', exact: true }),
     ).toBeVisible()
     await expect(cpu.locator('.metric-value')).toHaveText('34,6')
     await expect(cpu.locator('.metric-unit')).toHaveText('%')
     await expect(ram.locator('.metric-value')).toHaveText('52,8')
     await expect(ram.locator('.metric-unit')).toHaveText('%')
+    await expect(temperature.locator('.metric-value')).toHaveText('39,2')
+    await expect(temperature.locator('.metric-unit')).toHaveText('°C')
+    await expect(temperature.locator('.metric-stats')).toContainText('Минимум')
+    await expect(temperature.locator('.metric-stats')).toContainText('37,0 °C')
+    await expect(temperature.locator('.metric-stats')).toContainText('39,3 °C')
+    await expect(temperature.locator('.metric-stats')).toContainText('42,0 °C')
     await expect(cpu.locator('.metric-stats')).toContainText('Минимум')
     await expect(cpu.locator('.metric-stats')).toContainText('Среднее')
     await expect(cpu.locator('.metric-stats')).toContainText('Максимум')
@@ -163,11 +190,33 @@ test.describe('Мониторинг CPU и RAM', () => {
 
     const cpuCanvas = cpu.locator('canvas')
     const ramCanvas = ram.locator('canvas')
+    const temperatureCanvas = temperature.locator('canvas')
     await expect(cpuCanvas).toBeVisible()
     await expect(ramCanvas).toBeVisible()
+    await expect(temperatureCanvas).toBeVisible()
     await expect(cpuCanvas).toHaveAttribute('role', 'img')
     await expect(cpuCanvas).toHaveAttribute('aria-label', /График «Загрузка CPU»/)
     await expect(ramCanvas).toHaveAttribute('aria-label', /График «Использование RAM»/)
+    await expect(temperatureCanvas).toHaveAttribute('aria-label', /График «Температура CPU»/)
+    await expect
+      .poll(() =>
+        temperatureCanvas.evaluate((element) => {
+          const context = (element as HTMLCanvasElement).getContext('2d')
+          if (!context) return 0
+          const pixels = context.getImageData(
+            0,
+            0,
+            (element as HTMLCanvasElement).width,
+            (element as HTMLCanvasElement).height,
+          ).data
+          let count = 0
+          for (let index = 3; index < pixels.length; index += 4) {
+            if (pixels[index] > 0) count += 1
+          }
+          return count
+        }),
+      )
+      .toBeGreaterThan(1000)
 
     // Canvas действительно отрисован Chart.js, а не просто присутствует в DOM.
     const drawnPixels = await cpuCanvas.evaluate((element) => {
@@ -192,6 +241,8 @@ test.describe('Мониторинг CPU и RAM', () => {
     )
     await expect(cpu.locator('.metric-value')).toHaveText('57,2')
     await expect(ram.locator('.metric-value')).toHaveText('61,4')
+    await expect(temperature.locator('.metric-value')).toHaveText('42,8')
+    await expect(temperature.locator('.metric-unit')).toHaveText('°C')
     await expect(cpu.locator('.metric-period')).toContainText('последние 24 часа')
     await expect(summary).toHaveClass(/is-ok/)
     await expect(cpu).not.toHaveAttribute('aria-busy', 'true')
@@ -203,6 +254,7 @@ test.describe('Мониторинг CPU и RAM', () => {
     await expect.poll(() => requestedRanges.length).toBeGreaterThan(beforeRefresh)
     await expect(cpu.locator('.metric-value')).toHaveText('57,3')
     await expect(ram.locator('.metric-value')).toHaveText('61,5')
+    await expect(temperature.locator('.metric-value')).toHaveText('42,9')
     expect(requestedRanges[requestedRanges.length - 1]).toBe('24h')
     await screenshot(page, 'monitoring-charts')
   })
@@ -256,9 +308,10 @@ test.describe('Мониторинг CPU и RAM', () => {
       await expect(summary).toContainText('Данные устарели')
       await expect(summary).toContainText('Последнее успешное измерение')
       const cards = page.locator('.metric-card')
-      await expect(cards).toHaveCount(2)
-      await expect(cards.nth(0).locator('canvas')).toBeVisible()
-      await expect(cards.nth(1).locator('canvas')).toBeVisible()
+      await expect(cards).toHaveCount(3)
+      for (let index = 0; index < 3; index += 1) {
+        await expect(cards.nth(index).locator('canvas')).toBeVisible()
+      }
 
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth,

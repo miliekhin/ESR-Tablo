@@ -14,6 +14,9 @@ class MetricSample(models.Model):
     ram_percent = models.DecimalField(max_digits=5, decimal_places=2)
     ram_used_kb = models.BigIntegerField(null=True, blank=True)
     ram_total_kb = models.BigIntegerField(null=True, blank=True)
+    cpu_temperature_c = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True
+    )
 
     class Meta:
         ordering = ("-recorded_at",)
@@ -29,6 +32,11 @@ class MetricSample(models.Model):
             models.CheckConstraint(
                 condition=Q(ram_percent__gte=0, ram_percent__lte=100),
                 name="metric_ram_percent_range",
+            ),
+            models.CheckConstraint(
+                condition=Q(cpu_temperature_c__isnull=True)
+                | Q(cpu_temperature_c__gte=-40, cpu_temperature_c__lte=150),
+                name="metric_cpu_temperature_range",
             ),
         ]
         indexes = [

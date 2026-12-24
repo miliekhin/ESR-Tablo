@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import socket
 from dataclasses import dataclass
 
@@ -33,6 +34,8 @@ CPU_ONE_MINUTE_OID = "1.3.6.1.4.1.9.9.109.1.1.1.1.7"
 # UCD-SNMP-MIB: объём памяти в килобайтах.
 MEM_TOTAL_OID = "1.3.6.1.4.1.2021.4.5.0"
 MEM_AVAIL_OID = "1.3.6.1.4.1.2021.4.6.0"
+# RADLAN-Physicaldescription-MIB: rlPhdUnitEnvParamTempSensorValue — температура CPU, °C.
+CPU_TEMPERATURE_OID = "1.3.6.1.4.1.89.53.15.1.9.0"
 
 # На восемь строк CPU и два OID памяти уходит чуть больше, чем на один get.
 METRICS_DEADLINE_SECONDS = 8.0
@@ -53,6 +56,7 @@ class SnmpResourceReading:
     ram_percent: float
     ram_used_kb: int
     ram_total_kb: int
+    cpu_temperature_c: float | None = None
 
 
 def _reason_from_error_status(error_status) -> str:
@@ -109,7 +113,10 @@ def _parse_cpu_values(walk_results: list[tuple]) -> list[int]:
 
 
 def _calculate_resources(
-    cpu_values: list[int], total_kb: int, available_kb: int
+    cpu_values: list[int],
+    total_kb: int,
+    available_kb: int,
+    cpu_temperature_c: float | None = None,
 ) -> SnmpResourceReading:
     if not cpu_values:
         raise SnmpMetricsError("snmp_error", "Роутер не вернул значения CPU.")
@@ -123,7 +130,37 @@ def _calculate_resources(
         ram_percent=round(ram_percent, 2),
         ram_used_kb=used_kb,
         ram_total_kb=total_kb,
+        cpu_temperature_c=cpu_temperature_c,
     )
+
+
+async def _read_cpu_temperature(engine, credentials, target) -> float | None:
+    """Читает температуру CPU. Датчик необязателен и не должен ломать сбор CPU/RAM."""
+
+    try:
+        error_indication, error_status, _error_index, var_binds = await get_cmd(
+            engine,
+            credentials,
+            target,
+            ContextData(),
+            ObjectType(ObjectIdentity(CPU_TEMPERATURE_OID)),
+            lookupMib=False,
+        )
+    except Exception as exc:
+        logger.debug(
+            "Температура CPU недоступна (%s).", type(exc).__name__
+        )
+        return None
+    if error_indication or error_status or not var_binds:
+        logger.debug("Роутер не вернул температуру CPU.")
+        return None
+    try:
+        temperature = float(str(var_binds[0][1]))
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(temperature) or not -40 <= temperature <= 150:
+        return None
+    return round(temperature, 1)
 
 
 async def _collect_resources(address: str, username: str, password: str) -> SnmpResourceReading:
@@ -176,13 +213,16 @@ async def _collect_resources(address: str, username: str, password: str) -> Snmp
                 "snmp_error", "OID памяти вернули нечисловое значение."
             ) from exc
         cpu_values = _parse_cpu_values(cpu_results)
-        return _calculate_resources(cpu_values, total_kb, available_kb)
+        cpu_temperature_c = await _read_cpu_temperature(engine, credentials, target)
+        return _calculate_resources(
+            cpu_values, total_kb, available_kb, cpu_temperature_c
+        )
     finally:
         engine.close_dispatcher()
 
 
 def collect_snmp_metrics(address: str, username: str, password: str) -> SnmpResourceReading:
-    """Читает CPU и RAM с ESR-3250 через SNMPv3 authPriv (SHA-1/AES-256)."""
+    """Читает CPU, RAM и температуру CPU с ESR-3250 через SNMPv3 authPriv."""
 
     async def run_with_deadline() -> SnmpResourceReading:
         return await asyncio.wait_for(

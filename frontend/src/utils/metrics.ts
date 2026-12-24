@@ -55,6 +55,15 @@ export function formatPercent(value: number | null | undefined): string {
   return formatted === '—' ? formatted : `${formatted}%`
 }
 
+export function metricUnit(key: MetricKey): string {
+  return key === 'cpu_temperature' ? '°C' : '%'
+}
+
+export function formatMetric(value: number | null | undefined, key: MetricKey): string {
+  const formatted = formatPercentNumber(value)
+  return formatted === '—' ? formatted : `${formatted} ${metricUnit(key)}`
+}
+
 /** Округление до десятых, чтобы статистика совпадала с точностью API. */
 export function roundMetric(value: number): number {
   return Math.round(value * 10) / 10
@@ -95,5 +104,7 @@ export function formatFullDateTime(iso: string | number | null | undefined): str
 }
 
 export function metricLabel(key: MetricKey): string {
-  return key === 'cpu' ? 'Загрузка CPU' : 'Использование RAM'
+  if (key === 'cpu') return 'Загрузка CPU'
+  if (key === 'ram') return 'Использование RAM'
+  return 'Температура CPU'
 }

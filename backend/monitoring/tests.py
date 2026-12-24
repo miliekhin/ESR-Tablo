@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from io import StringIO
 from unittest import mock
@@ -21,10 +22,12 @@ from .services import (
 )
 from .snmp_metrics import (
     CPU_ONE_MINUTE_OID,
+    CPU_TEMPERATURE_OID,
     SnmpMetricsError,
     SnmpResourceReading,
     _calculate_resources,
     _parse_cpu_values,
+    _read_cpu_temperature,
 )
 
 
@@ -46,11 +49,38 @@ class SnmpMetricsCalculationTests(SimpleTestCase):
         self.assertEqual(empty.exception.reason, "snmp_error")
 
     def test_calculate_resources_averages_cpu_and_provides_used_ram(self):
-        reading = _calculate_resources([10, 20, 60], total_kb=1000, available_kb=400)
+        reading = _calculate_resources(
+            [10, 20, 60], total_kb=1000, available_kb=400, cpu_temperature_c=37.5
+        )
         self.assertEqual(reading.cpu_percent, 30.0)
         self.assertEqual(reading.ram_percent, 60.0)
         self.assertEqual(reading.ram_used_kb, 600)
         self.assertEqual(reading.ram_total_kb, 1000)
+        self.assertEqual(reading.cpu_temperature_c, 37.5)
+
+    def test_temperature_is_optional_for_resource_calculation(self):
+        reading = _calculate_resources([10], total_kb=1000, available_kb=500)
+        self.assertIsNone(reading.cpu_temperature_c)
+
+    def test_temperature_reader_returns_sensor_value_or_none(self):
+        async def read_result(result):
+            with mock.patch(
+                "monitoring.snmp_metrics.get_cmd",
+                new=mock.AsyncMock(return_value=result),
+            ):
+                return await _read_cpu_temperature(None, None, None)
+
+        self.assertEqual(
+            asyncio.run(read_result((None, None, 0, [(CPU_TEMPERATURE_OID, "37")]))),
+            37.0,
+        )
+        self.assertIsNone(
+            asyncio.run(read_result((None, None, 0, [(CPU_TEMPERATURE_OID, "no-data")])))
+        )
+        self.assertIsNone(asyncio.run(read_result((None, None, 0, []))))
+        self.assertIsNone(
+            asyncio.run(read_result((None, None, 0, [(CPU_TEMPERATURE_OID, "200")])))
+        )
 
     def test_calculate_resources_clamps_bounds(self):
         empty_ram = _calculate_resources([0], total_kb=1000, available_kb=1200)
@@ -81,6 +111,7 @@ class MonitoringCycleTests(TestCase):
             ram_percent=62.5,
             ram_used_kb=625_000,
             ram_total_kb=1_000_000,
+            cpu_temperature_c=42.25,
         )
 
     @mock.patch("monitoring.services.collect_snmp_metrics")
@@ -96,6 +127,7 @@ class MonitoringCycleTests(TestCase):
         self.assertEqual(str(sample.cpu_percent), "23.46")
         self.assertEqual(str(sample.ram_percent), "62.50")
         self.assertEqual(sample.ram_used_kb, 625_000)
+        self.assertEqual(str(sample.cpu_temperature_c), "42.25")
         self.assertEqual(sample.recorded_at, now)
         state = CollectorState.objects.get(pk=1)
         self.assertEqual(state.status, CollectorStatus.OK)
@@ -186,6 +218,7 @@ class MonitoringCycleTests(TestCase):
         stdout = StringIO()
         call_command("collect_router_metrics", "--once", stdout=stdout)
         self.assertIn("CPU 23.5%, RAM 62.5%", stdout.getvalue())
+        self.assertIn("температура CPU", stdout.getvalue())
 
         collect.side_effect = SnmpMetricsError("authentication_failed", "SNMP error indication")
         stderr = StringIO()
@@ -207,6 +240,7 @@ class BuildMetricsPayloadTests(TestCase):
         ram: str = "20.00",
         *,
         address: str = "192.168.1.1",
+        temperature: str | None = "42.00",
     ) -> MetricSample:
         return MetricSample.objects.create(
             router_address=address,
@@ -215,6 +249,7 @@ class BuildMetricsPayloadTests(TestCase):
             ram_percent=ram,
             ram_used_kb=200,
             ram_total_kb=1000,
+            cpu_temperature_c=temperature,
         )
 
     def test_unknown_range_is_rejected(self):
@@ -246,29 +281,56 @@ class BuildMetricsPayloadTests(TestCase):
 
     def test_points_are_bucketed_and_missing_buckets_are_null(self):
         now = datetime(2026, 12, 24, 12, 0, 30, tzinfo=UTC)
-        self.add_sample(now - timedelta(minutes=1), "10.00", "20.00")
-        self.add_sample(now - timedelta(seconds=45), "20.00", "40.00")
-        self.add_sample(now - timedelta(seconds=30), "30.00", "50.00")
+        self.add_sample(now - timedelta(minutes=1), "10.00", "20.00", temperature="30.00")
+        self.add_sample(now - timedelta(seconds=45), "20.00", "40.00", temperature="40.00")
+        self.add_sample(now - timedelta(seconds=30), "30.00", "50.00", temperature="50.00")
 
         payload = build_metrics_payload("1h", now=now)
 
         self.assertEqual(len(payload["points"]), 121)
         self.assertEqual(
             payload["points"][-3],
-            {"t": "2026-12-24T11:59:30Z", "cpu": 15.0, "ram": 30.0},
+            {
+                "t": "2026-12-24T11:59:30Z",
+                "cpu": 15.0,
+                "ram": 30.0,
+                "cpu_temperature": 35.0,
+            },
         )
         self.assertEqual(
             payload["points"][-2],
-            {"t": "2026-12-24T12:00:00Z", "cpu": 30.0, "ram": 50.0},
+            {
+                "t": "2026-12-24T12:00:00Z",
+                "cpu": 30.0,
+                "ram": 50.0,
+                "cpu_temperature": 50.0,
+            },
         )
         self.assertEqual(
             payload["points"][-1],
-            {"t": "2026-12-24T12:00:30Z", "cpu": None, "ram": None},
+            {
+                "t": "2026-12-24T12:00:30Z",
+                "cpu": None,
+                "ram": None,
+                "cpu_temperature": None,
+            },
         )
         self.assertIsNotNone(payload["latest"])
         self.assertEqual(payload["latest"]["cpu"], 30.0)
+        self.assertEqual(payload["latest"]["cpu_temperature"], 50.0)
         self.assertEqual(payload["latest"]["t"], "2026-12-24T12:00:00Z")
         self.assertEqual(payload["latest"]["ram_used_kb"], 200)
+
+    def test_temperature_can_be_missing_in_some_buckets(self):
+        now = datetime(2026, 12, 24, 12, 0, 30, tzinfo=UTC)
+        self.add_sample(now - timedelta(seconds=30), temperature=None)
+
+        payload = build_metrics_payload("1h", now=now)
+
+        non_empty = [point for point in payload["points"] if point["cpu"] is not None]
+        self.assertEqual(len(non_empty), 1)
+        self.assertIsNone(non_empty[0]["cpu_temperature"])
+        self.assertIsNone(payload["latest"]["cpu_temperature"])
 
     def test_only_current_router_address_is_returned(self):
         now = datetime(2026, 12, 24, 12, 0, 30, tzinfo=UTC)
@@ -278,7 +340,17 @@ class BuildMetricsPayloadTests(TestCase):
         payload = build_metrics_payload("1h", now=now)
 
         non_empty = [point for point in payload["points"] if point["cpu"] is not None]
-        self.assertEqual(non_empty, [{"t": "2026-12-24T12:00:00Z", "cpu": 12.0, "ram": 34.0}])
+        self.assertEqual(
+            non_empty,
+            [
+                {
+                    "t": "2026-12-24T12:00:00Z",
+                    "cpu": 12.0,
+                    "ram": 34.0,
+                    "cpu_temperature": 42.0,
+                }
+            ],
+        )
         self.assertEqual(payload["latest"]["cpu"], 12.0)
 
     def test_collector_state_for_other_address_is_not_shown(self):
@@ -346,6 +418,7 @@ class MonitoringApiTests(ApiTestMixin, TestCase):
             ram_percent="44.20",
             ram_used_kb=442,
             ram_total_kb=1000,
+            cpu_temperature_c="52.30",
         )
 
     def test_endpoint_requires_authentication(self):
@@ -374,11 +447,12 @@ class MonitoringApiTests(ApiTestMixin, TestCase):
         self.assertIsNotNone(body["latest"])
         self.assertEqual(body["latest"]["cpu"], 15.4)
         self.assertEqual(body["latest"]["ram"], 44.2)
+        self.assertEqual(body["latest"]["cpu_temperature"], 52.3)
         self.assertIn("collector", body)
         self.assertIn("interval_seconds", body["collector"])
         self.assertIn("stale", body["collector"])
         self.assertTrue(body["points"])
-        self.assertEqual(set(body["points"][-1]), {"t", "cpu", "ram"})
+        self.assertEqual(set(body["points"][-1]), {"t", "cpu", "ram", "cpu_temperature"})
 
     def test_invalid_range_returns_field_error(self):
         self.login(self.admin.email, self.PASSWORD)

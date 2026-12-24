@@ -18,10 +18,11 @@ import {
   METRICS_RANGES,
   calculateMetricStats,
   formatFullDateTime,
-  formatPercent,
+  formatMetric,
   formatPercentNumber,
   formatTick,
   metricLabel,
+  metricUnit,
 } from '../utils/metrics'
 import AppIcon from './AppIcon.vue'
 
@@ -58,14 +59,20 @@ const hasData = computed(() => stats.value.count > 0)
 const rangeTitle = computed(
   () => METRICS_RANGES.find((option) => option.key === props.range)?.title ?? '',
 )
-const currentPercent = computed(() => formatPercent(current.value))
+const currentLabel = computed(() => formatMetric(current.value, props.kind))
+const currentUnit = computed(() => metricUnit(props.kind))
 const rangeText = computed(() => `за период ${rangeTitle.value.replace(/^за /, '')}`)
+const metricIcon = computed(() => {
+  if (props.kind === 'cpu') return 'cpu'
+  if (props.kind === 'ram') return 'memory'
+  return 'thermometer'
+})
 
 const chartAriaLabel = computed(() => {
   const statsText = hasData.value
-    ? `Минимум ${formatPercent(stats.value.min)}, среднее ${formatPercent(stats.value.avg)}, максимум ${formatPercent(stats.value.max)} ${rangeTitle.value}.`
+    ? `Минимум ${formatMetric(stats.value.min, props.kind)}, среднее ${formatMetric(stats.value.avg, props.kind)}, максимум ${formatMetric(stats.value.max, props.kind)} ${rangeTitle.value}.`
     : 'Данных за выбранный период нет.'
-  return `График «${props.title}»: текущее значение ${currentPercent.value}. ${statsText}`
+  return `График «${props.title}»: текущее значение ${currentLabel.value}. ${statsText}`
 })
 
 function cssVar(name: string, fallback: string): string {
@@ -89,7 +96,12 @@ function renderChart(): void {
   destroyChart()
   if (!canvas.value || !hasData.value) return
 
-  const lineColor = props.kind === 'cpu' ? cssVar('--accent', '#2563eb') : cssVar('--success', '#0b8f61')
+  const lineColor =
+    props.kind === 'cpu'
+      ? cssVar('--accent', '#2563eb')
+      : props.kind === 'ram'
+        ? cssVar('--success', '#0b8f61')
+        : cssVar('--warning', '#a45d07')
   const textColor = cssVar('--text-3', '#78879d')
   const borderColor = cssVar('--border', '#e2e8f2')
   const surface = cssVar('--surface', '#ffffff')
@@ -102,6 +114,13 @@ function renderChart(): void {
   const seriesLabel = metricLabel(props.kind)
   const min = Date.parse(props.from)
   const max = Date.parse(props.to)
+  const isTemperature = props.kind === 'cpu_temperature'
+  const temperatureMax = Math.min(
+    110,
+    Math.max(60, Math.ceil(((stats.value.max ?? 0) + 5) / 10) * 10),
+  )
+  const yMax = isTemperature ? temperatureMax : 100
+  const yStep = isTemperature ? (yMax <= 60 ? 15 : yMax <= 80 ? 20 : 25) : 25
 
   const options: ChartOptions<'line'> = {
     responsive: true,
@@ -129,7 +148,7 @@ function renderChart(): void {
             const value = items[0]?.parsed.x
             return typeof value === 'number' ? formatFullDateTime(value) : ''
           },
-          label: (item) => `${seriesLabel}: ${formatPercent(item.parsed.y)}`,
+          label: (item) => `${seriesLabel}: ${formatMetric(item.parsed.y, props.kind)}`,
         },
       },
     },
@@ -153,15 +172,15 @@ function renderChart(): void {
       y: {
         type: 'linear',
         min: 0,
-        max: 100,
+        max: yMax,
         border: { display: false },
         grid: { color: withAlpha(borderColor, 0.72), drawTicks: false },
         ticks: {
           color: textColor,
           padding: 9,
-          stepSize: 25,
+          stepSize: yStep,
           font: { family: fontFamily, size: 10.5, weight: 500 },
-          callback: (value) => `${value}%`,
+          callback: (value) => `${value}${metricUnit(props.kind)}`,
         },
       },
     },
@@ -217,16 +236,16 @@ watch(
     <header class="metric-head">
       <div class="metric-heading">
         <span class="metric-icon" aria-hidden="true">
-          <AppIcon :name="kind === 'cpu' ? 'cpu' : 'memory'" :size="21" />
+          <AppIcon :name="metricIcon" :size="21" />
         </span>
         <div>
           <h2 :id="`metric-title-${kind}`">{{ title }}</h2>
           <p>{{ description }}</p>
         </div>
       </div>
-      <div class="metric-current" :aria-label="`Текущее значение: ${currentPercent}`">
+      <div class="metric-current" :aria-label="`Текущее значение: ${currentLabel}`">
         <span class="metric-value">{{ formatPercentNumber(current) }}</span>
-        <span v-if="current !== null" class="metric-unit">%</span>
+        <span v-if="current !== null" class="metric-unit">{{ currentUnit }}</span>
       </div>
     </header>
 
@@ -243,15 +262,15 @@ watch(
     <dl v-if="hasData" class="metric-stats">
       <div>
         <dt>Минимум</dt>
-        <dd>{{ formatPercent(stats.min) }}</dd>
+        <dd>{{ formatMetric(stats.min, kind) }}</dd>
       </div>
       <div>
         <dt>Среднее</dt>
-        <dd>{{ formatPercent(stats.avg) }}</dd>
+        <dd>{{ formatMetric(stats.avg, kind) }}</dd>
       </div>
       <div>
         <dt>Максимум</dt>
-        <dd>{{ formatPercent(stats.max) }}</dd>
+        <dd>{{ formatMetric(stats.max, kind) }}</dd>
       </div>
       <span class="metric-period">{{ rangeText }}</span>
     </dl>
@@ -267,7 +286,7 @@ watch(
 
   position: relative;
   min-width: 0;
-  padding: 24px 26px 21px;
+  padding: 22px 22px 20px;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
@@ -296,10 +315,18 @@ watch(
   --metric-rgb: var(--success-rgb);
 }
 
+.metric-card--cpu_temperature {
+  --metric-color: var(--warning);
+  --metric-soft: var(--warning-soft);
+  --metric-border: var(--warning-border);
+  --metric-text: var(--warning);
+  --metric-rgb: var(--warning-rgb);
+}
+
 .metric-card::before {
   position: absolute;
   top: 0;
-  left: 26px;
+  left: 22px;
   width: 52px;
   height: 3px;
   border-radius: 0 0 4px 4px;
