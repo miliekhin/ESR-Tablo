@@ -124,8 +124,12 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             reason=exc.reason,
             detail=exc.detail,
         )
+        stage_note = f" (этап: {exc.stage})" if exc.stage else ""
         logger.warning(
-            "SNMP-метрики с %s не получены: %s.", address, exc.reason
+            "SNMP-метрики с %s не получены: %s%s.",
+            address,
+            exc.reason,
+            stage_note,
         )
         return None
     except Exception as exc:  # Защита фонового процесса от неожиданных ошибок.

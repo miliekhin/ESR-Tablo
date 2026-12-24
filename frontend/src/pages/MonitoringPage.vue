@@ -122,14 +122,16 @@ const overview = computed<{
     }
   }
   const lastMeasurement = formatDayTime(latest.value.t)
-  if (current.collector.status === 'error' || current.collector.stale) {
+  // A single failed poll does not make the last fresh sample stale: keep the
+  // dashboard calm until the collector actually falls behind.
+  if (current.collector.stale) {
     const reason = current.collector.reason
       ? `${reasonMessage(current.collector.reason)} `
       : ''
     return {
       tone: 'warning',
       icon: 'alert-circle',
-      title: current.collector.status === 'error' ? 'Роутер не отвечает' : 'Данные устарели',
+      title: 'Данные устарели',
       detail: `${reason}Последнее успешное измерение: ${lastMeasurement}.`,
     }
   }

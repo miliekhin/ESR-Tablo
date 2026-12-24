@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test'
 import { ROOT_LOGIN, ROOT_PASSWORD, loginAs, screenshot } from './support'
 
 type MetricsRange = '1h' | '6h' | '24h' | '7d'
-type MockMode = 'ok' | 'stale' | 'empty' | 'not-configured' | 'error'
+type MockMode = 'ok' | 'stale' | 'empty' | 'not-configured' | 'error' | 'fresh-error'
 
 const RANGE_CONFIG: Record<
   MetricsRange,
@@ -83,6 +83,7 @@ function buildPayload(rawRange: string) {
   const isAddressless = mode === 'not-configured'
   const isEmpty = mode === 'empty'
   const isStale = mode === 'stale'
+  const isFreshError = mode === 'fresh-error'
   const hasData = !isAddressless && !isEmpty
 
   return {
@@ -104,8 +105,8 @@ function buildPayload(rawRange: string) {
         }
       : null,
     collector: {
-      status: isAddressless ? 'not_configured' : 'ok',
-      reason: null,
+      status: isAddressless ? 'not_configured' : isFreshError ? 'error' : 'ok',
+      reason: isFreshError ? 'timeout' : null,
       last_attempt_at: isAddressless ? null : iso(Date.now()),
       last_success_at: hasData ? last.t : null,
       interval_seconds: intervalSeconds,
@@ -292,6 +293,24 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     await settingsLink.click()
     await expect(page).toHaveURL(/\/settings\/router$/)
     await expect(page.getByRole('heading', { level: 1, name: 'Роутер' })).toBeVisible()
+  })
+
+  test('ошибка последнего опроса не скрывает свежие показания и не делает их устаревшими', async ({
+    page,
+  }) => {
+    mode = 'fresh-error'
+    await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
+    await expect(page).toHaveURL(/\/monitoring$/)
+
+    const summary = page.locator('.monitor-summary')
+    await expect(summary).toHaveClass(/is-ok/)
+    await expect(summary).toContainText('Данные актуальны')
+    await expect(summary).not.toContainText('Роутер не отвечает')
+    await expect(summary).not.toContainText('Данные устарели')
+    await expect(page.locator('.metric-card')).toHaveCount(3)
+    await expect(
+      page.locator('.metric-card[data-metric="cpu_temperature"] .metric-value'),
+    ).toHaveText('39,2')
   })
 
   test.describe('Мобильный мониторинг и устаревшие данные', () => {

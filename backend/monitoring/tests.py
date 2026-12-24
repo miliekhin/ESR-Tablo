@@ -21,13 +21,21 @@ from .services import (
     run_monitoring_cycle,
 )
 from .snmp_metrics import (
+    COLLECTOR_SNMP_RETRIES,
+    COLLECTOR_SNMP_TIMEOUT_SECONDS,
     CPU_ONE_MINUTE_OID,
     CPU_TEMPERATURE_OID,
+    METRICS_DEADLINE_SECONDS,
+    STAGE_CPU,
+    STAGE_RAM,
+    STAGE_TEMPERATURE,
     SnmpMetricsError,
     SnmpResourceReading,
     _calculate_resources,
     _parse_cpu_values,
     _read_cpu_temperature,
+    _raise_for_snmp_error,
+    collect_snmp_metrics,
 )
 
 
@@ -81,6 +89,59 @@ class SnmpMetricsCalculationTests(SimpleTestCase):
         self.assertIsNone(
             asyncio.run(read_result((None, None, 0, [(CPU_TEMPERATURE_OID, "200")])))
         )
+
+    def test_collector_uses_longer_timeout_retry_and_deadline_than_settings_probe(self):
+        from accounts.snmp_availability import SNMP_RETRIES, SNMP_TIMEOUT_SECONDS
+
+        self.assertEqual(COLLECTOR_SNMP_TIMEOUT_SECONDS, 4.0)
+        self.assertEqual(COLLECTOR_SNMP_RETRIES, 1)
+        self.assertEqual(METRICS_DEADLINE_SECONDS, 15.0)
+        # Интерактивная проверка SNMP на странице настроек не должна замедляться.
+        self.assertEqual(SNMP_TIMEOUT_SECONDS, 2.0)
+        self.assertEqual(SNMP_RETRIES, 0)
+
+    def test_snmp_error_keeps_stage_in_detail(self):
+        with self.assertRaises(SnmpMetricsError) as error:
+            _raise_for_snmp_error(Exception("RequestTimedOut"), 0, stage=STAGE_CPU)
+        self.assertEqual(error.exception.reason, "timeout")
+        self.assertEqual(error.exception.stage, STAGE_CPU)
+        self.assertIn(STAGE_CPU, error.exception.detail)
+
+    def test_temperature_timeout_is_optional_but_logged_with_stage(self):
+        async def timed_out_request():
+            with mock.patch(
+                "monitoring.snmp_metrics.get_cmd",
+                new=mock.AsyncMock(
+                    return_value=(Exception("RequestTimedOut"), 0, 0, [])
+                ),
+            ):
+                with self.assertLogs("monitoring.snmp_metrics", level="WARNING") as logs:
+                    result = await _read_cpu_temperature(None, None, None)
+            return result, "\n".join(logs.output)
+
+        result, log_output = asyncio.run(timed_out_request())
+        self.assertIsNone(result)
+        self.assertIn("таймаут", log_output)
+        self.assertIn(STAGE_TEMPERATURE, log_output)
+
+    def test_overall_timeout_reports_last_stage_and_logs_it(self):
+        async def stalled_collection(address, username, password, tracker):
+            tracker["current"] = STAGE_RAM
+            raise TimeoutError("test deadline")
+
+        with mock.patch(
+            "monitoring.snmp_metrics._collect_resources",
+            side_effect=stalled_collection,
+        ):
+            with self.assertLogs("monitoring.snmp_metrics", level="WARNING") as logs:
+                with self.assertRaises(SnmpMetricsError) as error:
+                    collect_snmp_metrics("192.168.1.1", "zabbix", "secret-value")
+
+        self.assertEqual(error.exception.reason, "timeout")
+        self.assertEqual(error.exception.stage, STAGE_RAM)
+        self.assertIn(STAGE_RAM, error.exception.detail)
+        self.assertIn(STAGE_RAM, "\n".join(logs.output))
+        self.assertNotIn("secret-value", error.exception.detail)
 
     def test_calculate_resources_clamps_bounds(self):
         empty_ram = _calculate_resources([0], total_kb=1000, available_kb=1200)
@@ -191,6 +252,23 @@ class MonitoringCycleTests(TestCase):
         self.assertEqual(state.last_error_code, "snmp_error")
         self.assertNotIn("secret-internal-information", state.last_error_detail)
         self.assertEqual(MetricSample.objects.count(), 0)
+
+    @mock.patch("monitoring.services.collect_snmp_metrics")
+    def test_snmp_failure_logs_stage_without_sensitive_values(self, collect):
+        collect.side_effect = SnmpMetricsError(
+            "timeout",
+            f"SNMP error indication: RequestTimedOut; этап: {STAGE_CPU}",
+            stage=STAGE_CPU,
+        )
+
+        with self.assertLogs("monitoring.services", level="WARNING") as logs:
+            self.assertIsNone(run_monitoring_cycle())
+
+        output = "\n".join(logs.output)
+        self.assertIn("timeout", output)
+        self.assertIn(STAGE_CPU, output)
+        self.assertNotIn("secret-internal-information", output)
+        self.assertNotIn("Snmp!Password-27", output)
 
     def test_prune_old_samples_only_deletes_expired_rows(self):
         now = timezone.now()
