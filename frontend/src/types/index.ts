@@ -71,3 +71,41 @@ export interface SnmpAvailability {
   reason: 'reachable' | 'unreachable' | 'authentication_failed' | 'not_configured' | string
   checked_at: string
 }
+
+export type MetricsRange = '1h' | '6h' | '24h' | '7d'
+export type MetricKey = 'cpu' | 'ram'
+
+export interface MetricPoint {
+  t: string
+  cpu: number | null
+  ram: number | null
+}
+
+export interface LatestMetric {
+  t: string
+  cpu: number | null
+  ram: number | null
+  ram_used_kb: number | null
+  ram_total_kb: number | null
+}
+
+export interface CollectorInfo {
+  status: 'unknown' | 'ok' | 'error' | 'not_configured'
+  reason: string | null
+  last_attempt_at: string | null
+  last_success_at: string | null
+  interval_seconds: number
+  stale: boolean
+}
+
+export interface ResourceMetrics {
+  range: MetricsRange
+  step_seconds: number
+  from: string
+  to: string
+  generated_at: string
+  router_address: string
+  points: MetricPoint[]
+  latest: LatestMetric | null
+  collector: CollectorInfo
+}

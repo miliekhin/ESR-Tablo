@@ -273,14 +273,11 @@ test.describe('Аутентификация, макет и темы', () => {
     expect(topbarBox && userBox && logoutBox).toBeTruthy()
     expect(userBox!.x).toBeLessThan(logoutBox!.x)
     expect(logoutBox!.x + logoutBox!.width).toBeGreaterThan(topbarBox!.x + topbarBox!.width * 0.9)
-    await screenshot(page, 'monitoring-desktop')
-
-    // Навигация по всем разделам и заглушки «Находится в разработке».
+    // Заглушки остались только у разделов, которые ещё не реализованы.
     const pages: Array<{ link: string; path: string; heading: string }> = [
       { link: 'Хосты', path: '/hosts', heading: 'Хосты' },
       { link: 'Туннели', path: '/tunnels', heading: 'Туннели' },
       { link: 'Маршруты', path: '/routes', heading: 'Маршруты' },
-      { link: 'Мониторинг', path: '/monitoring', heading: 'Мониторинг' },
     ]
     for (const item of pages) {
       await sidebar.getByRole('link', { name: item.link, exact: true }).click()
@@ -290,6 +287,14 @@ test.describe('Аутентификация, макет и темы', () => {
         page.getByRole('heading', { name: 'Находится в разработке', exact: true }),
       ).toBeVisible()
     }
+
+    // «Мониторинг» уже показывает рабочие показатели, а не заглушку.
+    await sidebar.getByRole('link', { name: 'Мониторинг', exact: true }).click()
+    await expect(page).toHaveURL(/\/monitoring$/)
+    await expect(page.getByRole('heading', { level: 1, name: 'Мониторинг' })).toBeVisible()
+    await expect(
+      page.getByRole('heading', { name: 'Находится в разработке', exact: true }),
+    ).toHaveCount(0)
 
     // Кнопка выхода — только иконка, без видимой подписи.
     const logoutButton = page.getByRole('button', { name: 'Выйти из системы' })
