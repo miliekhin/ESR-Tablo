@@ -493,12 +493,11 @@ onBeforeUnmount(() => {
     />
 
     <div class="router-layout">
-      <div class="router-main">
-        <section
-          class="router-card"
-          aria-labelledby="router-card-title"
-          :aria-busy="loading ? 'true' : 'false'"
-        >
+      <section
+        class="router-card"
+        aria-labelledby="router-card-title"
+        :aria-busy="loading ? 'true' : 'false'"
+      >
         <header class="card-header">
           <span class="card-icon" aria-hidden="true">
             <AppIcon name="router" :size="23" />
@@ -719,59 +718,18 @@ onBeforeUnmount(() => {
             <p>{{ availabilityText }}</p>
           </div>
         </form>
-        </section>
-      </div>
-
-      <aside class="router-aside" aria-label="Подсказки по настройкам роутера">
-        <section class="aside-card">
-          <h2>Форматы адреса</h2>
-          <ul class="format-list">
-            <li>
-              <span class="format-badge">IPv4</span>
-              <span class="format-copy">
-                <strong>192.168.1.1</strong>
-                <small>IP-адрес версии 4</small>
-              </span>
-            </li>
-            <li>
-              <span class="format-badge">IPv6</span>
-              <span class="format-copy">
-                <strong>2001:db8::1</strong>
-                <small>IP-адрес версии 6</small>
-              </span>
-            </li>
-            <li>
-              <span class="format-badge">Домен</span>
-              <span class="format-copy">
-                <strong>router.local</strong>
-                <small>Имя хоста в сети</small>
-              </span>
-            </li>
-          </ul>
-        </section>
-
-      </aside>
+      </section>
     </div>
   </div>
 </template>
 
 <style scoped>
 .router-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 326px;
-  gap: 20px;
-  align-items: start;
+  width: 100%;
+  max-width: 960px;
 }
 
-.router-main {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  min-width: 0;
-}
-
-.router-card,
-.aside-card {
+.router-card {
   border: 1px solid var(--border);
   background: var(--surface);
   box-shadow: var(--shadow-sm);
@@ -1117,95 +1075,7 @@ onBeforeUnmount(() => {
   margin-left: auto;
 }
 
-.router-aside {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-}
-
-.aside-card {
-  padding: 22px;
-  border-radius: var(--radius-lg);
-}
-
-.aside-card h2 {
-  font-size: 14px;
-}
-
-.format-list {
-  display: flex;
-  flex-direction: column;
-  gap: 15px;
-  margin-top: 17px;
-  list-style: none;
-}
-
-.format-list li {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  min-width: 0;
-}
-
-.format-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 52px;
-  min-height: 26px;
-  flex: none;
-  padding: 2px 6px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-2);
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-.format-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.format-copy strong {
-  overflow-wrap: anywhere;
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.format-copy small {
-  color: var(--text-3);
-  font-size: 11.5px;
-  line-height: 1.4;
-}
-
-@media (max-width: 1180px) {
-  .router-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .router-aside {
-    display: grid;
-    grid-template-columns: minmax(0, 360px);
-    align-items: start;
-  }
-}
-
 @media (max-width: 720px) {
-  .router-aside {
-    display: flex;
-    align-items: stretch;
-  }
-
   .router-card {
     border-radius: var(--radius-lg);
   }
