@@ -13,7 +13,7 @@ from pysnmp.hlapi.v3arch.asyncio import (
     UdpTransportTarget,
     UsmUserData,
     get_cmd,
-    usmAesCfb256Protocol,
+    usmAesBlumenthalCfb256Protocol,
     usmHMACSHAAuthProtocol,
 )
 
@@ -23,6 +23,10 @@ SNMP_PORT = 161
 SNMP_TIMEOUT_SECONDS = 2.0
 SNMP_DEADLINE_SECONDS = 4.5
 SNMP_RETRIES = 0
+SNMP_AUTH_PROTOCOL = usmHMACSHAAuthProtocol
+# Eltex ESR с `privacy algorithm aes256` использует Blumenthal AES-256
+# (1.3.6.1.4.1.9.12.6.1.2), а не Reeder-вариант usmAesCfb256Protocol.
+SNMP_PRIVACY_PROTOCOL = usmAesBlumenthalCfb256Protocol
 # sysUpTime.0 из SNMPv2-MIB: чтение доступно любому SNMPv3-пользователю с правом ro.
 SNMP_PROBE_OID = "1.3.6.1.2.1.1.3.0"
 
@@ -45,6 +49,8 @@ def _reason_from_error_indication(error_indication) -> str:
         )
     ):
         return "authentication_failed"
+    if "encryptionerror" in name or "ciphering services" in text:
+        return "error"
     if "unknownengineid" in text or "engineid" in text:
         return "error"
     return "unreachable"
@@ -82,8 +88,8 @@ async def _get_sys_uptime(address: str, username: str, password: str):
             username,
             authKey=password,
             privKey=password,
-            authProtocol=usmHMACSHAAuthProtocol,
-            privProtocol=usmAesCfb256Protocol,
+            authProtocol=SNMP_AUTH_PROTOCOL,
+            privProtocol=SNMP_PRIVACY_PROTOCOL,
         )
         return await get_cmd(
             engine,
@@ -105,7 +111,7 @@ async def _get_sys_uptime_with_deadline(address: str, username: str, password: s
 
 
 def probe_snmp_server(address: str, username: str, password: str) -> tuple[bool, str]:
-    """Проверяет SNMPv3 authPriv (SHA1/AES256) чтением sysUpTime.0."""
+    """Проверяет SNMPv3 authPriv (SHA-1/AES-256 Blumenthal) чтением sysUpTime.0."""
     try:
         response = asyncio.run(_get_sys_uptime_with_deadline(address, username, password))
     except TimeoutError:

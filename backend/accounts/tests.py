@@ -1287,6 +1287,24 @@ class SnmpProbeTests(SimpleTestCase):
             snmp_availability._interpret_snmp_response(None, "genErr", []),
             (False, "error"),
         )
+        self.assertEqual(
+            snmp_availability._interpret_snmp_response(
+                Exception("Ciphering services not available"), None, []
+            ),
+            (False, "error"),
+        )
+
+    def test_probe_uses_sha1_and_blumenthal_aes256(self):
+        from pysnmp.hlapi.v3arch.asyncio import (
+            usmAesBlumenthalCfb256Protocol,
+            usmHMACSHAAuthProtocol,
+        )
+
+        self.assertEqual(snmp_availability.SNMP_AUTH_PROTOCOL, usmHMACSHAAuthProtocol)
+        self.assertEqual(
+            snmp_availability.SNMP_PRIVACY_PROTOCOL,
+            usmAesBlumenthalCfb256Protocol,
+        )
 
     def test_probe_maps_exceptions_to_stable_reasons(self):
         cases = [
