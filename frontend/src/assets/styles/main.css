@@ -473,6 +473,12 @@ svg {
   padding-right: 44px;
 }
 
+/* У полей с собственной кнопкой «глаз» скрываем встроенную иконку Edge. */
+.input::-ms-reveal,
+.input::-ms-clear {
+  display: none;
+}
+
 .input-affix {
   position: absolute;
   right: 5px;

@@ -5,6 +5,7 @@ import uuid
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.db import models
 
+from .credential_crypto import decrypt_secret, encrypt_secret
 from .sections import SECTION_ORDER, normalize_sections
 
 
@@ -100,6 +101,17 @@ class RouterSettings(models.Model):
         blank=True,
         default="",
     )
+    snmp_username = models.CharField(
+        "Логин SNMP",
+        max_length=32,
+        blank=True,
+        default="",
+    )
+    snmp_password_encrypted = models.TextField(
+        "Пароль SNMP (зашифрован)",
+        blank=True,
+        default="",
+    )
     updated_at = models.DateTimeField("Обновлён", auto_now=True)
 
     class Meta:
@@ -108,6 +120,14 @@ class RouterSettings(models.Model):
 
     def __str__(self) -> str:
         return self.address or "Адрес не указан"
+
+    @property
+    def snmp_password(self) -> str:
+        return decrypt_secret(self.snmp_password_encrypted)
+
+    @snmp_password.setter
+    def snmp_password(self, value: str) -> None:
+        self.snmp_password_encrypted = encrypt_secret(value or "")
 
     def save(self, *args, **kwargs):
         # Настройка всегда хранится в одной строке.

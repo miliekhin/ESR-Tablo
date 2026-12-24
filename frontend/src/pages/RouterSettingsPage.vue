@@ -5,17 +5,21 @@ import { apiRequest, errorMessage, fieldErrors } from '../api/http'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useToastStore } from '../stores/toast'
-import type { RouterAvailability, RouterSettingsResponse } from '../types'
+import type { RouterAvailability, RouterSettingsResponse, SnmpAvailability } from '../types'
 
 const toast = useToastStore()
 
 const savedAddress = ref('')
-const form = reactive({ address: '' })
+const savedSnmpUsername = ref('')
+const form = reactive({ address: '', snmp_username: '', snmp_password: '' })
 const loading = ref(true)
 const saving = ref(false)
 const loadError = ref('')
 const generalError = ref('')
 const addressError = ref('')
+const snmpUsernameError = ref('')
+const snmpPasswordError = ref('')
+const showSnmpPassword = ref(false)
 
 const ROUTER_AVAILABILITY_POLL_MS = 3000
 const ROUTER_AVAILABILITY_DEBOUNCE_MS = 450
@@ -28,10 +32,37 @@ let availabilityPoll: number | undefined
 let availabilitySequence = 0
 let availabilityRejected = false
 
-type AvailabilityPhase = 'idle' | 'checking' | 'available' | 'unavailable' | 'error'
+const snmpAvailability = ref<SnmpAvailability | null>(null)
+const snmpAvailabilityError = ref('')
+let snmpAvailabilityAbort: AbortController | null = null
+let snmpAvailabilityDebounce: number | undefined
+let snmpAvailabilitySequence = 0
+let snmpAvailabilityRejected = false
 
-const dirty = computed(() => form.address.trim() !== savedAddress.value)
+type AvailabilityPhase = 'idle' | 'checking' | 'available' | 'unavailable' | 'error'
+type SnmpAvailabilityPhase = 'idle' | 'checking' | 'available' | 'unavailable' | 'error'
+
+const dirty = computed(
+  () =>
+    form.address.trim() !== savedAddress.value ||
+    form.snmp_username.trim() !== savedSnmpUsername.value ||
+    form.snmp_password !== '',
+)
+const hasSavedSettings = computed(() => Boolean(savedAddress.value || savedSnmpUsername.value))
+const hasSavedSnmpPassword = computed(() => Boolean(savedSnmpUsername.value))
 const checkedAddress = computed(() => form.address.trim())
+const checkedSnmpUsername = computed(() => form.snmp_username.trim())
+const snmpPasswordReusable = computed(
+  () =>
+    hasSavedSnmpPassword.value &&
+    checkedSnmpUsername.value === savedSnmpUsername.value &&
+    form.snmp_password === '',
+)
+const snmpCheckable = computed(
+  () =>
+    Boolean(checkedAddress.value && checkedSnmpUsername.value) &&
+    (form.snmp_password.length >= 8 || snmpPasswordReusable.value),
+)
 
 const availabilityPhase = computed<AvailabilityPhase>(() => {
   if (!checkedAddress.value) return 'idle'
@@ -58,6 +89,48 @@ const availabilityText = computed(() => {
   return `Роутер ${status.available ? 'доступен' : 'недоступен'}: ${address}. Источник ping: ${source}`
 })
 
+const snmpAvailabilityPhase = computed<SnmpAvailabilityPhase>(() => {
+  if (!snmpCheckable.value) return 'idle'
+  if (snmpAvailabilityError.value) return 'error'
+  if (!snmpAvailability.value) return 'checking'
+  return snmpAvailability.value.available ? 'available' : 'unavailable'
+})
+
+const snmpIdleText = computed(() => {
+  if (!checkedAddress.value) return 'Укажите адрес роутера, чтобы проверить SNMP-сервер.'
+  if (!checkedSnmpUsername.value) return 'Укажите логин SNMP, чтобы проверить SNMP-сервер.'
+  return 'Введите пароль SNMP, чтобы проверить SNMP-сервер.'
+})
+
+const snmpAvailabilityText = computed(() => {
+  if (snmpAvailabilityPhase.value === 'idle') return snmpIdleText.value
+  if (snmpAvailabilityPhase.value === 'checking') return 'Проверяем SNMP-сервер…'
+  if (snmpAvailabilityPhase.value === 'error') {
+    return snmpAvailabilityError.value || 'Не удалось проверить SNMP-сервер.'
+  }
+
+  const status = snmpAvailability.value
+  if (!status) return 'Проверяем SNMP-сервер…'
+  if (status.available) {
+    const address = status.router_address || checkedAddress.value
+    const username = status.snmp_username || checkedSnmpUsername.value
+    return `SNMP-сервер доступен: ${address}, пользователь ${username}.`
+  }
+  if (status.reason === 'authentication_failed') {
+    return 'SNMP-сервер недоступен: проверьте логин и пароль.'
+  }
+  if (status.reason === 'timeout' || status.reason === 'unreachable') {
+    return 'SNMP-сервер недоступен: адрес не отвечает.'
+  }
+  return 'SNMP-сервер недоступен: ошибка проверки.'
+})
+
+const snmpPasswordHint = computed(() =>
+  snmpPasswordReusable.value
+    ? 'Пароль сохранён. Оставьте поле пустым, чтобы не менять его.'
+    : 'Один пароль используется для аутентификации и шифрования. Минимум 8 символов.',
+)
+
 let isMounted = true
 let activeRequest: AbortController | null = null
 
@@ -67,11 +140,38 @@ watch(
     addressError.value = ''
     generalError.value = ''
     scheduleAvailabilityCheck()
+    scheduleSnmpAvailabilityCheck()
+  },
+)
+
+watch(
+  () => form.snmp_username,
+  () => {
+    snmpUsernameError.value = ''
+    generalError.value = ''
+    scheduleSnmpAvailabilityCheck()
+  },
+)
+
+watch(
+  () => form.snmp_password,
+  () => {
+    snmpPasswordError.value = ''
+    generalError.value = ''
+    scheduleSnmpAvailabilityCheck()
   },
 )
 
 function focusAddress(): void {
   void nextTick(() => document.getElementById('router-address')?.focus())
+}
+
+function focusSnmpUsername(): void {
+  void nextTick(() => document.getElementById('router-snmp-username')?.focus())
+}
+
+function focusSnmpPassword(): void {
+  void nextTick(() => document.getElementById('router-snmp-password')?.focus())
 }
 
 function cancelAvailabilityCheck(): void {
@@ -127,22 +227,104 @@ async function checkAvailability(): Promise<void> {
   }
 }
 
+function cancelSnmpAvailabilityCheck(): void {
+  snmpAvailabilitySequence += 1
+  snmpAvailabilityAbort?.abort()
+  snmpAvailabilityAbort = null
+  if (snmpAvailabilityDebounce !== undefined) {
+    window.clearTimeout(snmpAvailabilityDebounce)
+    snmpAvailabilityDebounce = undefined
+  }
+}
+
+function scheduleSnmpAvailabilityCheck(): void {
+  cancelSnmpAvailabilityCheck()
+  snmpAvailability.value = null
+  snmpAvailabilityError.value = ''
+  snmpAvailabilityRejected = false
+  if (loading.value || !snmpCheckable.value) return
+
+  snmpAvailabilityDebounce = window.setTimeout(() => {
+    snmpAvailabilityDebounce = undefined
+    void checkSnmpAvailability()
+  }, ROUTER_AVAILABILITY_DEBOUNCE_MS)
+}
+
+async function checkSnmpAvailability(): Promise<void> {
+  const address = checkedAddress.value
+  const username = checkedSnmpUsername.value
+  const password = form.snmp_password
+  if (
+    !isMounted ||
+    loading.value ||
+    saving.value ||
+    !address ||
+    !username ||
+    (!password && !snmpPasswordReusable.value) ||
+    snmpAvailabilityRejected
+  ) {
+    return
+  }
+
+  snmpAvailabilityAbort?.abort()
+  const controller = new AbortController()
+  const sequence = ++snmpAvailabilitySequence
+  snmpAvailabilityAbort = controller
+
+  try {
+    const status = await apiRequest<SnmpAvailability>('/settings/router/snmp-availability/', {
+      method: 'POST',
+      body: {
+        address,
+        snmp_username: username,
+        ...(password ? { snmp_password: password } : {}),
+      },
+      signal: controller.signal,
+    })
+    if (!isMounted || sequence !== snmpAvailabilitySequence || controller.signal.aborted) return
+    snmpAvailability.value = status
+    snmpAvailabilityError.value = ''
+    snmpAvailabilityRejected = false
+  } catch (error) {
+    if (!isMounted || sequence !== snmpAvailabilitySequence || controller.signal.aborted) return
+    snmpAvailability.value = null
+    const fields = fieldErrors(error)
+    snmpAvailabilityError.value =
+      fields.address ??
+      fields.snmp_username ??
+      fields.snmp_password ??
+      errorMessage(error, 'Не удалось проверить SNMP-сервер.')
+    snmpAvailabilityRejected = Boolean(fields.address || fields.snmp_username || fields.snmp_password)
+  } finally {
+    if (snmpAvailabilityAbort === controller) snmpAvailabilityAbort = null
+  }
+}
+
 function handleAvailabilityVisibilityChange(): void {
-  if (document.visibilityState === 'visible' && !saving.value) void checkAvailability()
+  if (document.visibilityState === 'visible' && !saving.value) {
+    void checkAvailability()
+    void checkSnmpAvailability()
+  }
 }
 
 async function load(): Promise<void> {
   activeRequest?.abort()
   cancelAvailabilityCheck()
+  cancelSnmpAvailabilityCheck()
   availability.value = null
   availabilityError.value = ''
   availabilityRejected = false
+  snmpAvailability.value = null
+  snmpAvailabilityError.value = ''
+  snmpAvailabilityRejected = false
   const controller = new AbortController()
   activeRequest = controller
   loading.value = true
   loadError.value = ''
   generalError.value = ''
   addressError.value = ''
+  snmpUsernameError.value = ''
+  snmpPasswordError.value = ''
 
   try {
     const response = await apiRequest<RouterSettingsResponse>('/settings/router/', {
@@ -150,18 +332,33 @@ async function load(): Promise<void> {
     })
     if (!isMounted || controller.signal.aborted) return
     savedAddress.value = response.router.address
+    savedSnmpUsername.value = response.router.snmp_username
     form.address = response.router.address
+    form.snmp_username = response.router.snmp_username
+    form.snmp_password = ''
+    showSnmpPassword.value = false
   } catch (error) {
     if (!isMounted || controller.signal.aborted) return
     loadError.value = errorMessage(error, 'Не удалось загрузить настройки роутера.')
   } finally {
-    if (isMounted && activeRequest === controller) loading.value = false
+    if (isMounted && activeRequest === controller) {
+      loading.value = false
+      if (!loadError.value) {
+        scheduleAvailabilityCheck()
+        scheduleSnmpAvailabilityCheck()
+      }
+    }
   }
 }
 
 function resetForm(): void {
   form.address = savedAddress.value
+  form.snmp_username = savedSnmpUsername.value
+  form.snmp_password = ''
+  showSnmpPassword.value = false
   addressError.value = ''
+  snmpUsernameError.value = ''
+  snmpPasswordError.value = ''
   generalError.value = ''
   focusAddress()
 }
@@ -169,6 +366,8 @@ function resetForm(): void {
 async function save(): Promise<void> {
   if (saving.value) return
   addressError.value = ''
+  snmpUsernameError.value = ''
+  snmpPasswordError.value = ''
   generalError.value = ''
 
   const address = form.address.trim()
@@ -178,31 +377,89 @@ async function save(): Promise<void> {
     return
   }
 
+  const snmpUsername = form.snmp_username.trim()
+  const snmpPassword = form.snmp_password
+  let snmpUsernameInvalid = false
+  let snmpPasswordInvalid = false
+
+  if (!snmpUsername && snmpPassword) {
+    snmpUsernameError.value = 'Укажите логин SNMP.'
+    snmpUsernameInvalid = true
+  } else if (snmpUsername.length > 32) {
+    snmpUsernameError.value = 'Логин SNMP не должен превышать 32 символа.'
+    snmpUsernameInvalid = true
+  } else if (snmpUsername && /\s/.test(snmpUsername)) {
+    snmpUsernameError.value = 'Логин SNMP не должен содержать пробелы.'
+    snmpUsernameInvalid = true
+  }
+
+  if (snmpUsername && !snmpPassword && !(hasSavedSnmpPassword.value && snmpUsername === savedSnmpUsername.value)) {
+    snmpPasswordError.value = 'Укажите пароль SNMP.'
+    snmpPasswordInvalid = true
+  } else if (snmpPassword && snmpPassword.length < 8) {
+    snmpPasswordError.value = 'Пароль SNMP должен содержать не менее 8 символов.'
+    snmpPasswordInvalid = true
+  }
+
+  if (snmpUsernameInvalid || snmpPasswordInvalid) {
+    if (snmpUsernameInvalid) focusSnmpUsername()
+    else focusSnmpPassword()
+    return
+  }
+
+  const payload: { address: string; snmp_username: string; snmp_password?: string } = {
+    address,
+    snmp_username: snmpUsername,
+  }
+  if (snmpPassword) payload.snmp_password = snmpPassword
+  else if (!snmpUsername) payload.snmp_password = ''
+
   saving.value = true
   let saved = false
   try {
     const response = await apiRequest<RouterSettingsResponse>('/settings/router/', {
       method: 'PATCH',
-      body: { address },
+      body: payload,
     })
     if (!isMounted) return
     savedAddress.value = response.router.address
+    savedSnmpUsername.value = response.router.snmp_username
     form.address = response.router.address
+    form.snmp_username = response.router.snmp_username
+    form.snmp_password = ''
+    showSnmpPassword.value = false
     saved = true
-    toast.success('Адрес роутера сохранён.')
+    toast.success('Настройки роутера сохранены.')
   } catch (error) {
     if (!isMounted) return
     const fields = fieldErrors(error)
+    let handled = false
     if (fields.address) {
       addressError.value = fields.address
-      focusAddress()
+      handled = true
+    }
+    if (fields.snmp_username) {
+      snmpUsernameError.value = fields.snmp_username
+      handled = true
+    }
+    if (fields.snmp_password) {
+      snmpPasswordError.value = fields.snmp_password
+      handled = true
+    }
+    if (handled) {
+      if (fields.address) focusAddress()
+      else if (fields.snmp_username) focusSnmpUsername()
+      else focusSnmpPassword()
     } else {
-      generalError.value = errorMessage(error, 'Не удалось сохранить адрес роутера.')
+      generalError.value = errorMessage(error, 'Не удалось сохранить настройки роутера.')
     }
   } finally {
     if (isMounted) {
       saving.value = false
-      if (saved) scheduleAvailabilityCheck()
+      if (saved) {
+        scheduleAvailabilityCheck()
+        scheduleSnmpAvailabilityCheck()
+      }
     }
   }
 }
@@ -210,7 +467,9 @@ async function save(): Promise<void> {
 onMounted(() => {
   void load()
   availabilityPoll = window.setInterval(() => {
-    if (document.visibilityState === 'visible' && !availabilityAbort) void checkAvailability()
+    if (document.visibilityState !== 'visible' || saving.value) return
+    if (!availabilityAbort) void checkAvailability()
+    if (!snmpAvailabilityAbort) void checkSnmpAvailability()
   }, ROUTER_AVAILABILITY_POLL_MS)
   document.addEventListener('visibilitychange', handleAvailabilityVisibilityChange)
 })
@@ -219,6 +478,7 @@ onBeforeUnmount(() => {
   isMounted = false
   activeRequest?.abort()
   cancelAvailabilityCheck()
+  cancelSnmpAvailabilityCheck()
   if (availabilityPoll !== undefined) window.clearInterval(availabilityPoll)
   document.removeEventListener('visibilitychange', handleAvailabilityVisibilityChange)
 })
@@ -229,7 +489,7 @@ onBeforeUnmount(() => {
     <PageHeader
       kicker="Настройки · Сеть"
       title="Роутер"
-      description="Укажите адрес ESR-3250, по которому система будет обращаться к устройству."
+      description="Укажите адрес ESR-3250 и параметры доступа к SNMP-серверу устройства."
     />
 
     <div class="router-layout">
@@ -244,8 +504,8 @@ onBeforeUnmount(() => {
             <AppIcon name="router" :size="23" />
           </span>
           <div class="card-heading">
-            <h2 id="router-card-title">Адрес устройства</h2>
-            <p>Одно поле — имя хоста или ip-адрес вашего роутера.</p>
+            <h2 id="router-card-title">Параметры подключения</h2>
+            <p>Адрес роутера и учётные данные для безопасного доступа по SNMPv3.</p>
           </div>
         </header>
 
@@ -305,16 +565,124 @@ onBeforeUnmount(() => {
             </p>
           </div>
 
+          <section class="snmp-block" aria-labelledby="router-snmp-title">
+            <header class="snmp-header">
+              <span class="snmp-icon" aria-hidden="true">
+                <AppIcon name="shield" :size="18" />
+              </span>
+              <div>
+                <h3 id="router-snmp-title">Доступ к SNMP-серверу</h3>
+                <p>SNMPv3 · аутентификация SHA-1 · шифрование AES-256</p>
+              </div>
+            </header>
+
+            <div class="snmp-fields">
+              <div class="field">
+                <label class="field-label" for="router-snmp-username">Логин SNMP</label>
+                <input
+                  id="router-snmp-username"
+                  v-model="form.snmp_username"
+                  class="input"
+                  type="text"
+                  name="snmp_username"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  maxlength="32"
+                  placeholder="Например, zabbix"
+                  :disabled="saving"
+                  :aria-invalid="snmpUsernameError ? 'true' : undefined"
+                  :aria-describedby="snmpUsernameError ? 'router-snmp-username-error' : undefined"
+                />
+                <p
+                  v-if="snmpUsernameError"
+                  id="router-snmp-username-error"
+                  class="field-error"
+                  role="alert"
+                >
+                  <AppIcon name="alert-circle" :size="15" />
+                  <span>{{ snmpUsernameError }}</span>
+                </p>
+                <p v-else class="field-hint">Пользователь с доступом read-only.</p>
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="router-snmp-password">Пароль SNMP</label>
+                <div class="password-input">
+                  <input
+                    id="router-snmp-password"
+                    v-model="form.snmp_password"
+                    class="input"
+                    :type="showSnmpPassword ? 'text' : 'password'"
+                    name="snmp_password"
+                    autocomplete="new-password"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    maxlength="128"
+                    :placeholder="
+                      snmpPasswordReusable
+                        ? 'Сохранённый пароль не отображается'
+                        : 'Не менее 8 символов'
+                    "
+                    :disabled="saving"
+                    :aria-invalid="snmpPasswordError ? 'true' : undefined"
+                    :aria-describedby="
+                      snmpPasswordError ? 'router-snmp-password-error' : 'router-snmp-password-hint'
+                    "
+                  />
+                  <button
+                    type="button"
+                    class="password-toggle"
+                    :aria-label="showSnmpPassword ? 'Скрыть пароль SNMP' : 'Показать пароль SNMP'"
+                    :aria-pressed="showSnmpPassword"
+                    :disabled="saving"
+                    @click="showSnmpPassword = !showSnmpPassword"
+                  >
+                    <AppIcon :name="showSnmpPassword ? 'eye-off' : 'eye'" :size="18" />
+                  </button>
+                </div>
+                <p
+                  v-if="snmpPasswordError"
+                  id="router-snmp-password-error"
+                  class="field-error"
+                  role="alert"
+                >
+                  <AppIcon name="alert-circle" :size="15" />
+                  <span>{{ snmpPasswordError }}</span>
+                </p>
+                <p v-else id="router-snmp-password-hint" class="field-hint">
+                  {{ snmpPasswordHint }}
+                </p>
+              </div>
+            </div>
+
+            <div
+              class="snmp-status"
+              :class="`is-${snmpAvailabilityPhase}`"
+              :data-state="snmpAvailabilityPhase"
+              role="status"
+              aria-live="polite"
+            >
+              <span
+                v-if="snmpAvailabilityPhase === 'checking'"
+                class="spinner router-status-spinner"
+                aria-hidden="true"
+              ></span>
+              <span v-else class="snmp-status-dot" aria-hidden="true"></span>
+              <p>{{ snmpAvailabilityText }}</p>
+            </div>
+          </section>
+
           <div class="form-actions">
             <p class="change-note" aria-live="polite">
               <span
                 class="status-dot"
-                :class="{ saved: !dirty && savedAddress, dirty }"
+                :class="{ saved: !dirty && hasSavedSettings, dirty }"
                 aria-hidden="true"
               ></span>
               <span v-if="dirty">Есть несохранённые изменения</span>
-              <span v-else-if="savedAddress">Адрес сохранён</span>
-              <span v-else>Адрес ещё не указан</span>
+              <span v-else-if="hasSavedSettings">Настройки сохранены</span>
+              <span v-else>Настройки ещё не заданы</span>
             </p>
             <div class="action-buttons">
               <button
@@ -329,7 +697,7 @@ onBeforeUnmount(() => {
               <button type="submit" class="btn btn-primary" :disabled="saving || !dirty">
                 <span v-if="saving" class="spinner spinner-sm" aria-hidden="true"></span>
                 <AppIcon v-else name="check" :size="17" />
-                {{ saving ? 'Сохраняем…' : 'Сохранить адрес' }}
+                {{ saving ? 'Сохраняем…' : 'Сохранить настройки' }}
               </button>
             </div>
           </div>
@@ -354,7 +722,7 @@ onBeforeUnmount(() => {
         </section>
       </div>
 
-      <aside class="router-aside" aria-label="Подсказки по адресу роутера">
+      <aside class="router-aside" aria-label="Подсказки по настройкам роутера">
         <section class="aside-card">
           <h2>Форматы адреса</h2>
           <ul class="format-list">
@@ -525,6 +893,98 @@ onBeforeUnmount(() => {
   color: var(--danger-text);
 }
 
+.snmp-block {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.snmp-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.snmp-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid var(--accent-border);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.snmp-header h3 {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.snmp-header p {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.snmp-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.snmp-fields .field {
+  min-width: 0;
+}
+
+.password-input {
+  position: relative;
+}
+
+.password-input .input {
+  width: 100%;
+  height: 44px;
+  padding-right: 44px;
+  font-size: 13.5px;
+}
+
+.password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  color: var(--text-3);
+  transform: translateY(-50%);
+  transition:
+    background-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.password-toggle:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.password-toggle:disabled {
+  opacity: 0.5;
+}
+
 .form-actions {
   display: flex;
   align-items: center;
@@ -605,6 +1065,47 @@ onBeforeUnmount(() => {
   flex: none;
   margin-top: 1px;
   color: var(--accent-text);
+}
+
+.snmp-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding-top: 15px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.snmp-status p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.snmp-status-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.snmp-status.is-available .snmp-status-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px var(--success-soft);
+}
+
+.snmp-status.is-unavailable .snmp-status-dot,
+.snmp-status.is-error .snmp-status-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
+.snmp-status.is-error p {
+  color: var(--danger-text);
 }
 
 .action-buttons {
@@ -718,6 +1219,17 @@ onBeforeUnmount(() => {
     width: 42px;
     height: 42px;
     border-radius: 12px;
+  }
+
+  .snmp-block {
+    gap: 15px;
+    padding: 16px;
+    border-radius: 14px;
+  }
+
+  .snmp-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
   }
 
   .form-actions {

@@ -17,6 +17,11 @@ ROUTER_ADDRESS_ERROR = (
     "Укажите корректное имя хоста или ip-адрес без http://, порта и пути. "
     "Например: 192.168.1.1, 10.0.0.1 или router.local."
 )
+SNMP_USERNAME_REQUIRED_ERROR = "Укажите логин SNMP."
+SNMP_PASSWORD_REQUIRED_ERROR = "Укажите пароль SNMP."
+SNMP_PASSWORD_MIN_ERROR = "Пароль SNMP должен содержать не менее 8 символов."
+SNMP_PASSWORD_MAX_ERROR = "Пароль SNMP не должен превышать 128 символов."
+SNMP_USERNAME_SPACES_ERROR = "Логин SNMP не должен содержать пробелы."
 
 
 def normalize_router_address(raw_address: str) -> str:
@@ -241,6 +246,32 @@ class UserWriteSerializer(serializers.Serializer):
         return instance
 
 
+def validate_snmp_credentials(
+    username: str, password: str, *, allow_empty: bool
+) -> dict[str, list[str]]:
+    """Общие правила для сохранения и проверки SNMP-доступа."""
+    if not username and not password:
+        if not allow_empty:
+            return {
+                "snmp_username": [SNMP_USERNAME_REQUIRED_ERROR],
+                "snmp_password": [SNMP_PASSWORD_REQUIRED_ERROR],
+            }
+        return {}
+
+    errors: dict[str, list[str]] = {}
+    if not username:
+        errors["snmp_username"] = [SNMP_USERNAME_REQUIRED_ERROR]
+    elif any(character.isspace() for character in username):
+        errors["snmp_username"] = [SNMP_USERNAME_SPACES_ERROR]
+    if not password:
+        errors["snmp_password"] = [SNMP_PASSWORD_REQUIRED_ERROR]
+    elif len(password) < 8:
+        errors["snmp_password"] = [SNMP_PASSWORD_MIN_ERROR]
+    elif len(password) > 128:
+        errors["snmp_password"] = [SNMP_PASSWORD_MAX_ERROR]
+    return errors
+
+
 class RouterSettingsSerializer(serializers.ModelSerializer):
     address = serializers.CharField(
         max_length=253,
@@ -253,11 +284,139 @@ class RouterSettingsSerializer(serializers.ModelSerializer):
             "max_length": "Адрес не должен превышать 253 символа.",
         },
     )
+    snmp_username = serializers.CharField(
+        max_length=32,
+        trim_whitespace=True,
+        allow_blank=True,
+        required=False,
+        error_messages={
+            "max_length": "Логин SNMP не должен превышать 32 символа.",
+        },
+    )
+    snmp_password = serializers.CharField(
+        max_length=128,
+        trim_whitespace=False,
+        allow_blank=True,
+        required=False,
+        write_only=True,
+        style={"input_type": "password"},
+        error_messages={
+            "max_length": SNMP_PASSWORD_MAX_ERROR,
+        },
+    )
 
     class Meta:
         model = RouterSettings
-        fields = ("address", "updated_at")
+        fields = ("address", "snmp_username", "snmp_password", "updated_at")
         read_only_fields = ("updated_at",)
 
     def validate_address(self, value: str) -> str:
         return normalize_router_address(value)
+
+    def validate(self, attrs):
+        has_username = "snmp_username" in attrs
+        has_password = "snmp_password" in attrs
+        if not has_username and not has_password:
+            return attrs
+        if has_username and has_password:
+            errors = validate_snmp_credentials(
+                attrs["snmp_username"], attrs["snmp_password"], allow_empty=True
+            )
+            if errors:
+                raise serializers.ValidationError(errors)
+            return attrs
+
+        existing = self.instance
+        if has_username:
+            username = attrs["snmp_username"]
+            if any(character.isspace() for character in username):
+                raise serializers.ValidationError(
+                    {"snmp_username": [SNMP_USERNAME_SPACES_ERROR]}
+                )
+            # Пароль не передан: его можно сохранить, только если он уже есть.
+            if not username or existing is None or not existing.snmp_password_encrypted:
+                raise serializers.ValidationError(
+                    {"snmp_password": [SNMP_PASSWORD_REQUIRED_ERROR]}
+                )
+            return attrs
+
+        # Передан только новый пароль: логин должен уже существовать.
+        if existing is None or not existing.snmp_username:
+            raise serializers.ValidationError(
+                {"snmp_username": [SNMP_USERNAME_REQUIRED_ERROR]}
+            )
+        errors = validate_snmp_credentials(
+            existing.snmp_username, attrs["snmp_password"], allow_empty=False
+        )
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
+
+
+class SnmpAvailabilitySerializer(serializers.Serializer):
+    address = serializers.CharField(
+        max_length=253,
+        trim_whitespace=True,
+        allow_blank=False,
+        error_messages={
+            "required": "Сначала укажите адрес роутера.",
+            "null": "Сначала укажите адрес роутера.",
+            "blank": "Сначала укажите адрес роутера.",
+            "max_length": "Адрес не должен превышать 253 символа.",
+        },
+    )
+    snmp_username = serializers.CharField(
+        max_length=32,
+        trim_whitespace=True,
+        allow_blank=False,
+        error_messages={
+            "required": SNMP_USERNAME_REQUIRED_ERROR,
+            "null": SNMP_USERNAME_REQUIRED_ERROR,
+            "blank": SNMP_USERNAME_REQUIRED_ERROR,
+            "max_length": "Логин SNMP не должен превышать 32 символа.",
+        },
+    )
+    snmp_password = serializers.CharField(
+        max_length=128,
+        trim_whitespace=False,
+        allow_blank=True,
+        required=False,
+        style={"input_type": "password"},
+        error_messages={
+            "max_length": SNMP_PASSWORD_MAX_ERROR,
+        },
+    )
+
+    def validate_address(self, value: str) -> str:
+        normalized = normalize_router_address(value)
+        if not normalized:
+            raise serializers.ValidationError("Сначала укажите адрес роутера.")
+        return normalized
+
+    def validate(self, attrs):
+        username = attrs["snmp_username"]
+        password = attrs.get("snmp_password", "")
+        if not password:
+            if any(character.isspace() for character in username):
+                raise serializers.ValidationError(
+                    {"snmp_username": [SNMP_USERNAME_SPACES_ERROR]}
+                )
+            existing = self.context.get("existing")
+            if (
+                existing is not None
+                and existing.snmp_username == username
+                and existing.snmp_password_encrypted
+            ):
+                # Пароль не возвращается API. Для повторной проверки уже
+                # сохранённых учётных данных используем его на backend.
+                attrs["snmp_password"] = existing.snmp_password
+            else:
+                raise serializers.ValidationError(
+                    {"snmp_password": [SNMP_PASSWORD_REQUIRED_ERROR]}
+                )
+            return attrs
+
+        errors = validate_snmp_credentials(username, password, allow_empty=False)
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs

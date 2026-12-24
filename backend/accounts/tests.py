@@ -7,9 +7,9 @@ from unittest import mock
 
 from django.conf import settings
 from django.core.cache import cache
-from django.test import Client, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 
-from . import router_availability
+from . import router_availability, snmp_availability
 from .models import RouterSettings, User
 from .sections import SECTION_ORDER
 
@@ -888,3 +888,436 @@ class RouterSettingsAvailabilityTests(ApiTestMixin, TestCase):
         self.assertEqual(response.status_code, 400, response.content)
         self.assertIn("address", response.json())
         ping.assert_not_called()
+
+
+class RouterSettingsSnmpTests(ApiTestMixin, TestCase):
+    """SNMP-доступ и его проверка до сохранения настроек."""
+
+    url = "/api/settings/router/"
+    snmp_url = "/api/settings/router/snmp-availability/"
+    snmp_password = "S3cure!SnmpPass"
+
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.admin = self.make_user(
+            "admin@example.test", "Анна Администратор", role=User.Role.ADMIN
+        )
+        self.user = self.make_user(
+            "user@example.test", "Иван Пользователь", sections=["monitoring"]
+        )
+        RouterSettings.objects.filter(pk=1).delete()
+
+    def login_admin(self, *, client: Client | None = None):
+        target = client or self.client
+        self.assertEqual(self.login(self.admin.email, PASSWORD, client=target).status_code, 200)
+
+    def save_snmp(self, **extra):
+        payload = {
+            "address": "192.0.2.10",
+            "snmp_username": "zabbix",
+            "snmp_password": self.snmp_password,
+        }
+        payload.update(extra)
+        return self.request("put", self.url, payload)
+
+    def test_snmp_settings_are_admin_only_and_password_is_write_only(self):
+        self.assertEqual(self.client.get(self.url).status_code, 401)
+        self.assertEqual(self.login(self.user.email, PASSWORD).status_code, 200)
+        self.assertEqual(self.request("get", self.url).status_code, 403)
+
+        self.client = Client(enforce_csrf_checks=True)
+        self.login_admin()
+        saved = self.save_snmp()
+        self.assertEqual(saved.status_code, 200, saved.content)
+        payload = saved.json()["router"]
+        self.assertEqual(payload["snmp_username"], "zabbix")
+        self.assertEqual(payload["address"], "192.0.2.10")
+        self.assertNotIn("snmp_password", payload)
+        self.assertNotIn(self.snmp_password, saved.content.decode())
+
+        fetched = self.request("get", self.url)
+        self.assertEqual(fetched.status_code, 200)
+        self.assertNotIn("snmp_password", fetched.json()["router"])
+        self.assertNotIn(self.snmp_password, fetched.content.decode())
+
+        row = RouterSettings.objects.get(pk=1)
+        self.assertNotEqual(row.snmp_password_encrypted, self.snmp_password)
+        self.assertNotIn(self.snmp_password, row.snmp_password_encrypted)
+        self.assertEqual(row.snmp_password, self.snmp_password)
+
+    def test_snmp_settings_validation_and_csrf(self):
+        self.login_admin()
+        cases = [
+            ({"address": "192.0.2.10", "snmp_username": "zabbix"}, "snmp_password"),
+            ({"address": "192.0.2.10", "snmp_password": self.snmp_password}, "snmp_username"),
+            (
+                {
+                    "address": "192.0.2.10",
+                    "snmp_username": "zabbix",
+                    "snmp_password": "short",
+                },
+                "snmp_password",
+            ),
+            (
+                {
+                    "address": "192.0.2.10",
+                    "snmp_username": "za bbix",
+                    "snmp_password": self.snmp_password,
+                },
+                "snmp_username",
+            ),
+            (
+                {
+                    "address": "192.0.2.10",
+                    "snmp_username": "zabbix",
+                    "snmp_password": "x" * 129,
+                },
+                "snmp_password",
+            ),
+        ]
+        for payload, field in cases:
+            with self.subTest(field=field, payload=payload):
+                response = self.request("put", self.url, payload)
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assertIn(field, response.json())
+        row = RouterSettings.objects.filter(pk=1).first()
+        if row is not None:
+            self.assertEqual(row.address, "")
+            self.assertEqual(row.snmp_username, "")
+            self.assertEqual(row.snmp_password_encrypted, "")
+
+        without_csrf = self.request(
+            "put",
+            self.url,
+            {
+                "address": "192.0.2.10",
+                "snmp_username": "zabbix",
+                "snmp_password": self.snmp_password,
+            },
+            csrf=False,
+        )
+        self.assertEqual(without_csrf.status_code, 403)
+        row = RouterSettings.objects.filter(pk=1).first()
+        if row is not None:
+            self.assertEqual(row.snmp_username, "")
+            self.assertEqual(row.snmp_password_encrypted, "")
+
+    def test_snmp_username_can_be_kept_or_changed_without_password(self):
+        self.login_admin()
+        self.assertEqual(self.save_snmp().status_code, 200)
+        self.assertEqual(self.save_snmp().status_code, 200)
+
+        changed_address = self.request(
+            "put", self.url, {"address": "192.0.2.20"}
+        )
+        self.assertEqual(changed_address.status_code, 200, changed_address.content)
+        row = RouterSettings.objects.get(pk=1)
+        self.assertEqual(row.snmp_username, "zabbix")
+        self.assertEqual(row.snmp_password, self.snmp_password)
+
+        renamed = self.request(
+            "patch", self.url, {"snmp_username": "  snmp-admin  "}
+        )
+        self.assertEqual(renamed.status_code, 200, renamed.content)
+        row.refresh_from_db()
+        self.assertEqual(row.snmp_username, "snmp-admin")
+        self.assertEqual(row.snmp_password, self.snmp_password)
+        self.assertNotIn("snmp_password", renamed.json()["router"])
+
+        new_password = "N3w!SnmpPassword"
+        password_only = self.request(
+            "patch", self.url, {"snmp_password": new_password}
+        )
+        self.assertEqual(password_only.status_code, 200, password_only.content)
+        row.refresh_from_db()
+        self.assertEqual(row.snmp_username, "snmp-admin")
+        self.assertEqual(row.snmp_password, new_password)
+
+    def test_snmp_credentials_can_be_cleared_together(self):
+        self.login_admin()
+        self.assertEqual(self.save_snmp().status_code, 200)
+        cleared = self.request(
+            "patch", self.url, {"snmp_username": "", "snmp_password": ""}
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.content)
+        row = RouterSettings.objects.get(pk=1)
+        self.assertEqual(row.snmp_username, "")
+        self.assertEqual(row.snmp_password_encrypted, "")
+        self.assertEqual(cleared.json()["router"]["snmp_username"], "")
+
+        cannot_set_password_again = self.request(
+            "patch", self.url, {"snmp_password": self.snmp_password}
+        )
+        self.assertEqual(cannot_set_password_again.status_code, 400)
+        self.assertIn("snmp_username", cannot_set_password_again.json())
+
+    def test_snmp_availability_requires_admin_and_csrf(self):
+        payload = {
+            "address": "192.0.2.10",
+            "snmp_username": "zabbix",
+            "snmp_password": self.snmp_password,
+        }
+        self.assertEqual(self.client.post(self.snmp_url, payload).status_code, 401)
+
+        self.assertEqual(self.login(self.user.email, PASSWORD).status_code, 200)
+        self.assertEqual(self.request("post", self.snmp_url, payload).status_code, 403)
+
+        admin_client = Client(enforce_csrf_checks=True)
+        self.login_admin(client=admin_client)
+        with mock.patch("accounts.views.probe_snmp_server", return_value=(True, "reachable")):
+            self.assertEqual(self.request("post", self.snmp_url, payload, client=admin_client).status_code, 200)
+            self.assertEqual(
+                self.request(
+                    "post", self.snmp_url, payload, client=admin_client, csrf=False
+                ).status_code,
+                403,
+            )
+
+    def test_snmp_availability_checks_entered_values_without_saving(self):
+        RouterSettings.objects.create(pk=1, address="10.0.0.1")
+        self.login_admin()
+        with mock.patch(
+            "accounts.views.probe_snmp_server", return_value=(True, "reachable")
+        ) as probe:
+            response = self.request(
+                "post",
+                self.snmp_url,
+                {
+                    "address": "  ESR-3250.Lab.Example.  ",
+                    "snmp_username": "  zabbix  ",
+                    "snmp_password": self.snmp_password,
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(
+            response.json() | {},
+            {
+                "available": True,
+                "router_address": "esr-3250.lab.example",
+                "snmp_username": "zabbix",
+                "reason": "reachable",
+                "checked_at": response.json()["checked_at"],
+            },
+        )
+        self.assertTrue(response.json()["checked_at"])
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertNotIn(self.snmp_password, response.content.decode())
+        probe.assert_called_once_with(
+            "esr-3250.lab.example", "zabbix", self.snmp_password
+        )
+        saved = RouterSettings.objects.get(pk=1)
+        self.assertEqual(saved.address, "10.0.0.1")
+        self.assertEqual(saved.snmp_username, "")
+        self.assertEqual(saved.snmp_password_encrypted, "")
+
+    def test_snmp_availability_reports_auth_failure_and_validates_input(self):
+        self.login_admin()
+        with mock.patch(
+            "accounts.views.probe_snmp_server", return_value=(False, "authentication_failed")
+        ) as probe:
+            response = self.request(
+                "post",
+                self.snmp_url,
+                {
+                    "address": "192.0.2.10",
+                    "snmp_username": "zabbix",
+                    "snmp_password": self.snmp_password,
+                },
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(response.json()["available"])
+        self.assertEqual(response.json()["reason"], "authentication_failed")
+        probe.assert_called_once()
+
+        invalid_cases = [
+            (
+                {
+                    "address": "",
+                    "snmp_username": "zabbix",
+                    "snmp_password": self.snmp_password,
+                },
+                "address",
+            ),
+            (
+                {
+                    "address": "http://192.0.2.10",
+                    "snmp_username": "zabbix",
+                    "snmp_password": self.snmp_password,
+                },
+                "address",
+            ),
+            (
+                {
+                    "address": "192.0.2.10",
+                    "snmp_username": "",
+                    "snmp_password": self.snmp_password,
+                },
+                "snmp_username",
+            ),
+            (
+                {
+                    "address": "192.0.2.10",
+                    "snmp_username": "zabbix",
+                    "snmp_password": "short",
+                },
+                "snmp_password",
+            ),
+        ]
+        with mock.patch("accounts.views.probe_snmp_server") as invalid_probe:
+            for payload, field in invalid_cases:
+                with self.subTest(field=field):
+                    invalid = self.request("post", self.snmp_url, payload)
+                    self.assertEqual(invalid.status_code, 400, invalid.content)
+                    self.assertIn(field, invalid.json())
+            invalid_probe.assert_not_called()
+
+    def test_snmp_availability_uses_saved_password_when_omitted(self):
+        self.login_admin()
+        self.assertEqual(self.save_snmp().status_code, 200)
+
+        with mock.patch(
+            "accounts.views.probe_snmp_server", return_value=(True, "reachable")
+        ) as probe:
+            response = self.request(
+                "post",
+                self.snmp_url,
+                {
+                    "address": "192.0.2.20",
+                    "snmp_username": "zabbix",
+                },
+            )
+            blank_password = self.request(
+                "post",
+                self.snmp_url,
+                {
+                    "address": "192.0.2.20",
+                    "snmp_username": "zabbix",
+                    "snmp_password": "",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(response.json()["available"])
+        self.assertEqual(blank_password.status_code, 200, blank_password.content)
+        self.assertEqual(
+            probe.call_args_list,
+            [
+                mock.call("192.0.2.20", "zabbix", self.snmp_password),
+                mock.call("192.0.2.20", "zabbix", self.snmp_password),
+            ],
+        )
+        row = RouterSettings.objects.get(pk=1)
+        self.assertEqual(row.address, "192.0.2.10")
+        self.assertEqual(row.snmp_username, "zabbix")
+        self.assertEqual(row.snmp_password, self.snmp_password)
+
+    def test_snmp_availability_requires_password_for_unsaved_credentials(self):
+        self.login_admin()
+        payload = {"address": "192.0.2.20", "snmp_username": "zabbix"}
+        with mock.patch("accounts.views.probe_snmp_server") as probe:
+            without_saved = self.request("post", self.snmp_url, payload)
+            self.assertEqual(without_saved.status_code, 400, without_saved.content)
+            self.assertIn("snmp_password", without_saved.json())
+
+            self.assertEqual(self.save_snmp().status_code, 200)
+            renamed = self.request(
+                "post",
+                self.snmp_url,
+                {"address": "192.0.2.20", "snmp_username": "another-user"},
+            )
+            self.assertEqual(renamed.status_code, 400, renamed.content)
+            self.assertIn("snmp_password", renamed.json())
+
+            spaced = self.request(
+                "post",
+                self.snmp_url,
+                {"address": "192.0.2.20", "snmp_username": "za bbix"},
+            )
+            self.assertEqual(spaced.status_code, 400, spaced.content)
+            self.assertIn("snmp_username", spaced.json())
+            probe.assert_not_called()
+
+
+class SnmpProbeTests(SimpleTestCase):
+    def test_successful_and_failed_snmp_responses_are_classified(self):
+        self.assertEqual(
+            snmp_availability._interpret_snmp_response(None, None, [object()]),
+            (True, "reachable"),
+        )
+        self.assertEqual(
+            snmp_availability._interpret_snmp_response(None, None, []),
+            (False, "error"),
+        )
+
+        class RequestTimedOut(Exception):
+            pass
+
+        class WrongDigest(Exception):
+            pass
+
+        class UnknownUserName(Exception):
+            pass
+
+        self.assertEqual(
+            snmp_availability._interpret_snmp_response(
+                RequestTimedOut("timed out"), None, []
+            ),
+            (False, "timeout"),
+        )
+        self.assertEqual(
+            snmp_availability._interpret_snmp_response(
+                WrongDigest("wrong digest"), None, []
+            ),
+            (False, "authentication_failed"),
+        )
+        self.assertEqual(
+            snmp_availability._interpret_snmp_response(
+                UnknownUserName("unknown user"), None, []
+            ),
+            (False, "authentication_failed"),
+        )
+        self.assertEqual(
+            snmp_availability._interpret_snmp_response(
+                None, "authorizationError", []
+            ),
+            (False, "authentication_failed"),
+        )
+        self.assertEqual(
+            snmp_availability._interpret_snmp_response(None, "genErr", []),
+            (False, "error"),
+        )
+
+    def test_probe_maps_exceptions_to_stable_reasons(self):
+        cases = [
+            (TimeoutError(), "timeout"),
+            (OSError("host not found"), "unreachable"),
+            (ValueError("unexpected"), "error"),
+        ]
+        for error, expected_reason in cases:
+            with self.subTest(error=type(error).__name__):
+                mock_get = mock.AsyncMock(side_effect=error)
+                with mock.patch.object(
+                    snmp_availability, "_get_sys_uptime_with_deadline", mock_get
+                ):
+                    self.assertEqual(
+                        snmp_availability.probe_snmp_server(
+                            "192.0.2.10", "zabbix", "S3cure!SnmpPass"
+                        ),
+                        (False, expected_reason),
+                    )
+                mock_get.assert_awaited_once_with(
+                    "192.0.2.10", "zabbix", "S3cure!SnmpPass"
+                )
+
+    def test_probe_returns_reachable_for_valid_response(self):
+        mock_get = mock.AsyncMock(return_value=(None, None, 0, [object()]))
+        with mock.patch.object(
+            snmp_availability, "_get_sys_uptime_with_deadline", mock_get
+        ):
+            self.assertEqual(
+                snmp_availability.probe_snmp_server(
+                    "192.0.2.10", "zabbix", "S3cure!SnmpPass"
+                ),
+                (True, "reachable"),
+            )

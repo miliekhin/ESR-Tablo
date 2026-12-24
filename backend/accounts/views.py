@@ -10,6 +10,7 @@ from django.db import connection
 from django.db.models import Q
 from django.http import Http404
 from django.middleware.csrf import get_token, rotate_token
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import AuthenticationFailed, ValidationError
 from rest_framework.parsers import JSONParser
@@ -27,9 +28,11 @@ from .models import RouterSettings, User
 from .permissions import IsAdminPrincipal
 from .principals import Principal, principal_from_user, root_principal
 from .router_availability import get_router_availability
+from .snmp_availability import probe_snmp_server
 from .serializers import (
     LoginSerializer,
     RouterSettingsSerializer,
+    SnmpAvailabilitySerializer,
     UserSerializer,
     UserWriteSerializer,
 )
@@ -296,7 +299,9 @@ class RouterSettingsView(APIView):
         return settings_row
 
     def get(self, request):
-        return Response({"router": RouterSettingsSerializer(self._settings()).data})
+        response = Response({"router": RouterSettingsSerializer(self._settings()).data})
+        response["Cache-Control"] = "no-store"
+        return response
 
     def put(self, request):
         return self._update(request, partial=False)
@@ -309,7 +314,9 @@ class RouterSettingsView(APIView):
         serializer = RouterSettingsSerializer(router, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         serializer.save()
-        return Response({"router": serializer.data})
+        response = Response({"router": serializer.data})
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 class RouterAvailabilityView(APIView):
@@ -346,5 +353,42 @@ class RouterSettingsAvailabilityView(APIView):
         serializer.is_valid(raise_exception=True)
         address = serializer.validated_data["address"]
         response = Response(get_router_availability(address))
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class RouterSettingsSnmpAvailabilityView(APIView):
+    """Проверка SNMPv3-доступа по введённым или сохранённым данным.
+
+    Пароль из GET настроек не возвращается. Если администратор не ввёл новый
+    пароль, для совпадающего логина используется сохранённый пароль.
+    """
+
+    permission_classes = [IsAdminPrincipal]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        existing = (
+            RouterSettings.objects.filter(pk=1)
+            .only("snmp_username", "snmp_password_encrypted")
+            .first()
+        )
+        serializer = SnmpAvailabilitySerializer(
+            data=request.data, context={"existing": existing}
+        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        available, reason = probe_snmp_server(
+            data["address"], data["snmp_username"], data["snmp_password"]
+        )
+        response = Response(
+            {
+                "available": available,
+                "router_address": data["address"],
+                "snmp_username": data["snmp_username"],
+                "reason": reason,
+                "checked_at": timezone.now().isoformat(),
+            }
+        )
         response["Cache-Control"] = "no-store"
         return response

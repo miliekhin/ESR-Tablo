@@ -48,6 +48,7 @@ export interface UsersQuery {
 
 export interface RouterSettings {
   address: string
+  snmp_username: string
   updated_at: string
 }
 
@@ -60,5 +61,13 @@ export interface RouterAvailability {
   router_address: string
   ping_source: string
   reason: 'reachable' | 'unreachable' | 'not_configured' | string
+  checked_at: string
+}
+
+export interface SnmpAvailability {
+  available: boolean
+  router_address: string
+  snmp_username: string
+  reason: 'reachable' | 'unreachable' | 'authentication_failed' | 'not_configured' | string
   checked_at: string
 }

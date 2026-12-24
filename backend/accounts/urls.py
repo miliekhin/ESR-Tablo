@@ -19,6 +19,11 @@ urlpatterns = [
         views.RouterSettingsAvailabilityView.as_view(),
         name="router-settings-availability",
     ),
+    path(
+        "settings/router/snmp-availability/",
+        views.RouterSettingsSnmpAvailabilityView.as_view(),
+        name="router-settings-snmp-availability",
+    ),
     path("settings/router/", views.RouterSettingsView.as_view(), name="router-settings"),
     path(
         "users/<uuid:pk>/disable/",

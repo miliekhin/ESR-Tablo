@@ -15,36 +15,65 @@ import {
 
 const ROUTER_URL = '/api/settings/router/'
 const ROUTER_AVAILABILITY_URL = '/api/settings/router/availability/'
+const SNMP_AVAILABILITY_URL = '/api/settings/router/snmp-availability/'
 const USER_PASSWORD = 'Tablo-QA-2026!'
 const VIEWER_NAME = 'QA Просмотр роутера'
 const VIEWER_EMAIL = `${QA_PREFIX}router-viewer@example.test`
+const SNMP_USER = 'qa-snmp-user'
+const SNMP_PASSWORD = 'Qa-Snmp-2026!'
+const CHECK_ADDRESS = '192.168.10.20'
+
+type RouterSettings = { address: string; snmp_username: string }
+type SnmpCheckRequest = { address: string; snmp_username: string; snmp_password?: string }
 
 let api: APIRequestContext
 let originalAddress = ''
 let availabilityMode: 'available' | 'unavailable' = 'available'
 let availabilityRequests: string[] = []
+let snmpMode: 'available' | 'auth' | 'timeout' = 'available'
+let snmpRequests: SnmpCheckRequest[] = []
 
-async function readAddress(apiContext: APIRequestContext): Promise<string> {
+async function readRouterSettings(apiContext: APIRequestContext): Promise<RouterSettings> {
   const response = await apiContext.get(ROUTER_URL)
   expect(response.status(), await response.text()).toBe(200)
-  return ((await response.json()) as { router: { address: string } }).router.address
+  return ((await response.json()) as { router: RouterSettings }).router
 }
 
-async function saveAddress(apiContext: APIRequestContext, address: string): Promise<void> {
+async function readAddress(apiContext: APIRequestContext): Promise<string> {
+  return (await readRouterSettings(apiContext)).address
+}
+
+async function saveSettings(
+  apiContext: APIRequestContext,
+  data: { address: string; snmp_username?: string; snmp_password?: string },
+): Promise<void> {
   const response = await apiContext.fetch(ROUTER_URL, {
     method: 'PATCH',
-    data: { address },
+    data,
     headers: { 'X-CSRFToken': await csrfToken(apiContext), Origin: BASE_URL },
   })
   expect(response.status(), await response.text()).toBe(200)
 }
 
+async function restoreOriginalSettings(apiContext: APIRequestContext): Promise<void> {
+  // Тестовый стенд не должен содержать реальных SNMP-учётных данных.
+  await saveSettings(apiContext, {
+    address: originalAddress,
+    snmp_username: '',
+    snmp_password: '',
+  })
+}
+
 function saveButton(page: Page) {
-  return page.getByRole('button', { name: 'Сохранить адрес', exact: true })
+  return page.getByRole('button', { name: 'Сохранить настройки', exact: true })
 }
 
 function statusLine(page: Page) {
   return page.locator('.router-status')
+}
+
+function snmpStatusLine(page: Page) {
+  return page.locator('.snmp-status')
 }
 
 function normalizeMockAddress(value: string): string {
@@ -87,28 +116,61 @@ async function installAvailabilityRoute(page: Page): Promise<void> {
   })
 }
 
+async function installSnmpAvailabilityRoute(page: Page): Promise<void> {
+  await page.route('**/api/settings/router/snmp-availability/**', async (route) => {
+    const body = route.request().postDataJSON() as SnmpCheckRequest
+    snmpRequests.push(body)
+
+    const available = snmpMode === 'available'
+    const reason = available
+      ? 'reachable'
+      : snmpMode === 'auth'
+        ? 'authentication_failed'
+        : 'timeout'
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        available,
+        router_address: body.address,
+        snmp_username: body.snmp_username,
+        reason,
+        checked_at: new Date().toISOString(),
+      }),
+    })
+  })
+}
+
 test.describe.configure({ mode: 'serial' })
 
 test.describe('Настройки роутера', () => {
   test.beforeAll(async ({ playwright }) => {
     api = await playwright.request.newContext({ baseURL: BASE_URL })
     await cleanupTestUsers(api)
-    originalAddress = await readAddress(api)
+    const initial = await readRouterSettings(api)
+    originalAddress = initial.address
+    expect(
+      initial.snmp_username,
+      'Для E2E-стенда сохранённые SNMP-учётные данные должны отсутствовать.',
+    ).toBe('')
   })
 
   test.beforeEach(async ({ page }) => {
-    // Каждый сценарий начинается с исходного адреса, даже если предыдущий его изменил.
+    // Каждый сценарий начинается с исходного адреса и пустых SNMP-учётных данных.
     availabilityMode = 'available'
     availabilityRequests = []
+    snmpMode = 'available'
+    snmpRequests = []
     await installAvailabilityRoute(page)
-    await saveAddress(api, originalAddress)
+    await installSnmpAvailabilityRoute(page)
+    await restoreOriginalSettings(api)
   })
 
   test.afterAll(async () => {
     try {
       if (api) {
-        // Возвращаем исходный адрес стенда, в том числе пустой.
-        await saveAddress(api, originalAddress)
+        // Возвращаем исходный адрес стенда, в том числе пустой, и очищаем тестовый SNMP-доступ.
+        await restoreOriginalSettings(api)
         await cleanupTestUsers(api)
       }
     } finally {
@@ -130,6 +192,8 @@ test.describe('Настройки роутера', () => {
     await expect(page).toHaveURL(/\/settings\/router$/)
     await expect(page).toHaveTitle('Роутер — ESR-3250 Табло')
     await expect(page.getByRole('heading', { level: 1, name: 'Роутер' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Параметры подключения' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Доступ к SNMP-серверу' })).toBeVisible()
     await expect(settingsButton).toHaveAttribute('aria-expanded', 'true')
     await expect(routerLink).toHaveAttribute('aria-current', 'page')
     await expect(sidebar.getByRole('link', { name: 'Пользователи', exact: true })).not.toHaveAttribute(
@@ -138,14 +202,21 @@ test.describe('Настройки роутера', () => {
     )
 
     const input = page.getByLabel('Имя хоста или ip-адрес', { exact: true })
+    const snmpUsername = page.getByLabel('Логин SNMP', { exact: true })
+    const snmpPassword = page.getByLabel('Пароль SNMP', { exact: true })
     await expect(input).toBeVisible()
     await expect(input).toHaveValue(originalAddress)
     await expect(input).toHaveAttribute('placeholder', '192.168.1.1 или router.local')
+    await expect(snmpUsername).toHaveValue('')
+    await expect(snmpPassword).toHaveValue('')
+    await expect(snmpPassword).toHaveAttribute('type', 'password')
+    await expect(snmpUsername).toHaveAttribute('placeholder', 'Например, zabbix')
     await expect(saveButton(page)).toBeDisabled()
     await expect(page.locator('.card-loading')).toHaveCount(0)
     await expect(page.locator('.router-availability')).toHaveCount(0)
     await expect(page.locator('.router-art')).toHaveCount(0)
     await expect(page.getByRole('heading', { name: 'Проверка доступности' })).toHaveCount(0)
+    await expect(snmpStatusLine(page)).toHaveAttribute('data-state', 'idle')
 
     // Некорректный адрес отклоняет backend, ошибка показывается у поля.
     await input.fill('http://192.168.1.1')
@@ -171,9 +242,11 @@ test.describe('Настройки роутера', () => {
     )
     await saveButton(page).click()
     expect((await ipv4Response).status()).toBe(200)
-    await expect(page.locator('.toast-success').last()).toContainText('Адрес роутера сохранён.')
+    await expect(page.locator('.toast-success').last()).toContainText(
+      'Настройки роутера сохранены.',
+    )
     await expect(input).toHaveValue('192.168.10.20')
-    await expect(page.locator('.change-note')).toContainText('Адрес сохранён')
+    await expect(page.locator('.change-note')).toContainText('Настройки сохранены')
     await expect(saveButton(page)).toBeDisabled()
     expect(await readAddress(api)).toBe('192.168.10.20')
     const availabilityStatus = statusLine(page)
@@ -201,7 +274,6 @@ test.describe('Настройки роутера', () => {
     await expect(availabilityStatus).toContainText(
       'Роутер доступен: esr-3250.lab.example. Источник ping: 172.18.0.2',
     )
-    await screenshot(page, 'router-settings')
 
     // Пустое значение допустимо и сбрасывает настроенный адрес.
     await input.fill('')
@@ -213,10 +285,13 @@ test.describe('Настройки роутера', () => {
     await saveButton(page).click()
     expect((await clearResponse).status()).toBe(200)
     await expect(input).toHaveValue('')
-    await expect(page.locator('.change-note')).toContainText('Адрес ещё не указан')
+    await expect(page.locator('.change-note')).toContainText('Настройки ещё не заданы')
     await expect(saveButton(page)).toBeDisabled()
     expect(await readAddress(api)).toBe('')
     await expect(availabilityStatus).toHaveCount(0)
+    await expect(snmpStatusLine(page)).toContainText(
+      'Укажите адрес роутера, чтобы проверить SNMP-сервер.',
+    )
     expect(availabilityRequests.every(Boolean)).toBe(true)
   })
 
@@ -244,7 +319,7 @@ test.describe('Настройки роутера', () => {
     await page.waitForTimeout(700)
     expect(availabilityRequests).toHaveLength(requestsWithEmptyField)
 
-    // Проверяется именно введённый адрес, ещё до нажатия «Сохранить адрес».
+    // Проверяется именно введённый адрес, ещё до нажатия «Сохранить настройки».
     availabilityMode = 'unavailable'
     await input.fill('192.168.10.20')
     await expect(availabilityStatus).toHaveAttribute('data-state', 'unavailable')
@@ -268,6 +343,188 @@ test.describe('Настройки роутера', () => {
     await input.fill('')
     await expect(availabilityStatus).toHaveCount(0)
     expect(availabilityRequests.every(Boolean)).toBe(true)
+  })
+
+  test('SNMP: показывает пароль, проверяет сервер и переиспользует сохранённый пароль после перезагрузки', async ({
+    page,
+  }) => {
+    await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
+    const sidebar = page.locator('aside.sidebar')
+    await sidebar.getByRole('link', { name: 'Роутер', exact: true }).click()
+    await expect(page).toHaveURL(/\/settings\/router$/)
+
+    const address = page.getByLabel('Имя хоста или ip-адрес', { exact: true })
+    const username = page.getByLabel('Логин SNMP', { exact: true })
+    const password = page.getByLabel('Пароль SNMP', { exact: true })
+    const snmpStatus = snmpStatusLine(page)
+    const toggle = page.getByRole('button', { name: 'Показать пароль SNMP', exact: true })
+
+    await address.fill(CHECK_ADDRESS)
+    await expect(snmpStatus).toHaveAttribute('data-state', 'idle')
+    await expect(snmpStatus).toContainText('Укажите логин SNMP, чтобы проверить SNMP-сервер.')
+
+    await username.fill(SNMP_USER)
+    await expect(snmpStatus).toHaveAttribute('data-state', 'idle')
+    await expect(snmpStatus).toContainText('Введите пароль SNMP, чтобы проверить SNMP-сервер.')
+
+    await password.fill(SNMP_PASSWORD)
+    await expect(password).toHaveAttribute('type', 'password')
+    await expect(snmpStatus).toHaveAttribute('data-state', 'available')
+    await expect(snmpStatus).toContainText(
+      `SNMP-сервер доступен: ${CHECK_ADDRESS}, пользователь ${SNMP_USER}.`,
+    )
+    expect(snmpRequests.length).toBeGreaterThan(0)
+    expect(
+      snmpRequests.every(
+        (request) =>
+          request.address === CHECK_ADDRESS &&
+          request.snmp_username === SNMP_USER &&
+          request.snmp_password === SNMP_PASSWORD,
+      ),
+    ).toBe(true)
+    expect((await readRouterSettings(api)).snmp_username).toBe('')
+
+    // Пароль скрыт по умолчанию; кнопка-глаз показывает и снова скрывает его.
+    await toggle.click()
+    await expect(password).toHaveAttribute('type', 'text')
+    await expect(password).toHaveValue(SNMP_PASSWORD)
+    const hidePassword = page.getByRole('button', { name: 'Скрыть пароль SNMP', exact: true })
+    await expect(hidePassword).toHaveAttribute('aria-pressed', 'true')
+    await hidePassword.click()
+    await expect(password).toHaveAttribute('type', 'password')
+
+    const saveResponse = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(ROUTER_URL) && response.request().method() === 'PATCH',
+    )
+    await saveButton(page).click()
+    expect((await saveResponse).status()).toBe(200)
+    await expect(page.locator('.toast-success').last()).toContainText(
+      'Настройки роутера сохранены.',
+    )
+    await expect(password).toHaveValue('')
+    await expect(password).toHaveAttribute('type', 'password')
+    await expect(username).toHaveValue(SNMP_USER)
+    await expect(page.locator('#router-snmp-password-hint')).toContainText(
+      'Пароль сохранён. Оставьте поле пустым, чтобы не менять его.',
+    )
+    await expect(password).toHaveAttribute('placeholder', 'Сохранённый пароль не отображается')
+    await expect(saveButton(page)).toBeDisabled()
+    expect(await readRouterSettings(api)).toMatchObject({
+      address: CHECK_ADDRESS,
+      snmp_username: SNMP_USER,
+    })
+
+    await expect(snmpStatus).toHaveAttribute('data-state', 'available', { timeout: 6000 })
+    expect(snmpRequests.at(-1)?.snmp_password).toBeUndefined()
+    await expect(page.locator('body')).not.toContainText(SNMP_PASSWORD)
+    await screenshot(page, 'router-settings')
+
+    // Ошибочная аутентификация показывается без сохранения новых данных.
+    snmpMode = 'auth'
+    await expect(snmpStatus).toHaveAttribute('data-state', 'unavailable', { timeout: 6000 })
+    await expect(snmpStatus).toContainText('SNMP-сервер недоступен: проверьте логин и пароль.')
+    await screenshot(page, 'router-settings-snmp-unavailable')
+
+    snmpMode = 'available'
+    await expect(snmpStatus).toHaveAttribute('data-state', 'available', { timeout: 6000 })
+
+    // После перезагрузки пароль не отображается, но проверка использует сохранённый пароль.
+    const requestsBeforeReload = snmpRequests.length
+    await page.reload()
+    await expect(address).toHaveValue(CHECK_ADDRESS)
+    await expect(username).toHaveValue(SNMP_USER)
+    await expect(password).toHaveValue('')
+    await expect(password).toHaveAttribute('type', 'password')
+    await expect(page.locator('#router-snmp-password-hint')).toContainText('Пароль сохранён')
+    await expect(snmpStatus).toHaveAttribute('data-state', 'available')
+    await expect(snmpStatus).toContainText(
+      `SNMP-сервер доступен: ${CHECK_ADDRESS}, пользователь ${SNMP_USER}.`,
+    )
+    expect(snmpRequests.length).toBeGreaterThan(requestsBeforeReload)
+    expect(snmpRequests.at(-1)).toEqual({
+      address: CHECK_ADDRESS,
+      snmp_username: SNMP_USER,
+    })
+    expect(await page.locator('#router-snmp-password').inputValue()).toBe('')
+  })
+
+  test('SNMP: требует логин и пароль, проверяет введённые данные и обновляет статус до сохранения', async ({
+    page,
+  }) => {
+    await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
+    const sidebar = page.locator('aside.sidebar')
+    await sidebar.getByRole('link', { name: 'Роутер', exact: true }).click()
+    await expect(page).toHaveURL(/\/settings\/router$/)
+
+    const address = page.getByLabel('Имя хоста или ip-адрес', { exact: true })
+    const username = page.getByLabel('Логин SNMP', { exact: true })
+    const password = page.getByLabel('Пароль SNMP', { exact: true })
+    const snmpStatus = snmpStatusLine(page)
+
+    await address.fill(CHECK_ADDRESS)
+    await expect(snmpStatus).toHaveAttribute('data-state', 'idle')
+    await expect(snmpStatus).toContainText('Укажите логин SNMP, чтобы проверить SNMP-сервер.')
+
+    // Пароль без логина не отправляется на проверку и даёт ошибку у логина.
+    await password.fill(SNMP_PASSWORD)
+    await expect(snmpStatus).toContainText('Укажите логин SNMP, чтобы проверить SNMP-сервер.')
+    await page.waitForTimeout(700)
+    expect(snmpRequests).toHaveLength(0)
+    await saveButton(page).click()
+    await expect(page.locator('#router-snmp-username-error')).toContainText('Укажите логин SNMP.')
+    await expect(username).toHaveAttribute('aria-invalid', 'true')
+
+    // Логин без пароля не проходит валидацию и не отправляется на проверку.
+    await username.fill(SNMP_USER)
+    await password.fill('')
+    await expect(snmpStatus).toContainText('Введите пароль SNMP, чтобы проверить SNMP-сервер.')
+    await saveButton(page).click()
+    await expect(page.locator('#router-snmp-password-error')).toContainText('Укажите пароль SNMP.')
+    await page.waitForTimeout(700)
+    expect(snmpRequests).toHaveLength(0)
+
+    // Слишком короткий пароль не проходит валидацию и не проверяется.
+    await password.fill('1234567')
+    await expect(snmpStatus).toHaveAttribute('data-state', 'idle')
+    await page.waitForTimeout(700)
+    expect(snmpRequests).toHaveLength(0)
+    await saveButton(page).click()
+    await expect(page.locator('#router-snmp-password-error')).toContainText(
+      'Пароль SNMP должен содержать не менее 8 символов.',
+    )
+
+    // После ввода корректного пароля проверка запускается автоматически, без сохранения.
+    snmpMode = 'auth'
+    await password.fill(SNMP_PASSWORD)
+    await expect(snmpStatus).toHaveAttribute('data-state', 'unavailable')
+    await expect(snmpStatus).toContainText('SNMP-сервер недоступен: проверьте логин и пароль.')
+    expect(snmpRequests.at(-1)).toEqual({
+      address: CHECK_ADDRESS,
+      snmp_username: SNMP_USER,
+      snmp_password: SNMP_PASSWORD,
+    })
+    await expect(saveButton(page)).toBeEnabled()
+    expect(await readRouterSettings(api)).toMatchObject({
+      address: originalAddress,
+      snmp_username: '',
+    })
+
+    // Следующий автоматический опрос подхватывает восстановление SNMP-сервера.
+    snmpMode = 'available'
+    await expect(snmpStatus).toHaveAttribute('data-state', 'available', { timeout: 6000 })
+    await expect(snmpStatus).toContainText(
+      `SNMP-сервер доступен: ${CHECK_ADDRESS}, пользователь ${SNMP_USER}.`,
+    )
+    expect(snmpRequests.length).toBeGreaterThan(1)
+    expect(
+      snmpRequests.every(
+        (request) =>
+          request.address === CHECK_ADDRESS &&
+          request.snmp_username === SNMP_USER &&
+          request.snmp_password === SNMP_PASSWORD,
+      ),
+    ).toBe(true)
   })
 
   test('раздел скрыт от обычного пользователя, прямой переход и API недоступны', async ({
@@ -301,6 +558,15 @@ test.describe('Настройки роутера', () => {
       await apiLogin(viewerApi, VIEWER_EMAIL, USER_PASSWORD)
       expect((await viewerApi.get(ROUTER_URL)).status()).toBe(403)
       expect((await viewerApi.get(ROUTER_AVAILABILITY_URL, { params: { address: '192.168.1.1' } })).status()).toBe(403)
+      const snmpCheckResponse = await viewerApi.post(SNMP_AVAILABILITY_URL, {
+        data: {
+          address: '192.168.1.1',
+          snmp_username: 'zabbix',
+          snmp_password: SNMP_PASSWORD,
+        },
+        headers: { 'X-CSRFToken': await csrfToken(viewerApi), Origin: BASE_URL },
+      })
+      expect(snmpCheckResponse.status()).toBe(403)
       const updateResponse = await viewerApi.fetch(ROUTER_URL, {
         method: 'PATCH',
         data: { address: '10.10.10.10' },
@@ -331,8 +597,12 @@ test.describe('Настройки роутера', () => {
       await expect(page).toHaveURL(/\/settings\/router$/)
       await expect(page.getByRole('heading', { level: 1, name: 'Роутер' })).toBeVisible()
       const input = page.getByLabel('Имя хоста или ip-адрес', { exact: true })
+      const username = page.getByLabel('Логин SNMP', { exact: true })
+      const password = page.getByLabel('Пароль SNMP', { exact: true })
       await expect(input).toBeVisible()
       await expect(input).toHaveValue(originalAddress)
+      await expect(username).toBeVisible()
+      await expect(password).toBeVisible()
       await expect(saveButton(page)).toBeVisible()
       await expect(sidebar).not.toHaveClass(/is-open/)
       if (originalAddress) {
@@ -340,6 +610,12 @@ test.describe('Настройки роутера', () => {
       } else {
         await expect(statusLine(page)).toHaveCount(0)
       }
+
+      // Заполняем SNMP-поля, чтобы проверить их вёрстку и статус на узком экране.
+      await input.fill(CHECK_ADDRESS)
+      await username.fill(SNMP_USER)
+      await password.fill(SNMP_PASSWORD)
+      await expect(snmpStatusLine(page)).toHaveAttribute('data-state', 'available')
 
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth,
