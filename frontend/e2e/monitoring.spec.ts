@@ -165,6 +165,17 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
     await expect(page).toHaveURL(/\/monitoring$/)
     await expect(page).toHaveTitle('Мониторинг — ESR-3250 Табло')
+    await expect(page.locator('.page-header .page-kicker')).toHaveCount(0)
+    await expect(page.locator('.page-header .page-description')).toHaveCount(0)
+    for (const removedText of [
+      'Состояние системы',
+      'Загрузка процессора, оперативной памяти и температура CPU Eltex ESR-3250 по данным SNMP',
+      'Процессор Eltex ESR-3250',
+      'Оперативная память Eltex ESR-3250',
+      'Температура процессора Eltex ESR-3250',
+    ]) {
+      await expect(page.locator('.monitoring-page')).not.toContainText(removedText)
+    }
 
     const summary = page.locator('.monitor-summary')
     await expect(summary).toHaveClass(/is-ok/)
@@ -175,6 +186,7 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     const ram = page.locator('.metric-card[data-metric="ram"]')
     const temperature = page.locator('.metric-card[data-metric="cpu_temperature"]')
     await expect(page.locator('.metric-card')).toHaveCount(3)
+    await expect(page.locator('.metric-heading p')).toHaveCount(0)
     await expect(cpu.getByRole('heading', { level: 2, name: 'Загрузка CPU', exact: true })).toBeVisible()
     await expect(
       ram.getByRole('heading', { level: 2, name: 'Использование RAM', exact: true }),
@@ -202,7 +214,8 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     // Вентиляторы: один блок с текущими статусами без графиков.
     const fansSection = page.locator('.fans-section')
     await expect(fansSection.getByRole('heading', { name: 'Вентиляторы', exact: true })).toBeVisible()
-    await expect(fansSection.locator('.fans-heading p')).toHaveText(
+    await expect(fansSection.locator('.fans-heading p')).toHaveCount(0)
+    await expect(page.locator('.monitoring-page')).not.toContainText(
       'Текущие статусы вентиляторов Eltex ESR-3250',
     )
     await expect(page.locator('.monitoring-page')).not.toContainText('Оборудование')
@@ -220,6 +233,15 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     expect(Math.abs(temperatureBox!.width - fansBox!.width)).toBeLessThanOrEqual(2)
     expect(fansBox!.x).toBeGreaterThanOrEqual(temperatureBox!.x + temperatureBox!.width + 8)
     expect(temperatureBox!.y).toBeGreaterThan(cpuBox!.y + cpuBox!.height)
+    await page.setViewportSize({ width: 1920, height: 1000 })
+    const [mainBox, containerBox] = await Promise.all([
+      page.locator('#main-content').boundingBox(),
+      page.locator('.page-container').boundingBox(),
+    ])
+    expect(mainBox && containerBox).toBeTruthy()
+    expect(Math.abs(containerBox!.x - mainBox!.x)).toBeLessThanOrEqual(1)
+    expect(Math.abs(containerBox!.width - mainBox!.width)).toBeLessThanOrEqual(1)
+    await page.setViewportSize({ width: 1440, height: 1000 })
     const fanPanel = fansSection.locator('.fans-panel')
     await expect(fanPanel).toHaveCount(1)
     await expect(fanPanel).toHaveAttribute('role', 'list')

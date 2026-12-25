@@ -33,7 +33,6 @@ type ChartPoint = { x: number; y: number | null }
 const props = defineProps<{
   kind: MetricKey
   title: string
-  description: string
   points: MetricPoint[]
   latest: LatestMetric | null
   range: MetricsRange
@@ -240,7 +239,6 @@ watch(
         </span>
         <div>
           <h2 :id="`metric-title-${kind}`">{{ title }}</h2>
-          <p>{{ description }}</p>
         </div>
       </div>
       <div class="metric-current" :aria-label="`Текущее значение: ${currentLabel}`">
@@ -348,7 +346,7 @@ watch(
 
 .metric-heading {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
   min-width: 0;
 }
@@ -367,19 +365,11 @@ watch(
 }
 
 .metric-heading h2 {
-  padding-top: 1px;
   color: var(--text);
   font-size: 16px;
   font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.35;
-}
-
-.metric-heading p {
-  margin-top: 3px;
-  color: var(--text-2);
-  font-size: 12.5px;
-  line-height: 1.5;
 }
 
 .metric-current {
@@ -503,10 +493,6 @@ watch(
 
   .metric-heading h2 {
     font-size: 15px;
-  }
-
-  .metric-heading p {
-    font-size: 12px;
   }
 
   .metric-value {

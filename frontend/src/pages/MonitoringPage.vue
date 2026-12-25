@@ -231,11 +231,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="monitoring-page">
-    <PageHeader
-      kicker="Состояние системы"
-      title="Мониторинг"
-      description="Загрузка процессора, оперативной памяти и температура CPU Eltex ESR-3250 по данным SNMP."
-    >
+    <PageHeader title="Мониторинг">
       <template #actions>
         <button
           type="button"
@@ -359,7 +355,6 @@ onBeforeUnmount(() => {
         <ResourceChartCard
           kind="cpu"
           title="Загрузка CPU"
-          description="Процессор Eltex ESR-3250"
           :points="points"
           :latest="latest"
           :range="data.range"
@@ -370,7 +365,6 @@ onBeforeUnmount(() => {
         <ResourceChartCard
           kind="ram"
           title="Использование RAM"
-          description="Оперативная память Eltex ESR-3250"
           :points="points"
           :latest="latest"
           :range="data.range"
@@ -381,7 +375,6 @@ onBeforeUnmount(() => {
         <ResourceChartCard
           kind="cpu_temperature"
           title="Температура CPU"
-          description="Температура процессора Eltex ESR-3250"
           :points="points"
           :latest="latest"
           :range="data.range"
@@ -391,32 +384,31 @@ onBeforeUnmount(() => {
         />
 
         <section v-if="hasAnyData" class="fans-section" aria-labelledby="fans-title">
-        <header class="fans-header">
-          <div class="fans-heading">
-            <span class="fans-icon" aria-hidden="true">
-              <AppIcon name="fan" :size="21" />
-            </span>
-            <div>
-              <h2 id="fans-title">Вентиляторы</h2>
-              <p>Текущие статусы вентиляторов Eltex ESR-3250</p>
+          <header class="fans-header">
+            <div class="fans-heading">
+              <span class="fans-icon" aria-hidden="true">
+                <AppIcon name="fan" :size="21" />
+              </span>
+              <div>
+                <h2 id="fans-title">Вентиляторы</h2>
+              </div>
             </div>
-          </div>
-          <p class="fans-meta">
-            <template v-if="presentFans.length">
-              Установлено: {{ presentFans.length }} · данные на {{ formatDayTime(latest?.t) }}
-            </template>
-            <template v-else>Опрос каждые {{ data.collector.interval_seconds }} с</template>
-          </p>
-        </header>
+            <p class="fans-meta">
+              <template v-if="presentFans.length">
+                Установлено: {{ presentFans.length }} · данные на {{ formatDayTime(latest?.t) }}
+              </template>
+              <template v-else>Опрос каждые {{ data.collector.interval_seconds }} с</template>
+            </p>
+          </header>
 
-        <FanStatusPanel v-if="presentFans.length" :fans="presentFans" />
-        <p v-else class="fans-empty">
-          {{
-            fans.length === 0
-              ? 'Статусы вентиляторов появятся после следующего опроса роутера.'
-              : 'Установленные вентиляторы не обнаружены.'
-          }}
-        </p>
+          <FanStatusPanel v-if="presentFans.length" :fans="presentFans" />
+          <p v-else class="fans-empty">
+            {{
+              fans.length === 0
+                ? 'Статусы вентиляторов появятся после следующего опроса роутера.'
+                : 'Установленные вентиляторы не обнаружены.'
+            }}
+          </p>
         </section>
       </div>
     </template>
@@ -611,7 +603,7 @@ onBeforeUnmount(() => {
 
 .fans-heading {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
   min-width: 0;
 }
@@ -630,19 +622,11 @@ onBeforeUnmount(() => {
 }
 
 .fans-heading h2 {
-  padding-top: 1px;
   color: var(--text);
   font-size: 16px;
   font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.35;
-}
-
-.fans-heading p {
-  margin-top: 3px;
-  color: var(--text-2);
-  font-size: 12.5px;
-  line-height: 1.5;
 }
 
 .fans-meta {
