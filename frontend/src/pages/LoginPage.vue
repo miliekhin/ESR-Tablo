@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import AppIcon from '../components/AppIcon.vue'
 import BrandMark from '../components/BrandMark.vue'
+import NetworkWaveBackdrop from '../components/NetworkWaveBackdrop.vue'
 import RouterAvailabilityBadge from '../components/RouterAvailabilityBadge.vue'
 import RouterFrontArt from '../components/RouterFrontArt.vue'
 import { ApiError, apiRequest, errorMessage, fieldErrors } from '../api/http'
@@ -175,9 +176,7 @@ async function submit(): Promise<void> {
 <template>
   <div class="login-page">
     <section class="showcase" aria-label="О системе ESR-3250 Табло">
-      <div class="showcase-grid" aria-hidden="true"></div>
-      <div class="showcase-glow showcase-glow-a" aria-hidden="true"></div>
-      <div class="showcase-glow showcase-glow-b" aria-hidden="true"></div>
+      <NetworkWaveBackdrop />
 
       <header class="showcase-header">
         <div class="showcase-brand">
@@ -358,43 +357,9 @@ async function submit(): Promise<void> {
   isolation: isolate;
 }
 
-.showcase-grid {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background-image:
-    linear-gradient(rgb(255 255 255 / 0.045) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(255 255 255 / 0.045) 1px, transparent 1px);
-  background-size: 54px 54px;
-  mask-image: linear-gradient(180deg, rgb(0 0 0 / 0.8), transparent 72%);
-  -webkit-mask-image: linear-gradient(180deg, rgb(0 0 0 / 0.8), transparent 72%);
-}
-
-.showcase-glow {
-  position: absolute;
-  z-index: -1;
-  border-radius: 50%;
-  filter: blur(10px);
-  pointer-events: none;
-}
-
-.showcase-glow-a {
-  top: -170px;
-  right: -130px;
-  width: 480px;
-  height: 480px;
-  background: radial-gradient(circle, rgb(55 131 255 / 0.28), transparent 68%);
-}
-
-.showcase-glow-b {
-  bottom: -230px;
-  left: -140px;
-  width: 560px;
-  height: 560px;
-  background: radial-gradient(circle, rgb(56 189 248 / 0.13), transparent 68%);
-}
-
 .showcase-header {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -445,6 +410,8 @@ async function submit(): Promise<void> {
 }
 
 .showcase-body {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -529,6 +496,8 @@ figure.showcase-router {
 }
 
 .showcase-footer {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 9px;
