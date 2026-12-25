@@ -199,14 +199,23 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     await expect(ram.locator('.metric-period')).toContainText('последний час')
     expect(requestedRanges).toEqual(['1h'])
 
-    // Блоки вентиляторов: текущие статусы без графиков, цвет индикатора по статусу.
+    // Блоки FAN: текущие статусы без графиков, цвет статуса по коду SNMP.
     const fansSection = page.locator('.fans-section')
     await expect(fansSection.getByRole('heading', { name: 'Вентиляторы', exact: true })).toBeVisible()
     const fanCards = fansSection.locator('.fan-card')
     await expect(fanCards).toHaveCount(5)
     await expect(fansSection.locator('[data-status="not_present"]')).toHaveCount(0)
     await expect(fanCards.locator('canvas')).toHaveCount(0)
-    await expect(fanCards.nth(0)).toContainText('Вентилятор 1')
+    await expect(fanCards.locator('.fan-name h3')).toHaveText([
+      'FAN 1',
+      'FAN 2',
+      'FAN 3',
+      'FAN 4',
+      'FAN 6',
+    ])
+    await expect(fanCards.nth(0)).toHaveAttribute('aria-label', 'FAN 1: Норма (normal)')
+    await expect(fansSection.locator('.fan-lamp')).toHaveCount(0)
+    await expect(fansSection).not.toContainText('Статус SNMP')
     await expect(fanCards.nth(0)).toContainText('Норма')
     await expect(fanCards.nth(1)).toContainText('Предупреждение')
     await expect(fanCards.nth(2)).toContainText('Критическое состояние')
@@ -217,12 +226,12 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     for (const index of [2, 3, 4]) {
       await expect(fanCards.nth(index)).toHaveClass(/is-danger/)
     }
-    const lampColor = (index: number) =>
-      fanCards.nth(index).locator('.fan-lamp').evaluate((element) => getComputedStyle(element).backgroundColor)
-    expect(await lampColor(0)).toBe('rgb(11, 143, 97)')
-    expect(await lampColor(1)).toBe('rgb(164, 93, 7)')
-    expect(await lampColor(2)).toBe('rgb(201, 36, 63)')
-    expect(await lampColor(4)).toBe('rgb(201, 36, 63)')
+    const statusColor = (index: number) =>
+      fanCards.nth(index).locator('.fan-status').evaluate((element) => getComputedStyle(element).color)
+    expect(await statusColor(0)).toBe('rgb(11, 143, 97)')
+    expect(await statusColor(1)).toBe('rgb(164, 93, 7)')
+    expect(await statusColor(2)).toBe('rgb(201, 36, 63)')
+    expect(await statusColor(4)).toBe('rgb(201, 36, 63)')
 
     const cpuCanvas = cpu.locator('canvas')
     const ramCanvas = ram.locator('canvas')

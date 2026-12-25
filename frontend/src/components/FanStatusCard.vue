@@ -36,13 +36,11 @@ const tone = computed(() => meta.value.tone)
     :class="`is-${tone}`"
     :data-fan-index="fan.index"
     :data-status="fan.status"
-    :aria-label="`Вентилятор ${fan.index}: ${meta.label} (${fan.status})`"
+    :aria-label="`FAN ${fan.index}: ${meta.label} (${fan.status})`"
   >
     <div class="fan-card-top">
-      <span class="fan-lamp" aria-hidden="true"></span>
       <div class="fan-name">
-        <h3>Вентилятор {{ fan.index }}</h3>
-        <p>Статус SNMP: {{ fan.status_code ?? '—' }}</p>
+        <h3>FAN {{ fan.index }}</h3>
       </div>
       <span class="fan-code" aria-hidden="true">
         <AppIcon name="fan" :size="19" />
@@ -63,7 +61,6 @@ const tone = computed(() => meta.value.tone)
   --fan-tone: var(--text-3);
   --fan-soft: var(--surface-2);
   --fan-border: var(--border);
-  --fan-glow: transparent;
 
   position: relative;
   display: flex;
@@ -84,21 +81,18 @@ const tone = computed(() => meta.value.tone)
   --fan-tone: var(--success);
   --fan-soft: var(--success-soft);
   --fan-border: var(--success-border);
-  --fan-glow: rgb(46 211 143 / 0.5);
 }
 
 .fan-card.is-warning {
   --fan-tone: var(--warning);
   --fan-soft: var(--warning-soft);
   --fan-border: var(--warning-border);
-  --fan-glow: rgb(245 179 53 / 0.5);
 }
 
 .fan-card.is-danger {
   --fan-tone: var(--danger);
   --fan-soft: var(--danger-soft);
   --fan-border: var(--danger-border);
-  --fan-glow: rgb(239 86 86 / 0.5);
 }
 
 .fan-card-top {
@@ -106,18 +100,6 @@ const tone = computed(() => meta.value.tone)
   align-items: center;
   gap: 11px;
   min-width: 0;
-}
-
-.fan-lamp {
-  width: 15px;
-  height: 15px;
-  flex: none;
-  border: 1px solid var(--fan-tone);
-  border-radius: 50%;
-  background: var(--fan-tone);
-  box-shadow:
-    0 0 0 4px var(--fan-soft),
-    0 0 18px 2px var(--fan-glow);
 }
 
 .fan-name {
@@ -131,14 +113,6 @@ const tone = computed(() => meta.value.tone)
   font-weight: 700;
   letter-spacing: -0.01em;
   line-height: 1.35;
-}
-
-.fan-name p {
-  margin-top: 2px;
-  color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  line-height: 1.45;
 }
 
 .fan-code {
