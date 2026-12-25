@@ -364,6 +364,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     )
     await expect.poll(() => latencyRequests.at(-1)).toBe('101:1h')
     await expect(panel.locator('canvas')).toBeVisible()
+    await expect(panel.locator('.latency-plot')).toHaveCSS('height', '138px')
 
     const zoomIn = panel.getByRole('button', { name: 'Приблизить график по времени' })
     const zoomOut = panel.getByRole('button', { name: 'Отдалить график по времени' })
@@ -609,6 +610,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(cardButton).toHaveAttribute('aria-expanded', 'true')
     await expect(panel.locator('canvas')).toBeVisible()
     await expect.poll(() => latencyRequests.at(-1)).toBe('101:1h')
+    await expect(panel.locator('.latency-plot')).toHaveCSS('height', '138px')
     const panelZoomIn = panel.getByRole('button', { name: 'Приблизить график по времени' })
     const panelZoomReset = panel.getByRole('button', { name: 'Сбросить' })
     await panelZoomIn.click()

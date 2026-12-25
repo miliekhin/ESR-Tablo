@@ -862,7 +862,7 @@ onBeforeUnmount(() => {
 
 .latency-plot {
   position: relative;
-  height: 255px;
+  height: 138px;
   margin-top: 6px;
 }
 
@@ -997,10 +997,6 @@ onBeforeUnmount(() => {
 
   .latency-zoom-label {
     display: none;
-  }
-
-  .latency-plot {
-    height: 225px;
   }
 
   .latency-stats {
