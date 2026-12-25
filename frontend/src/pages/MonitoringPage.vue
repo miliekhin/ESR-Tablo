@@ -4,7 +4,7 @@ import { RouterLink } from 'vue-router'
 
 import { apiRequest, errorMessage } from '../api/http'
 import AppIcon from '../components/AppIcon.vue'
-import FanStatusCard from '../components/FanStatusCard.vue'
+import FanStatusPanel from '../components/FanStatusPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ResourceChartCard from '../components/ResourceChartCard.vue'
 import { useAuthStore } from '../stores/auth'
@@ -405,9 +405,7 @@ onBeforeUnmount(() => {
           </p>
         </header>
 
-        <div v-if="presentFans.length" class="fans-grid">
-          <FanStatusCard v-for="fan in presentFans" :key="fan.index" :fan="fan" />
-        </div>
+        <FanStatusPanel v-if="presentFans.length" :fans="presentFans" />
         <p v-else class="fans-empty">
           {{
             fans.length === 0
@@ -608,12 +606,6 @@ onBeforeUnmount(() => {
   line-height: 1.45;
 }
 
-.fans-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-}
-
 .fans-empty {
   padding: 20px;
   border: 1px dashed var(--border-strong);
@@ -778,9 +770,6 @@ onBeforeUnmount(() => {
     height: 350px;
   }
 
-  .fans-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 720px) {
@@ -820,10 +809,6 @@ onBeforeUnmount(() => {
     margin-top: 20px;
   }
 
-  .fans-grid {
-    gap: 12px;
-  }
-
   .monitor-empty {
     margin-top: 16px;
     border-radius: var(--radius-lg);
@@ -832,12 +817,6 @@ onBeforeUnmount(() => {
   .monitor-inline-error {
     align-items: flex-start;
     flex-wrap: wrap;
-  }
-}
-
-@media (max-width: 560px) {
-  .fans-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 

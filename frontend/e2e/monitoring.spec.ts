@@ -199,36 +199,45 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     await expect(ram.locator('.metric-period')).toContainText('последний час')
     expect(requestedRanges).toEqual(['1h'])
 
-    // Блоки FAN: текущие статусы без графиков, цвет статуса по коду SNMP.
+    // Вентиляторы: один блок с текущими статусами без графиков.
     const fansSection = page.locator('.fans-section')
     await expect(fansSection.getByRole('heading', { name: 'Вентиляторы', exact: true })).toBeVisible()
-    const fanCards = fansSection.locator('.fan-card')
-    await expect(fanCards).toHaveCount(5)
+    const fanPanel = fansSection.locator('.fans-panel')
+    await expect(fanPanel).toHaveCount(1)
+    await expect(fanPanel).toHaveAttribute('role', 'list')
+    await expect(fansSection.locator('.fan-card')).toHaveCount(0)
+    const fanRows = fanPanel.locator('.fan-row')
+    await expect(fanRows).toHaveCount(5)
     await expect(fansSection.locator('[data-status="not_present"]')).toHaveCount(0)
-    await expect(fanCards.locator('canvas')).toHaveCount(0)
-    await expect(fanCards.locator('.fan-name h3')).toHaveText([
+    await expect(fanPanel.locator('canvas')).toHaveCount(0)
+    await expect(fanRows.locator('.fan-name')).toHaveText([
       'Вентилятор 1',
       'Вентилятор 2',
       'Вентилятор 3',
       'Вентилятор 4',
       'Вентилятор 6',
     ])
-    await expect(fanCards.nth(0)).toHaveAttribute('aria-label', 'Вентилятор 1: Норма (normal)')
-    await expect(fanCards.nth(0).locator('.fan-card-top > :first-child')).toHaveClass('fan-code')
+    await expect(fanRows.nth(0)).toHaveAttribute('aria-label', 'Вентилятор 1: Норма (normal)')
+    const fanRowParts = await fanRows
+      .first()
+      .locator('.fan-icon, .fan-name')
+      .evaluateAll((elements) => elements.map((element) => element.className))
+    expect(fanRowParts).toEqual(['fan-icon', 'fan-name'])
+    await expect(fanRows.first().locator('.fan-icon')).toBeVisible()
     await expect(fansSection.locator('.fan-lamp')).toHaveCount(0)
     await expect(fansSection).not.toContainText('Статус SNMP')
-    await expect(fanCards.nth(0)).toContainText('Норма')
-    await expect(fanCards.nth(1)).toContainText('Предупреждение')
-    await expect(fanCards.nth(2)).toContainText('Критическое состояние')
-    await expect(fanCards.nth(3)).toContainText('Остановлен')
-    await expect(fanCards.nth(4)).toContainText('Неисправен')
-    await expect(fanCards.nth(0)).toHaveClass(/is-ok/)
-    await expect(fanCards.nth(1)).toHaveClass(/is-warning/)
+    await expect(fanRows.nth(0)).toContainText('Норма')
+    await expect(fanRows.nth(1)).toContainText('Предупреждение')
+    await expect(fanRows.nth(2)).toContainText('Критическое состояние')
+    await expect(fanRows.nth(3)).toContainText('Остановлен')
+    await expect(fanRows.nth(4)).toContainText('Неисправен')
+    await expect(fanRows.nth(0)).toHaveClass(/is-ok/)
+    await expect(fanRows.nth(1)).toHaveClass(/is-warning/)
     for (const index of [2, 3, 4]) {
-      await expect(fanCards.nth(index)).toHaveClass(/is-danger/)
+      await expect(fanRows.nth(index)).toHaveClass(/is-danger/)
     }
     const statusColor = (index: number) =>
-      fanCards.nth(index).locator('.fan-status').evaluate((element) => getComputedStyle(element).color)
+      fanRows.nth(index).locator('.fan-status').evaluate((element) => getComputedStyle(element).color)
     expect(await statusColor(0)).toBe('rgb(11, 143, 97)')
     expect(await statusColor(1)).toBe('rgb(164, 93, 7)')
     expect(await statusColor(2)).toBe('rgb(201, 36, 63)')
@@ -383,6 +392,8 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
       expect(overflow).toBeLessThanOrEqual(1)
       await expect(page.getByRole('button', { name: 'Обновить данные мониторинга' })).toBeVisible()
       await expect(page.locator('.range-tabs')).toBeVisible()
+      await expect(page.locator('.fans-panel')).toHaveCount(1)
+      await expect(page.locator('.fan-row')).toHaveCount(5)
       await screenshot(page, 'monitoring-mobile')
 
       // Роутер снова отвечает: ручное обновление снимает предупреждение.
