@@ -298,7 +298,10 @@ function renderChart(restoreZoom?: ZoomWindow | null): void {
   syncZoomState()
 }
 
-async function loadLatency(kind: 'initial' | 'refresh'): Promise<void> {
+async function loadLatency(
+  kind: 'initial' | 'refresh',
+  options: { resetZoom?: boolean } = {},
+): Promise<void> {
   const seq = ++requestSeq
   controller?.abort()
   const nextController = new AbortController()
@@ -307,6 +310,9 @@ async function loadLatency(kind: 'initial' | 'refresh'): Promise<void> {
     payload.value = null
     error.value = ''
     destroyChart()
+  } else if (options.resetZoom) {
+    chart?.resetZoom('none')
+    syncZoomState()
   }
   loading.value = true
   try {
@@ -316,7 +322,9 @@ async function loadLatency(kind: 'initial' | 'refresh'): Promise<void> {
     )
     if (!mounted || seq !== requestSeq) return
     const previousZoom =
-      zoomed.value && chart ? { min: chart.scales.x.min, max: chart.scales.x.max } : null
+      !options.resetZoom && zoomed.value && chart
+        ? { min: chart.scales.x.min, max: chart.scales.x.max }
+        : null
     payload.value = result
     error.value = ''
     await nextTick()
@@ -339,7 +347,11 @@ async function loadLatency(kind: 'initial' | 'refresh'): Promise<void> {
 function selectRange(range: MetricsRange): void {
   if (range === selectedRange.value) return
   selectedRange.value = range
-  void loadLatency('initial')
+  if (payload.value) {
+    void loadLatency('refresh', { resetZoom: true })
+  } else {
+    void loadLatency('initial')
+  }
 }
 
 function retry(): void {
@@ -397,6 +409,7 @@ onBeforeUnmount(() => {
     :id="`host-latency-${hostId}`"
     class="latency-panel"
     :aria-label="`График задержки ответов хоста ${hostName}`"
+    :aria-busy="loading"
   >
     <header class="latency-header">
       <div class="latency-heading">
@@ -461,7 +474,11 @@ onBeforeUnmount(() => {
             <span class="latency-legend-line" aria-hidden="true"></span>
             Средняя задержка, мс
           </span>
-          <span v-if="hasFailedChecks" class="latency-legend-item">
+          <span
+            class="latency-legend-item"
+            :class="{ 'is-placeholder': !hasFailedChecks }"
+            :aria-hidden="!hasFailedChecks"
+          >
             <span class="latency-legend-dot" aria-hidden="true"></span>
             Есть неуспешные проверки
           </span>
@@ -500,42 +517,48 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="hasChartData" class="latency-chart-wrap" :class="{ 'is-refreshing': loading }">
-        <canvas ref="canvas" role="img" :aria-label="chartAriaLabel"></canvas>
-      </div>
-      <div v-else class="latency-no-data" role="status">
-        <span class="latency-no-data-icon" aria-hidden="true">
-          <AppIcon name="activity" :size="21" />
-        </span>
-        <div>
-          <p>За выбранный период данных о задержках нет</p>
-          <span>Можно выбрать период побольше — сбор данных продолжается автоматически.</span>
+      <div class="latency-plot">
+        <div v-if="hasChartData" class="latency-chart-wrap" :class="{ 'is-refreshing': loading }">
+          <canvas ref="canvas" role="img" :aria-label="chartAriaLabel"></canvas>
+        </div>
+        <div v-else class="latency-no-data" role="status">
+          <span class="latency-no-data-icon" aria-hidden="true">
+            <AppIcon name="activity" :size="21" />
+          </span>
+          <div>
+            <p>За выбранный период данных о задержках нет</p>
+            <span>Можно выбрать период побольше — сбор данных продолжается автоматически.</span>
+          </div>
         </div>
       </div>
 
-      <div v-if="hasChartData" class="latency-stats" aria-label="Статистика за период">
+      <div class="latency-stats" aria-label="Статистика за период">
         <div>
           <span>Минимум</span>
-          <strong>{{ formatLatency(payload.summary.min_ms) }}</strong>
+          <strong>{{ hasChartData ? formatLatency(payload.summary.min_ms) : '—' }}</strong>
         </div>
         <div>
           <span>Среднее</span>
-          <strong>{{ formatLatency(payload.summary.avg_ms) }}</strong>
+          <strong>{{ hasChartData ? formatLatency(payload.summary.avg_ms) : '—' }}</strong>
         </div>
         <div>
           <span>Максимум</span>
-          <strong>{{ formatLatency(payload.summary.max_ms) }}</strong>
+          <strong>{{ hasChartData ? formatLatency(payload.summary.max_ms) : '—' }}</strong>
         </div>
         <div>
           <span>Проверок</span>
           <strong>{{ payload.summary.checks }}</strong>
-          <small v-if="payload.summary.failed_checks > 0">
+          <small :class="{ 'has-failures': payload.summary.failed_checks > 0 }">
             неуспешных: {{ payload.summary.failed_checks }}
           </small>
         </div>
       </div>
 
-      <p v-if="hasChartData" class="latency-hint">
+      <p
+        class="latency-hint"
+        :class="{ 'is-placeholder': !hasChartData }"
+        :aria-hidden="!hasChartData"
+      >
         Колесо мыши с Ctrl — масштаб · перетаскивание — сдвиг по времени
       </p>
     </template>
@@ -768,6 +791,10 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+.latency-legend-item.is-placeholder {
+  visibility: hidden;
+}
+
 .latency-legend-line {
   width: 18px;
   height: 3px;
@@ -833,10 +860,15 @@ onBeforeUnmount(() => {
     background-color var(--dur) var(--ease);
 }
 
-.latency-chart-wrap {
+.latency-plot {
   position: relative;
   height: 255px;
   margin-top: 6px;
+}
+
+.latency-chart-wrap {
+  position: relative;
+  height: 100%;
   transition: opacity var(--dur) var(--ease);
 }
 
@@ -852,7 +884,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 11px;
-  margin-top: 15px;
+  box-sizing: border-box;
+  height: 100%;
   padding: 23px 16px;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-md);
@@ -922,9 +955,13 @@ onBeforeUnmount(() => {
 .latency-stats small {
   display: block;
   margin-top: 1px;
-  color: var(--danger-text);
+  color: var(--text-3);
   font-size: 10.5px;
   line-height: 1.4;
+}
+
+.latency-stats small.has-failures {
+  color: var(--danger-text);
 }
 
 .latency-hint {
@@ -932,6 +969,10 @@ onBeforeUnmount(() => {
   color: var(--text-3);
   font-size: 11px;
   line-height: 1.45;
+}
+
+.latency-hint.is-placeholder {
+  visibility: hidden;
 }
 
 @media (max-width: 760px) {
@@ -958,7 +999,7 @@ onBeforeUnmount(() => {
     display: none;
   }
 
-  .latency-chart-wrap {
+  .latency-plot {
     height: 225px;
   }
 

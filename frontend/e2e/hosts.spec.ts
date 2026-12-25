@@ -18,6 +18,7 @@ type LatencyMode = 'ok' | 'empty' | 'http-error'
 
 let mode: HostsMode = 'ok'
 let latencyMode: LatencyMode = 'ok'
+let latencyDelayMs = 0
 let tick = 0
 let requestCount = 0
 let intervalSeconds = 30
@@ -102,8 +103,9 @@ function buildLatencyPayload(hostId: number, range: string) {
         ? DOWN_HOST
         : UP_HOST
   const empty = latencyMode === 'empty'
+  const hasFailure = !empty && range !== '6h'
   const rawPoints = Array.from({ length: 12 }, (_, index) => {
-    const isDown = index === 7
+    const isDown = hasFailure && index === 7
     const response = isDown ? null : 40 + index
     return {
       t: iso(now - (11 - index) * stepSeconds * 1000),
@@ -133,8 +135,8 @@ function buildLatencyPayload(hostId: number, range: string) {
         avg_ms: Number((responses.reduce((sum, value) => sum + value, 0) / responses.length).toFixed(2)),
         max_ms: Math.max(...responses),
         checks,
-        successful_checks: 11,
-        failed_checks: 1,
+        successful_checks: checks - (hasFailure ? 1 : 0),
+        failed_checks: hasFailure ? 1 : 0,
       }
   return {
     range,
@@ -248,6 +250,9 @@ async function installLatencyRoute(page: Page): Promise<void> {
       })
       return
     }
+    if (latencyDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, latencyDelayMs))
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -279,6 +284,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
   test.beforeEach(async ({ page }) => {
     mode = 'ok'
     latencyMode = 'ok'
+    latencyDelayMs = 0
     tick = 0
     requestCount = 0
     intervalSeconds = 30
@@ -402,6 +408,55 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await refreshHosts(page)
     await expect(row.locator('.host-response')).toHaveText('47,9')
     await expect(page.locator('.hosts-inline-error')).toHaveCount(0)
+  })
+
+  test('переключение периода не скрывает график и не меняет высоту блока', async ({ page }) => {
+    await goToHosts(page)
+    const row = page.locator('.host-row[data-host-id="101"]')
+    await row.locator('.expand-button').click()
+
+    const panel = page.locator('#host-latency-101')
+    const chartWrap = panel.locator('.latency-chart-wrap')
+    await expect(panel.locator('canvas')).toBeVisible()
+    await expect(chartWrap).not.toHaveClass(/is-refreshing/)
+    await expect(panel.locator('.latency-stats')).toContainText('неуспешных: 1')
+
+    const initialBox = await panel.boundingBox()
+    expect(initialBox).not.toBeNull()
+    const initialHeight = initialBox!.height
+
+    latencyDelayMs = 450
+    await panel.getByRole('button', { name: '6 часов', exact: true }).click()
+    await expect(chartWrap).toHaveClass(/is-refreshing/)
+    await expect(panel).toHaveAttribute('aria-busy', 'true')
+
+    const loadingFrames = await page.evaluate(async () => {
+      const root = document.querySelector<HTMLElement>('.latency-panel')
+      const frames: Array<{ height: number; hasCanvas: boolean }> = []
+      for (let index = 0; index < 12; index += 1) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        frames.push({
+          height: root?.getBoundingClientRect().height ?? -1,
+          hasCanvas: Boolean(root?.querySelector('canvas')),
+        })
+      }
+      return frames
+    })
+    expect(loadingFrames.every((frame) => frame.hasCanvas)).toBe(true)
+    expect(
+      loadingFrames.every((frame) => Math.abs(frame.height - initialHeight) < 0.6),
+    ).toBe(true)
+
+    await expect(chartWrap).not.toHaveClass(/is-refreshing/)
+    await expect(panel).toHaveAttribute('aria-busy', 'false')
+    await expect(panel.locator('canvas')).toBeVisible()
+    await expect(panel.locator('.latency-stats')).toContainText('13')
+    await expect(panel.locator('.latency-stats')).toContainText('неуспешных: 0')
+    await expect(panel.locator('.latency-legend-item.is-placeholder')).toHaveCount(1)
+
+    const updatedBox = await panel.boundingBox()
+    expect(updatedBox).not.toBeNull()
+    expect(Math.abs(updatedBox!.height - initialHeight)).toBeLessThan(0.6)
   })
 
   test('график задержек показывает ошибку, пустые данные и восстанавливается', async ({
