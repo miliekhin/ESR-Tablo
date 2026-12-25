@@ -207,13 +207,14 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     await expect(fansSection.locator('[data-status="not_present"]')).toHaveCount(0)
     await expect(fanCards.locator('canvas')).toHaveCount(0)
     await expect(fanCards.locator('.fan-name h3')).toHaveText([
-      'FAN 1',
-      'FAN 2',
-      'FAN 3',
-      'FAN 4',
-      'FAN 6',
+      'Вентилятор 1',
+      'Вентилятор 2',
+      'Вентилятор 3',
+      'Вентилятор 4',
+      'Вентилятор 6',
     ])
-    await expect(fanCards.nth(0)).toHaveAttribute('aria-label', 'FAN 1: Норма (normal)')
+    await expect(fanCards.nth(0)).toHaveAttribute('aria-label', 'Вентилятор 1: Норма (normal)')
+    await expect(fanCards.nth(0).locator('.fan-card-top > :first-child')).toHaveClass('fan-code')
     await expect(fansSection.locator('.fan-lamp')).toHaveCount(0)
     await expect(fansSection).not.toContainText('Статус SNMP')
     await expect(fanCards.nth(0)).toContainText('Норма')

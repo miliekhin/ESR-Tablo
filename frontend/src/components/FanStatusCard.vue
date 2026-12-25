@@ -36,15 +36,15 @@ const tone = computed(() => meta.value.tone)
     :class="`is-${tone}`"
     :data-fan-index="fan.index"
     :data-status="fan.status"
-    :aria-label="`FAN ${fan.index}: ${meta.label} (${fan.status})`"
+    :aria-label="`Вентилятор ${fan.index}: ${meta.label} (${fan.status})`"
   >
     <div class="fan-card-top">
-      <div class="fan-name">
-        <h3>FAN {{ fan.index }}</h3>
-      </div>
       <span class="fan-code" aria-hidden="true">
         <AppIcon name="fan" :size="19" />
       </span>
+      <div class="fan-name">
+        <h3>Вентилятор {{ fan.index }}</h3>
+      </div>
     </div>
     <div class="fan-card-value">
       <div>
