@@ -25,7 +25,16 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(page).toHaveURL(/\/login\?/)
     expect(new URL(page.url()).searchParams.get('redirect')).toBe('/hosts')
     await expect(page.getByRole('heading', { name: 'С возвращением' })).toBeVisible()
-    await expect(page.locator('.showcase')).toContainText('ESR-3250')
+    const showcase = page.locator('.showcase')
+    await expect(showcase.getByRole('heading', { level: 1 })).toHaveText('ESR-3250 Табло')
+    await expect(showcase).toContainText(
+      '— единое веб-пространство для мониторинга и управления маршрутизатором Eltex ESR-3250',
+    )
+    await expect(showcase.locator('.stage-chip, .showcase-points')).toHaveCount(0)
+    await expect(showcase).not.toContainText('Этап 1 · Базовый интерфейс')
+    await expect(showcase).not.toContainText('Доступ по ролям')
+    await expect(showcase).not.toContainText('Светлая и тёмная темы')
+    await expect(showcase).not.toContainText('Адаптивный интерфейс')
     const routerPing = page.locator('.router-ping')
     await expect(routerPing).toHaveAttribute('data-state', 'available')
     await expect(routerPing).toContainText(

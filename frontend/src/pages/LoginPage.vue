@@ -186,26 +186,19 @@ async function submit(): Promise<void> {
             <span>Табло</span>
           </div>
         </div>
-        <span class="stage-chip">Этап 1 · Базовый интерфейс</span>
       </header>
 
       <div class="showcase-body">
         <p class="showcase-eyebrow"><span></span>Панель управления и мониторинга</p>
-        <h1>Роутер ESR-3250<br />под контролем.<br /><em>В одном окне.</em></h1>
+        <h1>ESR-3250 <em>Табло</em></h1>
         <p class="showcase-lead">
-          ESR-3250 Табло — единое веб-пространство для мониторинга и управления
-          маршрутизатором Eltex ESR-3250.
+          — единое веб-пространство для мониторинга и управления маршрутизатором Eltex
+          ESR-3250.
         </p>
 
         <RouterFrontArt class="showcase-router" :available="routerArtState" />
 
         <RouterAvailabilityBadge :state="routerPhase" :message="routerStatusText" />
-
-        <ul class="showcase-points">
-          <li><AppIcon name="shield-check" :size="16" /><span>Доступ по ролям</span></li>
-          <li><AppIcon name="sun" :size="16" /><span>Светлая и тёмная темы</span></li>
-          <li><AppIcon name="server" :size="16" /><span>Адаптивный интерфейс</span></li>
-        </ul>
       </div>
 
       <footer class="showcase-footer">
@@ -394,21 +387,6 @@ async function submit(): Promise<void> {
   text-transform: uppercase;
 }
 
-.stage-chip {
-  display: inline-flex;
-  align-items: center;
-  min-height: 28px;
-  padding: 4px 11px;
-  border: 1px solid rgb(255 255 255 / 0.14);
-  border-radius: var(--radius-pill);
-  background: rgb(255 255 255 / 0.055);
-  color: #b9d0f2;
-  font-size: 11.5px;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-}
-
 .showcase-body {
   position: relative;
   z-index: 1;
@@ -473,26 +451,6 @@ figure.showcase-router {
 
 .showcase-router + .router-ping {
   margin-top: 2px;
-}
-
-.showcase-points {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 24px;
-  margin-top: 8px;
-  color: #9cb4d6;
-  font-size: 12.5px;
-}
-
-.showcase-points li {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  white-space: nowrap;
-}
-
-.showcase-points svg {
-  color: #7ea9ec;
 }
 
 .showcase-footer {
@@ -684,9 +642,6 @@ figure.showcase-router {
     margin: 6px 0 4px;
   }
 
-  .showcase-points {
-    margin-top: 0;
-  }
 }
 
 @media (max-width: 860px) {
