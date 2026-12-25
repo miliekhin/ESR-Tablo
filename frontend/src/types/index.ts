@@ -156,3 +156,35 @@ export interface HostsOverview {
   hosts: HostRow[]
   collector: CollectorInfo
 }
+
+export interface HostLatencyPoint {
+  t: string
+  response_ms: number | null
+  status: HostStatus
+  successful_checks: number
+  failed_checks: number
+}
+
+export interface HostLatencySummary {
+  min_ms: number | null
+  avg_ms: number | null
+  max_ms: number | null
+  checks: number
+  successful_checks: number
+  failed_checks: number
+}
+
+export interface HostLatencyPayload {
+  range: MetricsRange
+  step_seconds: number
+  from: string
+  to: string
+  generated_at: string
+  host: Pick<
+    HostRow,
+    'id' | 'name' | 'description' | 'status' | 'ip' | 'source' | 'response_ms'
+  >
+  points: HostLatencyPoint[]
+  summary: HostLatencySummary
+  collector: CollectorInfo
+}

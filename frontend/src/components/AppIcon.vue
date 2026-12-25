@@ -100,6 +100,9 @@ withDefaults(
     <template v-else-if="name === 'plus'">
       <path d="M12 5v14M5 12h14" />
     </template>
+    <template v-else-if="name === 'minus'">
+      <path d="M5 12h14" />
+    </template>
     <template v-else-if="name === 'search'">
       <circle cx="11" cy="11" r="7" />
       <path d="m21 21-4.3-4.3" />
@@ -151,6 +154,9 @@ withDefaults(
     </template>
     <template v-else-if="name === 'chevron-down'">
       <path d="m6 9 6 6 6-6" />
+    </template>
+    <template v-else-if="name === 'chevron-up'">
+      <path d="m18 15-6-6-6 6" />
     </template>
     <template v-else-if="name === 'chevrons-left'">
       <path d="m11 17-5-5 5-5M18 17l-5-5 5-5" />

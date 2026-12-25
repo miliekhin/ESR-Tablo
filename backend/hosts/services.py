@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -19,6 +20,14 @@ ROUTER_NOT_CONFIGURED = "router_not_configured"
 SNMP_NOT_CONFIGURED = "snmp_not_configured"
 SNMP_ERROR = "snmp_error"
 AVAILABILITY_HOURS = 24
+DEFAULT_LATENCY_RANGE = "1h"
+# Ключ → (длина периода в секундах, размер бакета в секундах).
+LATENCY_RANGE_OPTIONS: dict[str, tuple[int, int]] = {
+    "1h": (60 * 60, 30),
+    "6h": (6 * 60 * 60, 60),
+    "24h": (24 * 60 * 60, 300),
+    "7d": (7 * 24 * 60 * 60, 1800),
+}
 
 
 def _save_state(
@@ -195,6 +204,198 @@ def _current_router_address() -> str:
     return (settings_row.address.strip() if settings_row is not None else "")[:253]
 
 
+def _round_ms(value: float) -> float:
+    return round(value, 2)
+
+
+def _collector_info(
+    *,
+    state: HostsCollectorState | None,
+    state_matches: bool,
+    last_success_at: datetime | None,
+    now_utc: datetime,
+) -> dict:
+    stale = last_success_at is None or (
+        now_utc - _utc(last_success_at)
+    ).total_seconds() > get_stale_after_seconds()
+    return {
+        "status": state.status if state_matches and state else HostsCollectorStatus.UNKNOWN,
+        "reason": state.last_error_code
+        if state_matches
+        and state is not None
+        and state.status != HostsCollectorStatus.OK
+        and state.last_error_code
+        else None,
+        "last_attempt_at": iso_utc(state.last_attempt_at)
+        if state_matches and state and state.last_attempt_at
+        else None,
+        "last_success_at": iso_utc(last_success_at) if last_success_at else None,
+        "interval_seconds": get_poll_interval_seconds(),
+        "stale": stale,
+    }
+
+
+def build_host_latency_payload(
+    test_id: int,
+    range_key: str = DEFAULT_LATENCY_RANGE,
+    now: datetime | None = None,
+) -> dict | None:
+    """История времени отклика одного IP SLA-хоста, агрегированная по бакетам."""
+
+    if range_key not in LATENCY_RANGE_OPTIONS:
+        raise ValueError(f"Неизвестный период: {range_key}")
+    range_seconds, step_seconds = LATENCY_RANGE_OPTIONS[range_key]
+    now_utc = _utc(now or timezone.now())
+    address = _current_router_address()
+    if not address:
+        return None
+
+    base = HostProbeSample.objects.filter(router_address=address, test_id=test_id)
+    latest = base.order_by("-recorded_at").first()
+    if latest is None:
+        return None
+
+    end_ts = math.floor(now_utc.timestamp() / step_seconds) * step_seconds
+    start_ts = (
+        math.floor((now_utc.timestamp() - range_seconds) / step_seconds) * step_seconds
+    )
+    window_start = datetime.fromtimestamp(start_ts, tz=UTC)
+    buckets: dict[int, dict[str, float | int | None]] = {}
+    summary_min: float | None = None
+    summary_max: float | None = None
+    summary_sum = 0.0
+    summary_responses = 0
+    successful_checks = 0
+    failed_checks = 0
+
+    for sample in base.filter(
+        recorded_at__gte=window_start, recorded_at__lte=now_utc
+    ).order_by("recorded_at"):
+        bucket_ts = (
+            math.floor(_utc(sample.recorded_at).timestamp() / step_seconds)
+            * step_seconds
+        )
+        bucket = buckets.setdefault(
+            bucket_ts,
+            {
+                "successful_checks": 0,
+                "failed_checks": 0,
+                "response_count": 0,
+                "response_sum": 0.0,
+                "min_ms": None,
+                "max_ms": None,
+            },
+        )
+        if sample.status == HostStatus.UP:
+            successful_checks += 1
+            bucket["successful_checks"] += 1
+            if sample.response_ms is not None:
+                value = float(sample.response_ms)
+                bucket["response_count"] += 1
+                bucket["response_sum"] += value
+                summary_responses += 1
+                summary_sum += value
+                summary_min = value if summary_min is None else min(summary_min, value)
+                summary_max = value if summary_max is None else max(summary_max, value)
+                bucket_min = bucket["min_ms"]
+                bucket_max = bucket["max_ms"]
+                bucket["min_ms"] = (
+                    value
+                    if bucket_min is None
+                    else min(float(bucket_min), value)
+                )
+                bucket["max_ms"] = (
+                    value
+                    if bucket_max is None
+                    else max(float(bucket_max), value)
+                )
+        elif sample.status == HostStatus.DOWN:
+            failed_checks += 1
+            bucket["failed_checks"] += 1
+
+    points: list[dict] = []
+    for ts in range(start_ts, end_ts + step_seconds, step_seconds):
+        bucket = buckets.get(ts)
+        if bucket is None:
+            points.append(
+                {
+                    "t": iso_utc(datetime.fromtimestamp(ts, tz=UTC)),
+                    "response_ms": None,
+                    "status": HostStatus.UNKNOWN,
+                    "successful_checks": 0,
+                    "failed_checks": 0,
+                }
+            )
+            continue
+        response_count = int(bucket["response_count"] or 0)
+        success_count = int(bucket["successful_checks"] or 0)
+        failure_count = int(bucket["failed_checks"] or 0)
+        status = (
+            HostStatus.UP
+            if success_count
+            else HostStatus.DOWN
+            if failure_count
+            else HostStatus.UNKNOWN
+        )
+        points.append(
+            {
+                "t": iso_utc(datetime.fromtimestamp(ts, tz=UTC)),
+                "response_ms": _round_ms(float(bucket["response_sum"]) / response_count)
+                if response_count
+                else None,
+                "status": status,
+                "successful_checks": success_count,
+                "failed_checks": failure_count,
+            }
+        )
+
+    state = HostsCollectorState.objects.filter(pk=1).first()
+    state_matches = (
+        state is not None
+        and state.last_address == address
+        and state.last_test_id == test_id
+    )
+    return {
+        "range": range_key,
+        "step_seconds": step_seconds,
+        "from": iso_utc(datetime.fromtimestamp(start_ts, tz=UTC)),
+        "to": iso_utc(datetime.fromtimestamp(end_ts, tz=UTC)),
+        "generated_at": iso_utc(now_utc),
+        "host": {
+            "id": latest.test_id,
+            "name": latest.name,
+            "description": latest.description,
+            "status": latest.status,
+            "ip": latest.destination or "",
+            "source": latest.source_interface or "",
+            "response_ms": _round_ms(float(latest.response_ms))
+            if latest.response_ms is not None
+            else None,
+        },
+        "points": points,
+        "summary": {
+            "min_ms": _round_ms(summary_min) if summary_min is not None else None,
+            "avg_ms": _round_ms(summary_sum / summary_responses)
+            if summary_responses
+            else None,
+            "max_ms": _round_ms(summary_max) if summary_max is not None else None,
+            "checks": successful_checks + failed_checks,
+            "successful_checks": successful_checks,
+            "failed_checks": failed_checks,
+        },
+        "collector": _collector_info(
+            state=state,
+            state_matches=state_matches,
+            last_success_at=(
+                state.last_success_at
+                if state_matches and state and state.last_success_at
+                else latest.recorded_at
+            ),
+            now_utc=now_utc,
+        ),
+    }
+
+
 def build_hosts_payload(now: datetime | None = None) -> dict:
     """Формирует ответ API раздела «Хосты» из последнего снимка IP SLA."""
 
@@ -274,4 +475,3 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
             "stale": stale,
         },
     }
-

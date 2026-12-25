@@ -5,6 +5,7 @@ import { RouterLink } from 'vue-router'
 import { apiRequest, errorMessage } from '../api/http'
 import AppIcon from '../components/AppIcon.vue'
 import HostAvailability24h from '../components/HostAvailability24h.vue'
+import HostLatencyPanel from '../components/HostLatencyPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useAuthStore } from '../stores/auth'
 import type { HostStatus, HostsOverview } from '../types'
@@ -17,11 +18,15 @@ const auth = useAuthStore()
 const data = ref<HostsOverview | null>(null)
 const error = ref('')
 const activeRequest = ref<LoadingKind | null>(null)
+const expandedHostId = ref<number | null>(null)
+const overviewVersion = ref(0)
+const isMobile = ref(false)
 
 let mounted = false
 let pollTimer: number | undefined
 let requestSeq = 0
 let controller: AbortController | null = null
+let mobileQuery: MediaQueryList | null = null
 
 const loading = computed(() => activeRequest.value !== null)
 const showRefreshing = computed(() => activeRequest.value === 'refresh')
@@ -221,6 +226,13 @@ async function loadHosts(kind: LoadingKind): Promise<void> {
     if (!mounted || seq !== requestSeq) return
     data.value = payload
     error.value = ''
+    if (
+      expandedHostId.value !== null &&
+      !payload.hosts.some((host) => host.id === expandedHostId.value)
+    ) {
+      expandedHostId.value = null
+    }
+    overviewVersion.value += 1
   } catch (caught) {
     if (!mounted || seq !== requestSeq || nextController.signal.aborted) return
     error.value = errorMessage(
@@ -241,6 +253,14 @@ function refreshNow(): void {
   void loadHosts(data.value ? 'refresh' : 'initial')
 }
 
+function toggleHost(hostId: number): void {
+  expandedHostId.value = expandedHostId.value === hostId ? null : hostId
+}
+
+function handleMobileChange(event: MediaQueryListEvent): void {
+  isMobile.value = event.matches
+}
+
 function handleVisibilityChange(): void {
   if (document.visibilityState === 'visible' && mounted && !loading.value) {
     void loadHosts('poll')
@@ -249,6 +269,9 @@ function handleVisibilityChange(): void {
 
 onMounted(() => {
   mounted = true
+  mobileQuery = window.matchMedia('(max-width: 760px)')
+  isMobile.value = mobileQuery.matches
+  mobileQuery.addEventListener('change', handleMobileChange)
   void loadHosts('initial')
   document.addEventListener('visibilitychange', handleVisibilityChange)
 })
@@ -258,6 +281,8 @@ onBeforeUnmount(() => {
   requestSeq += 1
   controller?.abort()
   if (pollTimer !== undefined) window.clearTimeout(pollTimer)
+  mobileQuery?.removeEventListener('change', handleMobileChange)
+  mobileQuery = null
   document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 </script>
@@ -400,38 +425,72 @@ onBeforeUnmount(() => {
                 <th scope="col" class="col-response">Ответ (мс)</th>
                 <th scope="col" class="col-availability">Доступность 24ч</th>
                 <th scope="col" class="col-id">Id</th>
+                <th scope="col" class="col-expand">
+                  <span class="sr-only">График задержки ответов</span>
+                </th>
               </tr>
             </thead>
             <tbody>
-              <tr
-                v-for="host in hosts"
-                :key="host.id"
-                class="host-row"
-                :data-host-id="host.id"
-                :data-host-status="host.status"
-              >
-                <td>
-                  <div class="host-identity" :title="statusLabel(host.status)">
-                    <span
-                      class="host-status-dot"
-                      :class="`is-${host.status}`"
-                      aria-hidden="true"
-                    ></span>
-                    <span class="host-name">{{ host.name }}</span>
-                    <span class="sr-only">{{ statusLabel(host.status) }}</span>
-                  </div>
-                </td>
-                <td class="host-ip">{{ host.ip || '—' }}</td>
-                <td>
-                  <span v-if="host.source" class="source-pill">{{ host.source }}</span>
-                  <span v-else class="host-empty-value">—</span>
-                </td>
-                <td class="host-response">{{ formatResponse(host.response_ms) }}</td>
-                <td class="host-availability-cell">
-                  <HostAvailability24h :buckets="host.availability_24h" />
-                </td>
-                <td class="host-id">{{ host.id }}</td>
-              </tr>
+              <template v-for="host in hosts" :key="host.id">
+                <tr
+                  class="host-row"
+                  :class="{ 'is-expanded': expandedHostId === host.id }"
+                  :data-host-id="host.id"
+                  :data-host-status="host.status"
+                  @click="toggleHost(host.id)"
+                >
+                  <td>
+                    <div class="host-identity" :title="statusLabel(host.status)">
+                      <span
+                        class="host-status-dot"
+                        :class="`is-${host.status}`"
+                        aria-hidden="true"
+                      ></span>
+                      <span class="host-name">{{ host.name }}</span>
+                      <span class="sr-only">{{ statusLabel(host.status) }}</span>
+                    </div>
+                  </td>
+                  <td class="host-ip">{{ host.ip || '—' }}</td>
+                  <td>
+                    <span v-if="host.source" class="source-pill">{{ host.source }}</span>
+                    <span v-else class="host-empty-value">—</span>
+                  </td>
+                  <td class="host-response">{{ formatResponse(host.response_ms) }}</td>
+                  <td class="host-availability-cell">
+                    <HostAvailability24h :buckets="host.availability_24h" />
+                  </td>
+                  <td class="host-id">{{ host.id }}</td>
+                  <td class="host-expand-cell">
+                    <button
+                      type="button"
+                      class="expand-button"
+                      :aria-label="`${expandedHostId === host.id ? 'Скрыть' : 'Показать'} график задержки для ${host.name}`"
+                      :title="expandedHostId === host.id ? 'Скрыть график' : 'Показать график задержки'"
+                      :aria-expanded="expandedHostId === host.id"
+                      :aria-controls="`host-latency-${host.id}`"
+                      @click.stop="toggleHost(host.id)"
+                    >
+                      <AppIcon
+                        :name="expandedHostId === host.id ? 'chevron-up' : 'chevron-down'"
+                        :size="17"
+                      />
+                    </button>
+                  </td>
+                </tr>
+                <tr
+                  v-if="!isMobile && expandedHostId === host.id"
+                  class="host-latency-row"
+                >
+                  <td colspan="7">
+                    <HostLatencyPanel
+                      :key="`host-latency-${host.id}`"
+                      :host-id="host.id"
+                      :host-name="host.name"
+                      :refresh-token="overviewVersion"
+                    />
+                  </td>
+                </tr>
+              </template>
             </tbody>
           </table>
         </div>
@@ -446,58 +505,84 @@ onBeforeUnmount(() => {
         </footer>
 
         <div class="hosts-mobile-list">
-          <article
-            v-for="host in hosts"
-            :key="host.id"
-            class="host-card"
-            :data-host-id="host.id"
-            :data-host-status="host.status"
-          >
-            <header class="host-card-header">
-              <div class="host-identity">
-                <span
-                  class="host-status-dot"
-                  :class="`is-${host.status}`"
-                  aria-hidden="true"
-                ></span>
-                <h3>{{ host.name }}</h3>
-              </div>
-              <span class="host-card-id">Id {{ host.id }}</span>
-            </header>
+          <template v-for="host in hosts" :key="host.id">
+            <article
+              class="host-card"
+              :class="{ 'is-expanded': expandedHostId === host.id }"
+              :data-host-id="host.id"
+              :data-host-status="host.status"
+              @click="toggleHost(host.id)"
+            >
+              <header class="host-card-header">
+                <div class="host-identity">
+                  <span
+                    class="host-status-dot"
+                    :class="`is-${host.status}`"
+                    aria-hidden="true"
+                  ></span>
+                  <h3>{{ host.name }}</h3>
+                </div>
+                <div class="host-card-tools">
+                  <span class="host-card-id">Id {{ host.id }}</span>
+                  <button
+                    type="button"
+                    class="expand-button"
+                    :aria-label="`${expandedHostId === host.id ? 'Скрыть' : 'Показать'} график задержки для ${host.name}`"
+                    :title="expandedHostId === host.id ? 'Скрыть график' : 'Показать график задержки'"
+                    :aria-expanded="expandedHostId === host.id"
+                    :aria-controls="`host-latency-${host.id}`"
+                    @click.stop="toggleHost(host.id)"
+                  >
+                    <AppIcon
+                      :name="expandedHostId === host.id ? 'chevron-up' : 'chevron-down'"
+                      :size="17"
+                    />
+                  </button>
+                </div>
+              </header>
 
-            <dl class="host-facts">
-              <div>
-                <dt>Статус</dt>
-                <dd :class="`status-text is-${host.status}`">{{ statusLabel(host.status) }}</dd>
-              </div>
-              <div>
-                <dt>IP</dt>
-                <dd class="host-ip">{{ host.ip || '—' }}</dd>
-              </div>
-              <div>
-                <dt>Источник</dt>
-                <dd>
-                  <span v-if="host.source" class="source-pill">{{ host.source }}</span>
-                  <span v-else class="host-empty-value">—</span>
-                </dd>
-              </div>
-              <div>
-                <dt>Ответ</dt>
-                <dd class="host-response">
-                  {{ formatResponse(host.response_ms) }}
-                  <span v-if="host.response_ms !== null" class="response-unit">мс</span>
-                </dd>
-              </div>
-            </dl>
+              <dl class="host-facts">
+                <div>
+                  <dt>Статус</dt>
+                  <dd :class="`status-text is-${host.status}`">{{ statusLabel(host.status) }}</dd>
+                </div>
+                <div>
+                  <dt>IP</dt>
+                  <dd class="host-ip">{{ host.ip || '—' }}</dd>
+                </div>
+                <div>
+                  <dt>Источник</dt>
+                  <dd>
+                    <span v-if="host.source" class="source-pill">{{ host.source }}</span>
+                    <span v-else class="host-empty-value">—</span>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Ответ</dt>
+                  <dd class="host-response">
+                    {{ formatResponse(host.response_ms) }}
+                    <span v-if="host.response_ms !== null" class="response-unit">мс</span>
+                  </dd>
+                </div>
+              </dl>
 
-            <div class="host-card-availability">
-              <div class="host-card-availability-head">
-                <span>Доступность 24ч</span>
-                <span>последние 24 часа</span>
+              <div class="host-card-availability">
+                <div class="host-card-availability-head">
+                  <span>Доступность 24ч</span>
+                  <span>последние 24 часа</span>
+                </div>
+                <HostAvailability24h :buckets="host.availability_24h" />
               </div>
-              <HostAvailability24h :buckets="host.availability_24h" />
-            </div>
-          </article>
+            </article>
+
+            <HostLatencyPanel
+              v-if="isMobile && expandedHostId === host.id"
+              :key="`host-latency-${host.id}`"
+              :host-id="host.id"
+              :host-name="host.name"
+              :refresh-token="overviewVersion"
+            />
+          </template>
         </div>
       </section>
     </template>
@@ -731,7 +816,7 @@ onBeforeUnmount(() => {
 
 .hosts-table {
   width: 100%;
-  min-width: 900px;
+  min-width: 980px;
   border-collapse: collapse;
   table-layout: auto;
 }
@@ -777,6 +862,15 @@ onBeforeUnmount(() => {
   background: var(--surface-hover);
 }
 
+.hosts-table tbody tr.host-row {
+  cursor: pointer;
+}
+
+.hosts-table tbody tr.host-row.is-expanded,
+.hosts-table tbody tr.host-row.is-expanded:hover {
+  background: rgb(var(--accent-rgb) / 0.06);
+}
+
 .host-identity {
   display: inline-flex;
   align-items: center;
@@ -785,8 +879,8 @@ onBeforeUnmount(() => {
 }
 
 .host-status-dot {
-  width: 9px;
-  height: 9px;
+  width: 13px;
+  height: 13px;
   flex: none;
   border-radius: 50%;
   background: var(--text-3);
@@ -856,6 +950,63 @@ onBeforeUnmount(() => {
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
   font-size: 12px;
+}
+
+.hosts-table .col-expand,
+.hosts-table .host-expand-cell {
+  width: 64px;
+  padding-left: 6px;
+  padding-right: 20px;
+  text-align: right;
+}
+
+.expand-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease);
+}
+
+.expand-button:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.expand-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.host-row.is-expanded .expand-button {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.hosts-table tbody tr.host-latency-row {
+  background: var(--surface);
+}
+
+.hosts-table tbody tr.host-latency-row:hover {
+  background: var(--surface);
+}
+
+.hosts-table tbody tr.host-latency-row td {
+  padding: 0 18px 18px;
+  border-top: 0;
+  background: transparent;
+  white-space: normal;
+  vertical-align: top;
 }
 
 .hosts-legend {
@@ -1071,6 +1222,20 @@ onBeforeUnmount(() => {
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--surface-2);
+    cursor: pointer;
+    transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+  }
+
+  .host-card.is-expanded {
+    border-color: var(--accent-border);
+    background: var(--surface);
+  }
+
+  .host-card-tools {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    gap: 10px;
   }
 
   .host-card-header {

@@ -14,10 +14,14 @@ type HostsMode =
   | 'test-missing'
   | 'http-error'
 
+type LatencyMode = 'ok' | 'empty' | 'http-error'
+
 let mode: HostsMode = 'ok'
+let latencyMode: LatencyMode = 'ok'
 let tick = 0
 let requestCount = 0
 let intervalSeconds = 30
+const latencyRequests: string[] = []
 
 function iso(ms: number): string {
   return new Date(ms).toISOString()
@@ -78,6 +82,86 @@ const DOWN_HOST = {
   source: 'GE1/0/2',
   response_ms: null,
   availability_24h: buckets([...Array.from({ length: 19 }, () => null), 'down', 'down', 'down', 'down', 'up']),
+}
+
+const LATENCY_RANGE_SECONDS: Record<string, number> = {
+  '1h': 60 * 60,
+  '6h': 6 * 60 * 60,
+  '24h': 24 * 60 * 60,
+  '7d': 7 * 24 * 60 * 60,
+}
+
+function buildLatencyPayload(hostId: number, range: string) {
+  const now = Date.now()
+  const rangeSeconds = LATENCY_RANGE_SECONDS[range] ?? 3600
+  const stepSeconds = range === '1h' ? 300 : range === '6h' ? 1800 : range === '24h' ? 7200 : 43200
+  const host =
+    hostId === 101
+      ? UP_HOST
+      : hostId === 102
+        ? DOWN_HOST
+        : UP_HOST
+  const empty = latencyMode === 'empty'
+  const rawPoints = Array.from({ length: 12 }, (_, index) => {
+    const isDown = index === 7
+    const response = isDown ? null : 40 + index
+    return {
+      t: iso(now - (11 - index) * stepSeconds * 1000),
+      response_ms: empty || isDown ? null : response,
+      status: empty ? 'unknown' : isDown ? 'down' : 'up',
+      successful_checks: empty ? 0 : isDown ? 0 : 1,
+      failed_checks: empty ? 0 : isDown ? 1 : 0,
+      _response: empty || isDown ? null : response,
+    }
+  })
+  const responses = rawPoints
+    .map((point) => point._response)
+    .filter((value): value is number => value !== null)
+  const points = rawPoints.map(({ _response: _discard, ...point }) => point)
+  const checks = range === '1h' ? 12 : range === '6h' ? 13 : range === '24h' ? 14 : 15
+  const summary = empty
+    ? {
+        min_ms: null,
+        avg_ms: null,
+        max_ms: null,
+        checks: 0,
+        successful_checks: 0,
+        failed_checks: 0,
+      }
+    : {
+        min_ms: Math.min(...responses),
+        avg_ms: Number((responses.reduce((sum, value) => sum + value, 0) / responses.length).toFixed(2)),
+        max_ms: Math.max(...responses),
+        checks,
+        successful_checks: 11,
+        failed_checks: 1,
+      }
+  return {
+    range,
+    step_seconds: stepSeconds,
+    from: iso(now - rangeSeconds * 1000),
+    to: iso(now),
+    generated_at: iso(now),
+    host: {
+      id: host.id,
+      name: host.name,
+      description: host.description,
+      status: host.status,
+      ip: host.ip,
+      source: host.source,
+      response_ms: empty ? null : host.response_ms,
+    },
+    points,
+    summary,
+    collector: {
+      status: 'ok',
+      reason: null,
+      last_attempt_at: iso(now),
+      last_success_at: iso(now - 5_000),
+      interval_seconds: intervalSeconds,
+      stale: false,
+    },
+  }
 }
 
 function buildPayload() {
@@ -150,6 +234,29 @@ async function installHostsRoute(page: Page): Promise<void> {
   })
 }
 
+async function installLatencyRoute(page: Page): Promise<void> {
+  await page.route('**/api/hosts/*/latency/**', async (route) => {
+    const url = new URL(route.request().url())
+    const hostId = Number(url.pathname.match(/\/api\/hosts\/(\d+)\/latency\//)?.[1])
+    const range = url.searchParams.get('range') ?? '1h'
+    latencyRequests.push(`${hostId}:${range}`)
+    if (latencyMode === 'http-error') {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: 'История задержек временно недоступна.' }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'Cache-Control': 'no-store' },
+      body: JSON.stringify(buildLatencyPayload(hostId, range)),
+    })
+  })
+}
+
 async function goToHosts(page: Page): Promise<void> {
   await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
   if ((page.viewportSize()?.width ?? 1440) <= 960) {
@@ -171,10 +278,13 @@ test.describe.configure({ mode: 'serial' })
 test.describe('Хосты — доступность по IP SLA', () => {
   test.beforeEach(async ({ page }) => {
     mode = 'ok'
+    latencyMode = 'ok'
     tick = 0
     requestCount = 0
     intervalSeconds = 30
+    latencyRequests.length = 0
     await installHostsRoute(page)
+    await installLatencyRoute(page)
   })
 
   test('root видит таблицу доступности, 24-часовую шкалу и обновляет показания', async ({
@@ -199,6 +309,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
       'Ответ (мс)',
       'Доступность 24ч',
       'Id',
+      'График задержки ответов',
     ])
     const row = page.locator('.host-row[data-host-id="101"]')
     await expect(row).toHaveCount(1)
@@ -210,6 +321,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(row.locator('.host-response')).toHaveText('46,8')
     await expect(row.locator('.host-id')).toHaveText('101')
     await expect(row.getByText('Доступен', { exact: true })).toHaveCount(1)
+    const dotSize = await row.locator('.host-status-dot').evaluate((element) => {
+      const style = getComputedStyle(element)
+      return { width: style.width, height: style.height }
+    })
+    expect(dotSize).toEqual({ width: '13px', height: '13px' })
 
     const bars = row.locator('.availability-hour')
     await expect(bars).toHaveCount(24)
@@ -223,12 +339,105 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(bars.nth(16)).toHaveAttribute('title', /недоступен/)
     await expect(page.locator('.hosts-legend')).toContainText('Каждый столбец — один час за последние 24 часа')
 
+    const expandButton = row.locator('.expand-button')
+    await expect(expandButton).toHaveCount(1)
+    await expect(expandButton).toHaveAttribute('aria-expanded', 'false')
+    await expect(expandButton).toHaveAccessibleName('Показать график задержки для Ростов')
+    expect((await expandButton.innerText()).trim()).toBe('')
+
     await screenshot(page, 'hosts-desktop')
+
+    await row.locator('.host-name').click()
+    const panel = page.locator('#host-latency-101')
+    await expect(panel).toBeVisible()
+    await expect(expandButton).toHaveAttribute('aria-expanded', 'true')
+    await expect(panel.getByRole('heading', { name: 'Задержка ответов' })).toBeVisible()
+    await expect(panel.getByRole('button', { name: '1 час', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await expect.poll(() => latencyRequests.at(-1)).toBe('101:1h')
+    await expect(panel.locator('canvas')).toBeVisible()
+
+    const zoomIn = panel.getByRole('button', { name: 'Приблизить график по времени' })
+    const zoomOut = panel.getByRole('button', { name: 'Отдалить график по времени' })
+    const zoomReset = panel.getByRole('button', { name: 'Сбросить' })
+    await expect(zoomIn).toBeEnabled()
+    await expect(zoomReset).toBeDisabled()
+    await zoomIn.click()
+    await expect(zoomReset).toBeEnabled()
+    await zoomIn.click()
+    await expect(zoomOut).toBeEnabled()
+    await zoomReset.click()
+    await expect(zoomReset).toBeDisabled()
+
+    await panel.getByRole('button', { name: '24 часа', exact: true }).click()
+    await expect.poll(() => latencyRequests.at(-1)).toBe('101:24h')
+    await expect(panel.getByRole('button', { name: '24 часа', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await expect(panel.locator('canvas')).toBeVisible()
+    await expect(panel.locator('.latency-stats')).toContainText('14')
+    await expect(panel.locator('.latency-chart-wrap')).not.toHaveClass(/is-refreshing/)
+    await expect(panel).toHaveCSS('opacity', '1')
+
+    const beforeRefresh = latencyRequests.length
+    await refreshHosts(page)
+    await expect.poll(() => latencyRequests.length).toBeGreaterThan(beforeRefresh)
+    await expect.poll(() => latencyRequests.at(-1)).toBe('101:24h')
+    await expect(panel.getByRole('button', { name: '24 часа', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await expect(panel.locator('.latency-chart-wrap')).not.toHaveClass(/is-refreshing/)
+    await page.waitForTimeout(300)
+    await screenshot(page, 'hosts-latency')
+
+    await expandButton.click()
+    await expect(panel).toHaveCount(0)
+    await expect(expandButton).toHaveAttribute('aria-expanded', 'false')
 
     tick = 1
     await refreshHosts(page)
     await expect(row.locator('.host-response')).toHaveText('47,9')
     await expect(page.locator('.hosts-inline-error')).toHaveCount(0)
+  })
+
+  test('график задержек показывает ошибку, пустые данные и восстанавливается', async ({
+    page,
+  }) => {
+    latencyMode = 'http-error'
+    await goToHosts(page)
+    const row = page.locator('.host-row[data-host-id="101"]')
+    await row.locator('.expand-button').click()
+
+    const panel = page.locator('#host-latency-101')
+    await expect(panel).toBeVisible()
+    await expect(panel.locator('.latency-error')).toBeVisible()
+    await expect(panel.locator('.latency-error')).toContainText(
+      'История задержек временно недоступна.',
+    )
+    await expect(panel.locator('canvas')).toHaveCount(0)
+
+    latencyMode = 'ok'
+    await panel.getByRole('button', { name: 'Повторить' }).click()
+    await expect(panel.locator('canvas')).toBeVisible()
+
+    latencyMode = 'empty'
+    await panel.getByRole('button', { name: '6 часов', exact: true }).click()
+    await expect(panel.locator('.latency-no-data')).toBeVisible()
+    await expect(panel.locator('.latency-no-data')).toContainText(
+      'За выбранный период данных о задержках нет',
+    )
+    await expect(panel.locator('canvas')).toHaveCount(0)
+
+    latencyMode = 'ok'
+    await panel.getByRole('button', { name: '1 час', exact: true }).click()
+    await expect(panel.locator('canvas')).toBeVisible()
+
+    await row.locator('.expand-button').click()
+    await expect(panel).toHaveCount(0)
   })
 
   test('показывает несколько хостов, недоступный хост и устаревшие данные', async ({ page }) => {
@@ -326,10 +535,43 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(card).toContainText('Доступен')
     await expect(card.locator('.availability-hour')).toHaveCount(24)
     await expect(card.locator('.host-card-id')).toHaveText('Id 101')
-    const overflow = await page.evaluate(
-      () => document.documentElement.scrollWidth - window.innerWidth,
-    )
+    const mobileDotSize = await card.locator('.host-status-dot').evaluate((element) => {
+      const style = getComputedStyle(element)
+      return { width: style.width, height: style.height }
+    })
+    expect(mobileDotSize).toEqual({ width: '13px', height: '13px' })
+    const cardButton = card.locator('.expand-button')
+    await expect(cardButton).toHaveAttribute('aria-expanded', 'false')
+    expect((await cardButton.innerText()).trim()).toBe('')
+
+    let overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(0)
     await screenshot(page, 'hosts-mobile')
+
+    await card.getByRole('heading', { name: 'Ростов' }).click()
+    const panel = page.locator('#host-latency-101')
+    await expect(panel).toBeVisible()
+    await expect(cardButton).toHaveAttribute('aria-expanded', 'true')
+    await expect(panel.locator('canvas')).toBeVisible()
+    await expect.poll(() => latencyRequests.at(-1)).toBe('101:1h')
+    const panelZoomIn = panel.getByRole('button', { name: 'Приблизить график по времени' })
+    const panelZoomReset = panel.getByRole('button', { name: 'Сбросить' })
+    await panelZoomIn.click()
+    await expect(panelZoomReset).toBeEnabled()
+    await panelZoomReset.click()
+    await expect(panelZoomReset).toBeDisabled()
+    await expect(panel).toHaveCSS('opacity', '1')
+    await expect(panel.locator('.latency-chart-wrap')).not.toHaveClass(/is-refreshing/)
+    overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    expect(overflow).toBeLessThanOrEqual(0)
+    await page.evaluate(() => {
+      window.scrollTo(0, 0)
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    })
+    await screenshot(page, 'hosts-latency-mobile')
+
+    await cardButton.click()
+    await expect(panel).toHaveCount(0)
+    await expect(cardButton).toHaveAttribute('aria-expanded', 'false')
   })
 })

@@ -8,6 +8,7 @@ from unittest import mock
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import Client, SimpleTestCase, TestCase
+from django.utils import timezone
 
 from accounts.models import RouterSettings, User
 from accounts.tests import PASSWORD, ApiTestMixin
@@ -34,7 +35,9 @@ from .ipsla import (
 from .models import HostProbeSample, HostsCollectorState, HostsCollectorStatus, HostStatus
 from .services import (
     AVAILABILITY_HOURS,
+    LATENCY_RANGE_OPTIONS,
     build_availability_24h,
+    build_host_latency_payload,
     build_hosts_payload,
     prune_old_host_samples,
     run_hosts_cycle,
@@ -463,6 +466,106 @@ class HostsPayloadTests(TestCase):
         self.assertIsNone(host["response_ms"])
         self.assertEqual(host["availability_24h"][23]["state"], "down")
 
+    def test_latency_payload_aggregates_buckets_and_summary(self):
+        now = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
+        self.add_sample(now - timedelta(minutes=4, seconds=25), response="40.5")
+        self.add_sample(now - timedelta(minutes=4, seconds=10), response="41.5")
+        self.add_sample(
+            now - timedelta(minutes=3, seconds=55), status=HostStatus.DOWN
+        )
+        # Другой хост, другой роутер и записи вне окна не должны попасть в график.
+        self.add_sample(now - timedelta(minutes=4, seconds=20), test_id=102)
+        self.add_sample(
+            now - timedelta(minutes=4, seconds=20),
+            address="192.168.1.1",
+            response="100",
+        )
+        self.add_sample(now - timedelta(hours=1, seconds=1), response="99")
+        HostsCollectorState.objects.create(
+            pk=1,
+            status=HostsCollectorStatus.OK,
+            last_address="10.7.33.254",
+            last_test_id=101,
+            last_attempt_at=now - timedelta(seconds=10),
+            last_success_at=now - timedelta(seconds=10),
+        )
+
+        payload = build_host_latency_payload(101, "1h", now)
+
+        self.assertEqual(payload["range"], "1h")
+        self.assertEqual(payload["step_seconds"], 30)
+        self.assertEqual(payload["from"], "2026-12-25T11:00:00Z")
+        self.assertEqual(payload["to"], "2026-12-25T12:00:00Z")
+        self.assertEqual(len(payload["points"]), 121)
+        host = payload["host"]
+        self.assertEqual(host["id"], 101)
+        self.assertEqual(host["name"], "Rostov")
+        self.assertEqual(host["ip"], "31.47.144.196")
+        self.assertEqual(host["source"], "GE1/0/1")
+        self.assertEqual(host["status"], HostStatus.DOWN)
+        self.assertIsNone(host["response_ms"])
+
+        up_point = next(
+            point
+            for point in payload["points"]
+            if point["t"] == "2026-12-25T11:55:30Z"
+        )
+        self.assertEqual(up_point["status"], "up")
+        self.assertEqual(up_point["response_ms"], 41.0)
+        self.assertEqual(up_point["successful_checks"], 2)
+        self.assertEqual(up_point["failed_checks"], 0)
+
+        down_point = next(
+            point
+            for point in payload["points"]
+            if point["t"] == "2026-12-25T11:56:00Z"
+        )
+        self.assertEqual(down_point["status"], "down")
+        self.assertIsNone(down_point["response_ms"])
+        self.assertEqual(down_point["successful_checks"], 0)
+        self.assertEqual(down_point["failed_checks"], 1)
+
+        empty_point = next(
+            point
+            for point in payload["points"]
+            if point["t"] == "2026-12-25T11:00:00Z"
+        )
+        self.assertEqual(empty_point["status"], HostStatus.UNKNOWN)
+        self.assertIsNone(empty_point["response_ms"])
+
+        self.assertEqual(
+            payload["summary"],
+            {
+                "min_ms": 40.5,
+                "avg_ms": 41.0,
+                "max_ms": 41.5,
+                "checks": 3,
+                "successful_checks": 2,
+                "failed_checks": 1,
+            },
+        )
+        self.assertEqual(payload["collector"]["status"], "ok")
+        self.assertFalse(payload["collector"]["stale"])
+        self.assertNotIn("snmp", str(payload).lower())
+        self.assertNotIn("password", str(payload).lower())
+
+    def test_latency_supports_all_ranges_and_handles_missing_host(self):
+        now = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
+        self.add_sample(now - timedelta(days=1), response="47")
+
+        self.assertEqual(
+            set(LATENCY_RANGE_OPTIONS), {"1h", "6h", "24h", "7d"}
+        )
+        payload = build_host_latency_payload(101, "7d", now)
+        self.assertEqual(payload["step_seconds"], 1800)
+        self.assertEqual(len(payload["points"]), 337)
+        self.assertEqual(payload["summary"]["avg_ms"], 47.0)
+        self.assertTrue(payload["collector"]["stale"])
+
+        self.assertIsNone(build_host_latency_payload(999, "1h", now))
+        with self.assertRaises(ValueError):
+            build_host_latency_payload(101, "2h", now)
+
 
 class HostsApiTests(ApiTestMixin, TestCase):
     def setUp(self):
@@ -508,5 +611,49 @@ class HostsApiTests(ApiTestMixin, TestCase):
         router.save()
         self.login(self.admin.email, PASSWORD)
         body = self.client.get("/api/hosts/overview/").content.decode()
+        self.assertNotIn("SecretSNMP", body)
+        self.assertNotIn("snmp", body.lower())
+
+    def test_latency_endpoint_validates_access_range_and_host(self):
+        self.assertEqual(self.client.get("/api/hosts/101/latency/").status_code, 401)
+
+        self.login(self.monitoring_only.email, PASSWORD)
+        self.assertEqual(self.client.get("/api/hosts/101/latency/").status_code, 403)
+
+        self.login(self.viewer.email, PASSWORD)
+        self.assertEqual(self.client.get("/api/hosts/999/latency/").status_code, 404)
+        self.assertEqual(
+            self.client.get("/api/hosts/101/latency/?range=2h").status_code, 400
+        )
+        HostProbeSample.objects.create(
+            router_address="10.7.33.254",
+            test_id=101,
+            recorded_at=datetime(2026, 12, 25, 11, 59, 30, tzinfo=UTC),
+            name="Rostov",
+            destination="31.47.144.196",
+            source_interface="GE1/0/1",
+            status=HostStatus.UP,
+            response_ms="43.94",
+        )
+        response = self.client.get("/api/hosts/101/latency/?range=1h")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(response.json()["host"]["name"], "Rostov")
+        self.assertEqual(response.json()["range"], "1h")
+
+    def test_latency_never_exposes_router_credentials(self):
+        router = RouterSettings.objects.get(pk=1)
+        router.snmp_password = "LatencySecretSNMPPassword!"
+        router.save()
+        HostProbeSample.objects.create(
+            router_address="10.7.33.254",
+            test_id=101,
+            recorded_at=timezone.now(),
+            name="Rostov",
+            status=HostStatus.UP,
+            response_ms="45",
+        )
+        self.login(self.admin.email, PASSWORD)
+        body = self.client.get("/api/hosts/101/latency/").content.decode()
         self.assertNotIn("SecretSNMP", body)
         self.assertNotIn("snmp", body.lower())
