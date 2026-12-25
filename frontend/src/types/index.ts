@@ -167,12 +167,27 @@ export interface HostRow {
   availability_24h: HostAvailabilityBucket[]
 }
 
+export interface HostsScannerInfo {
+  status: CollectorInfo['status']
+  reason: string | null
+  last_attempt_at: string | null
+  last_success_at: string | null
+  interval_seconds: number
+  stale: boolean
+  hosts_found: number
+  added_count: number
+  removed_count: number
+}
+
 export interface HostsOverview {
   generated_at: string
   router_address: string
+  /** Устаревший алиас первого теста; для интерфейса используйте test_ids. */
   test_id: number
+  test_ids: number[]
   hosts: HostRow[]
   collector: CollectorInfo
+  scanner: HostsScannerInfo
 }
 
 export interface HostLatencyPoint {

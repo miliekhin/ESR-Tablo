@@ -17,6 +17,7 @@ from pysnmp.hlapi.v3arch.asyncio import (
     UdpTransportTarget,
     UsmUserData,
     get_cmd,
+    walk_cmd,
 )
 
 from accounts.snmp_availability import (
@@ -57,6 +58,7 @@ DELAY_UNITS_PER_MS = 100_000
 IPSLA_SNMP_TIMEOUT_SECONDS = 4.0
 IPSLA_SNMP_RETRIES = 1
 IPSLA_DEADLINE_SECONDS = 15.0
+IPSLA_SCAN_DEADLINE_SECONDS = 30.0
 
 STAGE_CONNECTION = "подключение к SNMP-серверу"
 STAGE_CONFIG = "конфигурация IP SLA"
@@ -85,6 +87,19 @@ class IpslaReading:
     status: str
     status_code: int
     response_ms: float | None
+
+
+@dataclass(frozen=True)
+class IpslaConfig:
+    test_id: int
+    description: str
+    destination: str
+    source_interface_index: int | None
+    source_interface: str
+
+    @property
+    def name(self) -> str:
+        return derive_host_name(self.description, self.test_id)
 
 
 def _binding_missing(value) -> bool:
@@ -251,6 +266,154 @@ async def _read_interface_name(engine, credentials, target, if_index: int | None
     return ""
 
 
+async def _walk_column(
+    engine, credentials, target, oid: str, *, stage: str
+) -> dict[int, object]:
+    """Читает одну колонку таблицы IP SLA и возвращает значения по номеру теста."""
+
+    prefix = tuple(int(part) for part in oid.split("."))
+    values: dict[int, object] = {}
+    try:
+        async for error_indication, error_status, _error_index, var_binds in walk_cmd(
+            engine,
+            credentials,
+            target,
+            ContextData(),
+            ObjectType(ObjectIdentity(oid)),
+            lookupMib=False,
+            lexicographicMode=False,
+        ):
+            _raise_for_snmp_error(error_indication, error_status, stage=stage)
+            for name, value in var_binds:
+                if _binding_missing(value):
+                    continue
+                try:
+                    name_tuple = tuple(int(part) for part in name.asTuple())
+                except (AttributeError, TypeError, ValueError):
+                    name_tuple = tuple(int(part) for part in str(name).split("."))
+                if len(name_tuple) != len(prefix) + 1 or name_tuple[: len(prefix)] != prefix:
+                    raise IpslaError(
+                        "invalid_response",
+                        "Роутер вернул некорректный индекс IP SLA теста.",
+                        stage=stage,
+                    )
+                values[name_tuple[-1]] = value
+    except IpslaError:
+        raise
+    except TimeoutError as exc:
+        raise IpslaError("timeout", f"SNMP-этап «{stage}»: таймаут запроса.", stage=stage) from exc
+    except OSError as exc:
+        raise IpslaError("unreachable", "Не удалось отправить SNMP-запрос.", stage=stage) from exc
+    except Exception as exc:
+        logger.warning(
+            "SNMP-сканирование конфигурации IP SLA завершилось ошибкой (%s).",
+            type(exc).__name__,
+        )
+        raise IpslaError(
+            "snmp_error",
+            "Ошибка SNMP-сканирования конфигурации IP SLA.",
+            stage=stage,
+        ) from exc
+    return values
+
+
+def _optional_if_index(value) -> int | None:
+    if value is None or _binding_missing(value):
+        return None
+    try:
+        parsed = int(str(value))
+    except (TypeError, ValueError) as exc:
+        raise IpslaError(
+            "invalid_response",
+            "IP SLA вернул некорректный индекс интерфейса источника.",
+            stage=STAGE_CONFIG,
+        ) from exc
+    return parsed if parsed > 0 else None
+
+
+async def _scan_ipsla_config(
+    address: str,
+    username: str,
+    password: str,
+    stage_tracker: dict[str, str],
+) -> list[IpslaConfig]:
+    stage_tracker["current"] = STAGE_CONNECTION
+    engine = SnmpEngine()
+    try:
+        target = await _create_target(address)
+        credentials = UsmUserData(
+            username,
+            authKey=password,
+            privKey=password,
+            authProtocol=SNMP_AUTH_PROTOCOL,
+            privProtocol=SNMP_PRIVACY_PROTOCOL,
+        )
+
+        stage_tracker["current"] = STAGE_CONFIG
+        destinations = await _walk_column(
+            engine,
+            credentials,
+            target,
+            f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_DESTINATION}",
+            stage=STAGE_CONFIG,
+        )
+        descriptions = await _walk_column(
+            engine,
+            credentials,
+            target,
+            f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_DESCRIPTION}",
+            stage=STAGE_CONFIG,
+        )
+        if_indices = await _walk_column(
+            engine,
+            credentials,
+            target,
+            f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_SOURCE_IF_INDEX}",
+            stage=STAGE_CONFIG,
+        )
+        other_ids = set(descriptions) | set(if_indices)
+        if other_ids - set(destinations):
+            raise IpslaError(
+                "invalid_response",
+                "Роутер вернул неполную конфигурацию IP SLA.",
+                stage=STAGE_CONFIG,
+            )
+
+        interface_names: dict[int, str] = {}
+        configs: list[IpslaConfig] = []
+        for test_id in sorted(destinations):
+            try:
+                destination = decode_destination(destinations[test_id])
+            except IpslaError as exc:
+                raise IpslaError(exc.reason, exc.detail, stage=STAGE_CONFIG) from exc
+            description_value = descriptions.get(test_id)
+            description = (
+                ""
+                if description_value is None or _binding_missing(description_value)
+                else description_value.prettyPrint().strip()[:255]
+            )
+            source_if_index = _optional_if_index(if_indices.get(test_id))
+            source_interface = ""
+            if source_if_index is not None:
+                if source_if_index not in interface_names:
+                    interface_names[source_if_index] = await _read_interface_name(
+                        engine, credentials, target, source_if_index
+                    )
+                source_interface = interface_names[source_if_index]
+            configs.append(
+                IpslaConfig(
+                    test_id=test_id,
+                    description=description,
+                    destination=destination,
+                    source_interface_index=source_if_index,
+                    source_interface=source_interface,
+                )
+            )
+        return configs
+    finally:
+        engine.close_dispatcher()
+
+
 async def _collect_ipsla(
     address: str,
     username: str,
@@ -373,3 +536,47 @@ def collect_ipsla_test(
             type(exc).__name__,
         )
         raise IpslaError("snmp_error", "Ошибка SNMP-сбора IP SLA.") from exc
+
+
+def scan_ipsla_config(
+    address: str,
+    username: str,
+    password: str,
+) -> list[IpslaConfig]:
+    """Читает все настроенные IP SLA тесты ESR-3250.
+
+    Возвращает только успешно разобранную конфигурацию. При любой ошибке
+    выбрасывает IpslaError: вызывающая сторона не должна менять инвентарь по
+    неполному ответу роутера.
+    """
+
+    stage_tracker: dict[str, str] = {"current": STAGE_CONNECTION}
+
+    async def run_with_deadline() -> list[IpslaConfig]:
+        return await asyncio.wait_for(
+            _scan_ipsla_config(address, username, password, stage_tracker),
+            timeout=IPSLA_SCAN_DEADLINE_SECONDS,
+        )
+
+    try:
+        return asyncio.run(run_with_deadline())
+    except IpslaError:
+        raise
+    except TimeoutError as exc:
+        stage = stage_tracker.get("current", "")
+        detail = (
+            f"Превышен лимит времени сканирования IP SLA "
+            f"({IPSLA_SCAN_DEADLINE_SECONDS:g} с)."
+        )
+        if stage:
+            detail += f" Этап: {stage}."
+        raise IpslaError("timeout", detail, stage=stage) from exc
+    except OSError as exc:
+        raise IpslaError("unreachable", "Не удалось отправить SNMP-запрос.") from exc
+    except Exception as exc:
+        logger.warning(
+            "SNMP-сканирование IP SLA с %s завершилось ошибкой (%s).",
+            address,
+            type(exc).__name__,
+        )
+        raise IpslaError("snmp_error", "Ошибка SNMP-сканирования IP SLA.") from exc

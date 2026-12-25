@@ -15,8 +15,8 @@ from monitoring.services import get_poll_interval_seconds
 
 class Command(BaseCommand):
     help = (
-        "Периодически проверяет IP SLA тест 101 роутера по SNMP "
-        "и сохраняет доступность хоста в PostgreSQL."
+        "Периодически проверяет активные IP SLA тесты роутера по SNMP "
+        "и сохраняет доступность хостов в PostgreSQL."
     )
 
     def add_arguments(self, parser) -> None:
@@ -37,15 +37,19 @@ class Command(BaseCommand):
         return f"{sample.name} ({destination}) — {sample.status}, {response}."
 
     def _report_once(self) -> None:
-        sample = run_hosts_cycle()
-        if sample is not None:
-            self.stdout.write(self.style.SUCCESS(f"IP SLA: {self._sample_text(sample)}"))
+        samples = run_hosts_cycle()
+        if samples:
+            text = " ".join(self._sample_text(sample) for sample in samples)
+            self.stdout.write(self.style.SUCCESS(f"IP SLA: {text}"))
             return
         state = HostsCollectorState.objects.filter(pk=1).first()
         if state is None:
             raise CommandError("Состояние сборщика хостов не сохранилось.")
         if state.status == HostsCollectorStatus.NOT_CONFIGURED:
             self.stdout.write(f"Сбор IP SLA не настроен: {state.last_error_code}.")
+            return
+        if state.status == HostsCollectorStatus.OK:
+            self.stdout.write("Настроенные IP SLA тесты не найдены.")
             return
         detail = f" ({state.last_error_detail})" if state.last_error_detail else ""
         raise CommandError(
@@ -71,7 +75,7 @@ class Command(BaseCommand):
         while not stop_event.is_set():
             cycle_started = time.monotonic()
             try:
-                sample = run_hosts_cycle()
+                samples = run_hosts_cycle()
                 state = HostsCollectorState.objects.filter(pk=1).first()
                 signature = (
                     state.status if state else "unknown",
@@ -80,10 +84,15 @@ class Command(BaseCommand):
                 )
                 if signature != last_signature:
                     label = timezone.localtime().strftime("%H:%M:%S")
-                    if sample is not None:
-                        self.stdout.write(
-                            f"[{label}] IP SLA: {self._sample_text(sample)}"
+                    if samples:
+                        text = " ".join(
+                            self._sample_text(sample) for sample in samples
                         )
+                        self.stdout.write(
+                            f"[{label}] IP SLA: {text}"
+                        )
+                    elif state is not None and state.status == HostsCollectorStatus.OK:
+                        self.stdout.write(f"[{label}] Настроенные IP SLA тесты не найдены.")
                     elif state is not None and state.status == HostsCollectorStatus.NOT_CONFIGURED:
                         self.stdout.write(
                             f"[{label}] Сбор IP SLA не настроен: {state.last_error_code}."
@@ -110,4 +119,3 @@ class Command(BaseCommand):
             stop_event.wait(max(1.0, get_poll_interval_seconds() - elapsed))
 
         self.stdout.write("Сборщик доступности хостов остановлен.")
-

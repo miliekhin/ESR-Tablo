@@ -19,6 +19,42 @@ class HostsCollectorStatus(models.TextChoices):
     NOT_CONFIGURED = "not_configured", "Не настроено"
 
 
+class IpslaHost(models.Model):
+    """Настроенный на роутере IP SLA тест, синхронизированный сканером."""
+
+    router_address = models.CharField(max_length=253)
+    test_id = models.PositiveSmallIntegerField()
+    name = models.CharField(max_length=128)
+    description = models.CharField(max_length=255, blank=True, default="")
+    destination = models.GenericIPAddressField(protocol="both", null=True, blank=True)
+    source_interface_index = models.PositiveIntegerField(null=True, blank=True)
+    source_interface = models.CharField(max_length=128, blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    first_seen_at = models.DateTimeField(default=timezone.now)
+    last_seen_at = models.DateTimeField(default=timezone.now)
+    removed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("test_id",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=("router_address", "test_id"),
+                name="uniq_ipsla_host_address_test",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("router_address", "is_active"),
+                name="ipsla_host_active_idx",
+            ),
+        ]
+        verbose_name = "Хост IP SLA"
+        verbose_name_plural = "Хосты IP SLA"
+
+    def __str__(self) -> str:
+        return f"IpslaHost<{self.test_id}: {self.name}>"
+
+
 class HostProbeSample(models.Model):
     """Результат одного опроса IP SLA теста через SNMP."""
 
@@ -78,3 +114,29 @@ class HostsCollectorState(models.Model):
     def __str__(self) -> str:
         return f"HostsCollectorState<{self.status}>"
 
+
+class RouterConfigScannerState(models.Model):
+    """Последнее состояние сканера конфигурации IP SLA (singleton)."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    status = models.CharField(
+        max_length=24,
+        choices=HostsCollectorStatus.choices,
+        default=HostsCollectorStatus.UNKNOWN,
+    )
+    last_address = models.CharField(max_length=253, blank=True, default="")
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_error_code = models.CharField(max_length=48, blank=True, default="")
+    last_error_detail = models.TextField(blank=True, default="")
+    hosts_found = models.PositiveSmallIntegerField(default=0)
+    added_count = models.PositiveSmallIntegerField(default=0)
+    removed_count = models.PositiveSmallIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Состояние сканера конфигурации IP SLA"
+        verbose_name_plural = "Состояние сканера конфигурации IP SLA"
+
+    def __str__(self) -> str:
+        return f"RouterConfigScannerState<{self.status}>"

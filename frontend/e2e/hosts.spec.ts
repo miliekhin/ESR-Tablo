@@ -13,6 +13,10 @@ type HostsMode =
   | 'auth-failed'
   | 'test-missing'
   | 'http-error'
+  | 'no-tests'
+  | 'scanner-error'
+  | 'scanner-empty-error'
+  | 'new-host'
 
 type LatencyMode = 'ok' | 'empty' | 'http-error'
 
@@ -85,6 +89,18 @@ const DOWN_HOST = {
   availability_24h: buckets([...Array.from({ length: 19 }, () => null), 'down', 'down', 'down', 'down', 'up']),
 }
 
+const NEW_HOST = {
+  id: 102,
+  name: 'Новый хост',
+  description: 'Monitoring new host availability',
+  status: 'unknown',
+  status_code: null,
+  ip: '10.10.0.50',
+  source: 'GE1/0/3',
+  response_ms: null,
+  availability_24h: buckets([]),
+}
+
 const LATENCY_RANGE_SECONDS: Record<string, number> = {
   '1h': 60 * 60,
   '6h': 6 * 60 * 60,
@@ -100,9 +116,11 @@ function buildLatencyPayload(hostId: number, range: string) {
     hostId === 101
       ? UP_HOST
       : hostId === 102
-        ? DOWN_HOST
+        ? mode === 'new-host'
+          ? NEW_HOST
+          : DOWN_HOST
         : UP_HOST
-  const empty = latencyMode === 'empty'
+  const empty = latencyMode === 'empty' || (mode === 'new-host' && hostId === 102)
   const hasFailure = !empty && range !== '6h'
   const rawPoints = Array.from({ length: 12 }, (_, index) => {
     const isDown = hasFailure && index === 7
@@ -170,14 +188,36 @@ function buildPayload() {
   const now = Date.now()
   const lastSuccess = now - 5_000
   const address = mode === 'router-missing' ? '' : '192.168.10.20'
-  const hasHosts = ['ok', 'multi', 'stale'].includes(mode)
+  const hasHosts = ['ok', 'multi', 'stale', 'new-host', 'scanner-error'].includes(mode)
+  const hasCollectorSuccess = hasHosts || ['no-tests', 'scanner-empty-error'].includes(mode)
+  const hasScannerSuccess = hasCollectorSuccess
+  const testIds =
+    mode === 'multi' || mode === 'new-host'
+      ? [101, 102]
+      : hasHosts
+        ? [101]
+        : []
   const hosts = hasHosts
-    ? [
+    ? mode === 'new-host'
+      ? [
+          { ...UP_HOST, response_ms: Number((UP_HOST.response_ms + tick * 1.1).toFixed(2)) },
+          NEW_HOST,
+        ]
+      : [
         { ...UP_HOST, response_ms: Number((UP_HOST.response_ms + tick * 1.1).toFixed(2)) },
         ...(mode === 'multi' ? [DOWN_HOST] : []),
       ]
     : []
   const isError = ['stale', 'auth-failed', 'test-missing', 'http-error'].includes(mode)
+  const scannerError = ['scanner-error', 'scanner-empty-error'].includes(mode)
+  const scannerStatus =
+    scannerError
+      ? 'error'
+      : mode === 'router-missing' || mode === 'snmp-missing'
+        ? 'not_configured'
+        : hasScannerSuccess
+          ? 'ok'
+          : 'unknown'
 
   let status = 'ok'
   let reason: string | null = null
@@ -204,14 +244,26 @@ function buildPayload() {
     generated_at: iso(now),
     router_address: address,
     test_id: 101,
+    test_ids: testIds,
     hosts,
     collector: {
       status,
       reason,
-      last_attempt_at: hasHosts || isError ? iso(now) : null,
-      last_success_at: hasHosts ? iso(lastSuccess) : null,
+      last_attempt_at: hasCollectorSuccess || isError ? iso(now) : null,
+      last_success_at: hasCollectorSuccess ? iso(lastSuccess) : null,
       interval_seconds: intervalSeconds,
       stale: mode === 'stale',
+    },
+    scanner: {
+      status: scannerStatus,
+      reason: scannerError ? 'timeout' : null,
+      last_attempt_at: hasScannerSuccess || scannerError ? iso(now) : null,
+      last_success_at: hasScannerSuccess ? iso(lastSuccess) : null,
+      interval_seconds: 300,
+      stale: false,
+      hosts_found: testIds.length,
+      added_count: mode === 'new-host' ? 1 : 0,
+      removed_count: 0,
     },
   }
 }
@@ -573,6 +625,78 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await retry.click()
     await expect(page.locator('.host-row[data-host-id="101"]')).toBeVisible()
     await expect(page.locator('.hosts-inline-error')).toHaveCount(0)
+  })
+
+  test('синхронизирует список IP SLA: новый хост, удаление, ошибка сканера и пустой список', async ({
+    page,
+  }) => {
+    mode = 'new-host'
+    await goToHosts(page)
+    const summary = page.locator('.hosts-summary')
+    await expect(summary).toContainText('IP SLA тесты: 101, 102')
+    await expect(summary.locator('.auto-refresh-note')).toContainText('данные каждые 30 с')
+    await expect(summary.locator('.auto-refresh-note')).toContainText('список каждые 5 мин')
+    await expect(page.locator('.host-row')).toHaveCount(2)
+
+    const newRow = page.locator('.host-row[data-host-id="102"]')
+    await expect(newRow).toHaveAttribute('data-host-status', 'unknown')
+    await expect(newRow.locator('.host-name')).toHaveText('Новый хост')
+    await expect(newRow.locator('.host-ip')).toHaveText('10.10.0.50')
+    await expect(newRow.locator('.source-pill')).toHaveText('GE1/0/3')
+    await expect(newRow.locator('.host-response')).toHaveText('—')
+    await expect(newRow.locator('.host-status-dot')).toHaveClass(/is-unknown/)
+    await expect(newRow.locator('.host-identity')).toHaveAttribute('title', 'Статус неизвестен')
+
+    await newRow.locator('.expand-button').click()
+    const newPanel = page.locator('#host-latency-102')
+    await expect(newPanel.locator('.latency-no-data')).toBeVisible()
+    await expect(newPanel.locator('.latency-no-data')).toContainText(
+      'За выбранный период данных о задержках нет',
+    )
+
+    mode = 'ok'
+    await refreshHosts(page)
+    await expect(page.locator('.host-row')).toHaveCount(1)
+    await expect(page.locator('.host-row[data-host-id="102"]')).toHaveCount(0)
+    await expect(page.locator('#host-latency-102')).toHaveCount(0)
+    await expect(summary).toContainText('IP SLA тест 101')
+    await expect(page.locator('.hosts-scanner-notice')).toHaveCount(0)
+
+    mode = 'scanner-error'
+    await refreshHosts(page)
+    await expect(page.locator('.host-row[data-host-id="101"]')).toBeVisible()
+    const notice = page.locator('.hosts-scanner-notice')
+    await expect(notice).toContainText('Не удалось обновить список IP SLA тестов')
+    await expect(notice).toContainText('Показан список от')
+    await expect(summary).toContainText('IP SLA тест 101')
+
+    mode = 'no-tests'
+    await refreshHosts(page)
+    const empty = page.locator('.hosts-empty')
+    await expect(summary).toContainText('IP SLA тесты не найдены')
+    await expect(summary.locator('.summary-chip')).toHaveText('IP SLA тесты не найдены')
+    await expect(summary.locator('.auto-refresh-note')).toHaveCount(0)
+    await expect(empty.getByRole('heading', { name: 'IP SLA тесты не найдены' })).toBeVisible()
+    await expect(empty).toContainText('Сканер проверяет конфигурацию каждые 5 мин')
+    await expect(empty.getByRole('link')).toHaveCount(0)
+    await expect(page.locator('.hosts-scanner-notice')).toHaveCount(0)
+
+    mode = 'scanner-empty-error'
+    await refreshHosts(page)
+    await expect(summary).toHaveClass(/is-error/)
+    await expect(
+      empty.getByRole('heading', { name: 'Не удалось обновить список IP SLA тестов' }),
+    ).toBeVisible()
+    await expect(empty).toContainText('Последняя успешная синхронизация')
+    await expect(empty.getByRole('link', { name: 'Проверить настройки' })).toHaveAttribute(
+      'href',
+      '/settings/router',
+    )
+
+    mode = 'ok'
+    await refreshHosts(page)
+    await expect(page.locator('.host-row[data-host-id="101"]')).toBeVisible()
+    await expect(page.locator('.hosts-scanner-notice')).toHaveCount(0)
   })
 
   test('мобильная версия показывает карточки без горизонтальной прокрутки', async ({ page }) => {

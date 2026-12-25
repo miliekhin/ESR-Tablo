@@ -31,6 +31,16 @@ let mobileQuery: MediaQueryList | null = null
 const loading = computed(() => activeRequest.value !== null)
 const showRefreshing = computed(() => activeRequest.value === 'refresh')
 const hosts = computed(() => data.value?.hosts ?? [])
+const testIds = computed(() => data.value?.test_ids ?? [])
+const testsSummaryLabel = computed(() => {
+  const ids = testIds.value
+  if (!ids.length) return 'IP SLA тесты не найдены'
+  if (ids.length === 1) return `IP SLA тест ${ids[0]}`
+  const shown = ids.slice(0, 4).join(', ')
+  return ids.length > 4
+    ? `IP SLA тесты: ${shown} и ещё ${ids.length - 4}`
+    : `IP SLA тесты: ${shown}`
+})
 
 const statusLabels: Record<HostStatus, string> = {
   up: 'Доступен',
@@ -69,20 +79,55 @@ function formatResponse(value: number | null): string {
   return responseFormatter.format(value)
 }
 
+function formatInterval(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '—'
+  if (seconds % 60 === 0) return `${seconds / 60} мин`
+  return `${seconds} с`
+}
+
 const emptyState = computed<{
   icon: string
   title: string
   detail: string
   settings: boolean
   actionLabel: string
+  tone: SummaryTone
 }>(() => {
   const current = data.value
   const collector = current?.collector
+  const scanner = current?.scanner
   const reason = collector?.reason ?? null
+  const scannerReason = scanner?.reason ?? null
   const interval = collector?.interval_seconds ?? 30
+  const scanInterval = formatInterval(scanner?.interval_seconds ?? 300)
   const lastAttempt = collector?.last_attempt_at
     ? ` Последняя попытка: ${formatDayTime(collector.last_attempt_at)}.`
     : ''
+
+  if (
+    current?.router_address &&
+    !testIds.value.length &&
+    scanner?.last_success_at
+  ) {
+    if (scanner.status === 'error' || scanner.reason) {
+      return {
+        icon: 'alert-circle',
+        title: 'Не удалось обновить список IP SLA тестов',
+        detail: `${reasonMessage(scannerReason)} Последняя успешная синхронизация: ${formatDayTime(scanner.last_success_at)}.`,
+        settings: true,
+        actionLabel: 'Проверить настройки',
+        tone: 'error',
+      }
+    }
+    return {
+      icon: 'server',
+      title: 'IP SLA тесты не найдены',
+      detail: `На роутере нет настроенных IP SLA тестов. Сканер проверяет конфигурацию каждые ${scanInterval}; новые тесты появятся здесь автоматически.`,
+      settings: false,
+      actionLabel: '',
+      tone: 'neutral',
+    }
+  }
 
   if (reason === 'snmp_not_configured') {
     return {
@@ -92,6 +137,7 @@ const emptyState = computed<{
         'Укажите логин и пароль SNMP-сервера в настройках роутера. После сохранения сборщик начнёт проверять IP SLA автоматически.',
       settings: true,
       actionLabel: 'Настроить SNMP',
+      tone: 'error',
     }
   }
   if (reason === 'authentication_failed') {
@@ -102,15 +148,18 @@ const emptyState = computed<{
         'Проверьте логин и пароль пользователя SNMP. Пользователь должен иметь доступ read-only, а пароль — использоваться для аутентификации и шифрования.',
       settings: true,
       actionLabel: 'Проверить доступ',
+      tone: 'error',
     }
   }
   if (reason === 'test_not_found') {
+    const missingTest = current?.test_ids?.[0] ?? current?.test_id ?? 101
     return {
       icon: 'server',
       title: 'IP SLA тест не настроен',
-      detail: `На роутере не найден IP SLA тест ${current?.test_id ?? 101}. Настройте тест на роутере или проверьте подключение к SNMP-серверу.`,
+      detail: `На роутере не найден IP SLA тест ${missingTest}. Настройте тест на роутере или проверьте подключение к SNMP-серверу.`,
       settings: true,
       actionLabel: 'Проверить настройки',
+      tone: 'error',
     }
   }
   if (collector?.status === 'error' || reason) {
@@ -120,6 +169,7 @@ const emptyState = computed<{
       detail: `${reasonMessage(reason)}${lastAttempt}`,
       settings: true,
       actionLabel: 'Проверить настройки',
+      tone: 'error',
     }
   }
   return {
@@ -128,6 +178,7 @@ const emptyState = computed<{
     detail: `Сборщик опрашивает IP SLA каждые ${interval} с. Первая строка таблицы появится после успешного ответа роутера.`,
     settings: false,
     actionLabel: '',
+    tone: 'neutral',
   }
 })
 
@@ -154,7 +205,7 @@ const overview = computed<{
   const lastCheck = formatDayTime(collector.last_success_at)
   if (!hosts.value.length) {
     return {
-      tone: collector.status === 'error' ? 'error' : 'neutral',
+      tone: emptyState.value.tone,
       icon: emptyState.value.icon,
       title: emptyState.value.title,
       detail: emptyState.value.detail,
@@ -193,6 +244,37 @@ const overview = computed<{
     title: 'Хосты доступны',
     detail: `Последняя проверка: ${lastCheck} · обновление каждые ${interval} с.`,
   }
+})
+
+const scannerNotice = computed<{ text: string } | null>(() => {
+  const current = data.value
+  if (!current?.router_address || !hosts.value.length) return null
+  const scanner = current.scanner
+  if (!scanner) return null
+  if (scanner.status === 'not_configured') {
+    return {
+      text: scanner.last_success_at
+        ? `Список IP SLA тестов не синхронизируется: укажите данные SNMP в настройках роутера. Показан список от ${formatDayTime(scanner.last_success_at)}.`
+        : 'Список IP SLA тестов не синхронизируется: укажите данные SNMP в настройках роутера.',
+    }
+  }
+  if (scanner.status === 'error' || scanner.reason) {
+    const since = scanner.last_success_at
+      ? ` Показан список от ${formatDayTime(scanner.last_success_at)}.`
+      : ''
+    return {
+      text: `Не удалось обновить список IP SLA тестов: ${reasonMessage(scanner.reason)}${since}`,
+    }
+  }
+  if (scanner.stale) {
+    const lastSync = scanner.last_success_at
+      ? formatDayTime(scanner.last_success_at)
+      : '—'
+    return {
+      text: `Список IP SLA тестов давно не обновлялся. Последняя синхронизация: ${lastSync}.`,
+    }
+  }
+  return null
 })
 
 function schedulePoll(): void {
@@ -345,16 +427,34 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div v-if="data.router_address" class="summary-controls">
-          <span class="summary-chip">
+          <span
+            class="summary-chip"
+            :title="
+              data.scanner?.last_success_at
+                ? `Список IP SLA обновлён ${formatDayTime(data.scanner.last_success_at)}`
+                : 'Список IP SLA ещё не синхронизирован'
+            "
+          >
             <AppIcon name="server" :size="14" />
-            IP SLA тест {{ data.test_id }}
+            {{ testsSummaryLabel }}
           </span>
-          <span class="auto-refresh-note">
+          <span
+            v-if="testIds.length"
+            class="auto-refresh-note"
+            :title="`Данные IP SLA обновляются каждые ${data.collector.interval_seconds} с, список тестов — каждые ${formatInterval(data.scanner?.interval_seconds ?? 300)}`"
+          >
             <span class="auto-refresh-dot" aria-hidden="true"></span>
-            каждые {{ data.collector.interval_seconds }} с
+            данные каждые {{ data.collector.interval_seconds }} с
+            <span class="auto-refresh-sep" aria-hidden="true">·</span>
+            список каждые {{ formatInterval(data.scanner?.interval_seconds ?? 300) }}
           </span>
         </div>
       </section>
+
+      <div v-if="scannerNotice" class="hosts-scanner-notice" role="status">
+        <AppIcon name="alert-circle" :size="18" />
+        <span>{{ scannerNotice.text }}</span>
+      </div>
 
       <section v-if="!data.router_address" class="hosts-empty">
         <span class="empty-icon" aria-hidden="true">
@@ -399,7 +499,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <p class="hosts-meta">
-            <span>IP SLA {{ data.test_id }}</span>
+            <span>{{ testsSummaryLabel }}</span>
             <span class="hosts-meta-dot" aria-hidden="true"></span>
             <span v-if="data.collector.last_success_at">
               обновлено {{ formatDayTime(data.collector.last_success_at) }}
@@ -415,7 +515,7 @@ onBeforeUnmount(() => {
         >
           <table class="hosts-table">
             <caption class="sr-only">
-              Доступность хостов по IP SLA тесту {{ data.test_id }} роутера {{ data.router_address }}
+              Доступность хостов по данным IP SLA роутера {{ data.router_address }}
             </caption>
             <thead>
               <tr>
@@ -712,6 +812,11 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: var(--success);
   box-shadow: 0 0 0 3px var(--success-soft);
+}
+
+.auto-refresh-sep {
+  color: var(--text-3);
+  opacity: 0.65;
 }
 
 .hosts-card {
@@ -1132,6 +1237,30 @@ onBeforeUnmount(() => {
 }
 
 .hosts-inline-error span {
+  min-width: 0;
+  flex: 1;
+}
+
+.hosts-scanner-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 14px;
+  padding: 11px 14px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  color: rgb(var(--warning-rgb));
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.hosts-scanner-notice :deep(svg) {
+  flex: none;
+  margin-top: 1px;
+}
+
+.hosts-scanner-notice span {
   min-width: 0;
   flex: 1;
 }

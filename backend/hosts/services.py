@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -11,8 +12,22 @@ from django.utils import timezone
 from accounts.models import RouterSettings
 from monitoring.services import get_poll_interval_seconds, get_stale_after_seconds, iso_utc
 
-from .ipsla import DEFAULT_TEST_ID, IpslaError, IpslaReading, collect_ipsla_test
-from .models import HostProbeSample, HostsCollectorState, HostsCollectorStatus, HostStatus
+from .ipsla import (
+    DEFAULT_TEST_ID,
+    IpslaConfig,
+    IpslaError,
+    IpslaReading,
+    collect_ipsla_test,
+    scan_ipsla_config,
+)
+from .models import (
+    HostProbeSample,
+    HostsCollectorState,
+    HostsCollectorStatus,
+    HostStatus,
+    IpslaHost,
+    RouterConfigScannerState,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +36,7 @@ SNMP_NOT_CONFIGURED = "snmp_not_configured"
 SNMP_ERROR = "snmp_error"
 AVAILABILITY_HOURS = 24
 DEFAULT_LATENCY_RANGE = "1h"
+DEFAULT_CONFIG_SCAN_INTERVAL_SECONDS = 300
 # Ключ → (длина периода в секундах, размер бакета в секундах).
 LATENCY_RANGE_OPTIONS: dict[str, tuple[int, int]] = {
     "1h": (60 * 60, 30),
@@ -28,6 +44,15 @@ LATENCY_RANGE_OPTIONS: dict[str, tuple[int, int]] = {
     "24h": (24 * 60 * 60, 300),
     "7d": (7 * 24 * 60 * 60, 1800),
 }
+
+
+def get_config_scan_interval_seconds() -> int:
+    raw = os.environ.get("ROUTER_CONFIG_SCAN_INTERVAL_SECONDS", "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_CONFIG_SCAN_INTERVAL_SECONDS
+    except ValueError:
+        value = DEFAULT_CONFIG_SCAN_INTERVAL_SECONDS
+    return max(30, value)
 
 
 def _save_state(
@@ -41,6 +66,8 @@ def _save_state(
     success_at: datetime | None = None,
 ) -> HostsCollectorState:
     state, _ = HostsCollectorState.objects.get_or_create(pk=1)
+    if state.last_address != address:
+        state.last_success_at = None
     state.status = status
     state.last_address = address
     state.last_test_id = test_id
@@ -53,8 +80,188 @@ def _save_state(
     return state
 
 
-def run_hosts_cycle(now: datetime | None = None) -> HostProbeSample | None:
-    """Один цикл: настройки → SNMP IP SLA → HostProbeSample / состояние."""
+def _save_scanner_state(
+    *,
+    status: str,
+    attempted_at: datetime,
+    address: str,
+    reason: str = "",
+    detail: str = "",
+    success_at: datetime | None = None,
+    hosts_found: int | None = None,
+    added_count: int | None = None,
+    removed_count: int | None = None,
+) -> RouterConfigScannerState:
+    state, _ = RouterConfigScannerState.objects.get_or_create(pk=1)
+    if state.last_address != address:
+        state.last_success_at = None
+        state.hosts_found = 0
+        state.added_count = 0
+        state.removed_count = 0
+    state.status = status
+    state.last_address = address
+    state.last_attempt_at = attempted_at
+    state.last_error_code = reason
+    state.last_error_detail = detail[:500]
+    if success_at is not None:
+        state.last_success_at = success_at
+    if hosts_found is not None:
+        state.hosts_found = hosts_found
+    if added_count is not None:
+        state.added_count = added_count
+    if removed_count is not None:
+        state.removed_count = removed_count
+    state.save()
+    return state
+
+
+def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
+    """Синхронизирует настроенные на роутере IP SLA тесты с инвентарём Табло.
+
+    При ошибке сканирования последний успешный инвентарь и его метка времени
+    сохраняются без изменений, а причина ошибки доступна в состоянии сканера.
+    """
+
+    attempted_at = now or timezone.now()
+    if timezone.is_naive(attempted_at):
+        attempted_at = timezone.make_aware(attempted_at, UTC)
+
+    router = RouterSettings.objects.filter(pk=1).first()
+    address = (router.address.strip() if router is not None else "")[:253]
+    if not address:
+        _save_scanner_state(
+            status=HostsCollectorStatus.NOT_CONFIGURED,
+            attempted_at=attempted_at,
+            address="",
+            reason=ROUTER_NOT_CONFIGURED,
+            detail="Адрес роутера не указан.",
+        )
+        return None
+
+    username = (router.snmp_username.strip() if router is not None else "")[:32]
+    password = router.snmp_password if router is not None else ""
+    if not username or not password:
+        _save_scanner_state(
+            status=HostsCollectorStatus.NOT_CONFIGURED,
+            attempted_at=attempted_at,
+            address=address,
+            reason=SNMP_NOT_CONFIGURED,
+            detail="Логин или пароль SNMP не указаны.",
+        )
+        return None
+
+    try:
+        configs: list[IpslaConfig] = scan_ipsla_config(address, username, password)
+    except IpslaError as exc:
+        _save_scanner_state(
+            status=HostsCollectorStatus.ERROR,
+            attempted_at=attempted_at,
+            address=address,
+            reason=exc.reason,
+            detail=exc.detail,
+        )
+        stage_note = f" (этап: {exc.stage})" if exc.stage else ""
+        logger.warning(
+            "Сканирование IP SLA с %s не выполнено: %s%s.",
+            address,
+            exc.reason,
+            stage_note,
+        )
+        return None
+    except Exception as exc:  # Защита фонового процесса.
+        _save_scanner_state(
+            status=HostsCollectorStatus.ERROR,
+            attempted_at=attempted_at,
+            address=address,
+            reason=SNMP_ERROR,
+            detail="Непредвиденная ошибка сканирования IP SLA.",
+        )
+        logger.exception(
+            "Непредвиденная ошибка сканирования IP SLA с %s (%s).",
+            address,
+            type(exc).__name__,
+        )
+        return None
+
+    added_count = 0
+    removed_count = 0
+    with transaction.atomic():
+        existing = list(
+            IpslaHost.objects.select_for_update().filter(router_address=address)
+        )
+        by_id = {host.test_id: host for host in existing}
+        seen: set[int] = set()
+        for config in configs:
+            if config.test_id in seen:
+                continue
+            seen.add(config.test_id)
+            host = by_id.get(config.test_id)
+            if host is None:
+                IpslaHost.objects.create(
+                    router_address=address,
+                    test_id=config.test_id,
+                    name=config.name,
+                    description=config.description,
+                    destination=config.destination,
+                    source_interface_index=config.source_interface_index,
+                    source_interface=config.source_interface,
+                    is_active=True,
+                    first_seen_at=attempted_at,
+                    last_seen_at=attempted_at,
+                    removed_at=None,
+                )
+                added_count += 1
+                continue
+            was_active = host.is_active
+            host.name = config.name
+            host.description = config.description
+            host.destination = config.destination
+            host.source_interface_index = config.source_interface_index
+            host.source_interface = config.source_interface
+            host.is_active = True
+            host.last_seen_at = attempted_at
+            host.removed_at = None
+            host.save()
+            if not was_active:
+                added_count += 1
+
+        for host in existing:
+            if host.is_active and host.test_id not in seen:
+                host.is_active = False
+                host.removed_at = attempted_at
+                host.save(update_fields=("is_active", "removed_at"))
+                removed_count += 1
+
+        _save_scanner_state(
+            status=HostsCollectorStatus.OK,
+            attempted_at=attempted_at,
+            address=address,
+            success_at=attempted_at,
+            hosts_found=len(seen),
+            added_count=added_count,
+            removed_count=removed_count,
+        )
+
+    logger.info(
+        "Сканирование IP SLA %s: найдено %d, добавлено %d, убрано %d.",
+        address,
+        len(seen),
+        added_count,
+        removed_count,
+    )
+    return list(
+        IpslaHost.objects.filter(router_address=address, is_active=True).order_by("test_id")
+    )
+
+
+def _collector_has_success_for_address(
+    state: HostsCollectorState | None, address: str
+) -> bool:
+    return bool(state is not None and state.last_address == address and state.last_success_at)
+
+
+def run_hosts_cycle(now: datetime | None = None) -> list[HostProbeSample] | None:
+    """Один цикл: настройки → все активные IP SLA тесты → выборки и состояние."""
 
     attempted_at = now or timezone.now()
     if timezone.is_naive(attempted_at):
@@ -84,63 +291,104 @@ def run_hosts_cycle(now: datetime | None = None) -> HostProbeSample | None:
         )
         return None
 
-    try:
-        reading: IpslaReading = collect_ipsla_test(
-            address, username, password, DEFAULT_TEST_ID
-        )
-    except IpslaError as exc:
-        _save_state(
-            status=HostsCollectorStatus.ERROR,
-            attempted_at=attempted_at,
-            address=address,
-            reason=exc.reason,
-            detail=exc.detail,
-        )
-        stage_note = f" (этап: {exc.stage})" if exc.stage else ""
-        logger.warning(
-            "SNMP IP SLA с %s не получен: %s%s.", address, exc.reason, stage_note
-        )
-        return None
-    except Exception as exc:  # Защита фонового процесса.
-        _save_state(
-            status=HostsCollectorStatus.ERROR,
-            attempted_at=attempted_at,
-            address=address,
-            reason=SNMP_ERROR,
-            detail="Непредвиденная ошибка сбора IP SLA.",
-        )
-        logger.exception(
-            "Непредвиденная ошибка SNMP-сбора IP SLA с %s (%s).",
-            address,
-            type(exc).__name__,
-        )
-        return None
-
-    response_ms = (
-        Decimal(str(reading.response_ms)).quantize(Decimal("0.01"))
-        if reading.response_ms is not None
-        else None
+    scanner = RouterConfigScannerState.objects.filter(pk=1).first()
+    scanner_ready = bool(
+        scanner is not None
+        and scanner.last_address == address
+        and scanner.last_success_at is not None
     )
-    with transaction.atomic():
-        sample = HostProbeSample.objects.create(
-            router_address=address,
-            test_id=reading.test_id,
-            recorded_at=attempted_at,
-            name=reading.name,
-            description=reading.description,
-            destination=reading.destination or None,
-            source_interface=reading.source_interface,
-            status=reading.status,
-            status_code=reading.status_code,
-            response_ms=response_ms,
+    if scanner_ready:
+        test_ids = list(
+            IpslaHost.objects.filter(router_address=address, is_active=True)
+            .order_by("test_id")
+            .values_list("test_id", flat=True)
         )
+    else:
+        # До первого успешного сканирования сохраняем прежнее поведение:
+        # проверяем целевой тест 101, чтобы раздел оставался рабочим.
+        test_ids = [DEFAULT_TEST_ID]
+
+    if not test_ids:
         _save_state(
             status=HostsCollectorStatus.OK,
             attempted_at=attempted_at,
             address=address,
+            test_id=0,
             success_at=attempted_at,
         )
-    return sample
+        return []
+
+    samples: list[HostProbeSample] = []
+    errors: list[tuple[int, IpslaError]] = []
+    for test_id in test_ids:
+        try:
+            reading: IpslaReading = collect_ipsla_test(
+                address, username, password, test_id
+            )
+        except IpslaError as exc:
+            errors.append((test_id, exc))
+            stage_note = f" (этап: {exc.stage})" if exc.stage else ""
+            logger.warning(
+                "SNMP IP SLA %s с %s не получен: %s%s.",
+                test_id,
+                address,
+                exc.reason,
+                stage_note,
+            )
+            continue
+        except Exception as exc:  # Защита фонового процесса.
+            error = IpslaError(
+                SNMP_ERROR, "Непредвиденная ошибка сбора IP SLA."
+            )
+            errors.append((test_id, error))
+            logger.exception(
+                "Непредвиденная ошибка SNMP-сбора IP SLA %s с %s (%s).",
+                test_id,
+                address,
+                type(exc).__name__,
+            )
+            continue
+
+        response_ms = (
+            Decimal(str(reading.response_ms)).quantize(Decimal("0.01"))
+            if reading.response_ms is not None
+            else None
+        )
+        with transaction.atomic():
+            sample = HostProbeSample.objects.create(
+                router_address=address,
+                test_id=reading.test_id,
+                recorded_at=attempted_at,
+                name=reading.name,
+                description=reading.description,
+                destination=reading.destination or None,
+                source_interface=reading.source_interface,
+                status=reading.status,
+                status_code=reading.status_code,
+                response_ms=response_ms,
+            )
+            samples.append(sample)
+
+    if errors:
+        failed_test_id, error = errors[-1]
+        _save_state(
+            status=HostsCollectorStatus.ERROR,
+            attempted_at=attempted_at,
+            address=address,
+            test_id=failed_test_id,
+            reason=error.reason,
+            detail=error.detail,
+            success_at=attempted_at if samples else None,
+        )
+    else:
+        _save_state(
+            status=HostsCollectorStatus.OK,
+            attempted_at=attempted_at,
+            address=address,
+            test_id=test_ids[-1],
+            success_at=attempted_at,
+        )
+    return samples
 
 
 def prune_old_host_samples(now: datetime | None = None) -> int:
@@ -250,9 +498,23 @@ def build_host_latency_payload(
     if not address:
         return None
 
+    scanner = RouterConfigScannerState.objects.filter(pk=1).first()
+    scanner_ready = bool(
+        scanner is not None
+        and scanner.last_address == address
+        and scanner.last_success_at is not None
+    )
+    inventory_host: IpslaHost | None = None
+    if scanner_ready:
+        inventory_host = IpslaHost.objects.filter(
+            router_address=address, test_id=test_id, is_active=True
+        ).first()
+        if inventory_host is None:
+            return None
+
     base = HostProbeSample.objects.filter(router_address=address, test_id=test_id)
     latest = base.order_by("-recorded_at").first()
-    if latest is None:
+    if latest is None and inventory_host is None:
         return None
 
     end_ts = math.floor(now_utc.timestamp() / step_seconds) * step_seconds
@@ -350,11 +612,29 @@ def build_host_latency_payload(
         )
 
     state = HostsCollectorState.objects.filter(pk=1).first()
-    state_matches = (
-        state is not None
-        and state.last_address == address
-        and state.last_test_id == test_id
+    state_matches = state is not None and state.last_address == address
+    host_meta = (
+        inventory_host
+        if inventory_host is not None
+        else latest
     )
+    last_success_at = (
+        state.last_success_at
+        if state_matches and state and state.last_success_at
+        else latest.recorded_at
+        if latest is not None
+        else None
+    )
+    if latest is not None:
+        host_status = latest.status
+        host_response_ms = (
+            _round_ms(float(latest.response_ms))
+            if latest.response_ms is not None
+            else None
+        )
+    else:
+        host_status = HostStatus.UNKNOWN
+        host_response_ms = None
     return {
         "range": range_key,
         "step_seconds": step_seconds,
@@ -362,15 +642,13 @@ def build_host_latency_payload(
         "to": iso_utc(datetime.fromtimestamp(end_ts, tz=UTC)),
         "generated_at": iso_utc(now_utc),
         "host": {
-            "id": latest.test_id,
-            "name": latest.name,
-            "description": latest.description,
-            "status": latest.status,
-            "ip": latest.destination or "",
-            "source": latest.source_interface or "",
-            "response_ms": _round_ms(float(latest.response_ms))
-            if latest.response_ms is not None
-            else None,
+            "id": host_meta.test_id,
+            "name": host_meta.name,
+            "description": host_meta.description,
+            "status": host_status,
+            "ip": host_meta.destination or "",
+            "source": host_meta.source_interface or "",
+            "response_ms": host_response_ms,
         },
         "points": points,
         "summary": {
@@ -386,92 +664,155 @@ def build_host_latency_payload(
         "collector": _collector_info(
             state=state,
             state_matches=state_matches,
-            last_success_at=(
-                state.last_success_at
-                if state_matches and state and state.last_success_at
-                else latest.recorded_at
-            ),
+            last_success_at=last_success_at,
             now_utc=now_utc,
         ),
     }
 
 
 def build_hosts_payload(now: datetime | None = None) -> dict:
-    """Формирует ответ API раздела «Хосты» из последнего снимка IP SLA."""
+    """Формирует ответ API раздела «Хосты» из инвентаря и последних снимков IP SLA."""
 
     now_utc = _utc(now or timezone.now())
     address = _current_router_address()
     state = HostsCollectorState.objects.filter(pk=1).first()
-    state_matches = (
-        state is not None
-        and state.last_address == address
-        and state.last_test_id == DEFAULT_TEST_ID
+    state_matches = state is not None and state.last_address == address
+    scanner = RouterConfigScannerState.objects.filter(pk=1).first()
+    scanner_matches = scanner is not None and scanner.last_address == address
+    scanner_ready = bool(
+        scanner_matches and scanner is not None and scanner.last_success_at is not None
     )
 
-    latest: HostProbeSample | None = None
-    availability: list[dict] = build_availability_24h([], now_utc)
-    if address:
+    def samples_for(test_id: int) -> tuple[HostProbeSample | None, list[dict]]:
         base = HostProbeSample.objects.filter(
-            router_address=address, test_id=DEFAULT_TEST_ID
+            router_address=address, test_id=test_id
         )
-        latest = base.order_by("-recorded_at").first()
+        latest_sample = base.order_by("-recorded_at").first()
         start_hour = now_utc.replace(minute=0, second=0, microsecond=0) - timedelta(
             hours=AVAILABILITY_HOURS - 1
         )
-        samples = list(
-            base.filter(recorded_at__gte=start_hour, recorded_at__lte=now_utc).order_by(
-                "recorded_at"
-            )
+        history = list(
+            base.filter(
+                recorded_at__gte=start_hour, recorded_at__lte=now_utc
+            ).order_by("recorded_at")
         )
-        availability = build_availability_24h(samples, now_utc)
+        return latest_sample, build_availability_24h(history, now_utc)
 
     hosts: list[dict] = []
-    if latest is not None:
-        hosts.append(
-            {
-                "id": latest.test_id,
-                "name": latest.name,
-                "description": latest.description,
-                "status": latest.status,
-                "status_code": latest.status_code,
-                "ip": latest.destination or "",
-                "source": latest.source_interface or "",
-                "response_ms": round(float(latest.response_ms), 2)
-                if latest.response_ms is not None
-                else None,
-                "availability_24h": availability,
-            }
+    test_ids: list[int] = []
+    latest_samples: list[HostProbeSample] = []
+    if address and scanner_ready:
+        inventory = list(
+            IpslaHost.objects.filter(router_address=address, is_active=True).order_by(
+                "test_id"
+            )
         )
+        test_ids = [host.test_id for host in inventory]
+        for host in inventory:
+            latest_sample, availability = samples_for(host.test_id)
+            if latest_sample is not None:
+                latest_samples.append(latest_sample)
+            hosts.append(
+                {
+                    "id": host.test_id,
+                    "name": host.name,
+                    "description": host.description,
+                    "status": latest_sample.status
+                    if latest_sample is not None
+                    else HostStatus.UNKNOWN,
+                    "status_code": latest_sample.status_code
+                    if latest_sample is not None
+                    else None,
+                    "ip": host.destination or "",
+                    "source": host.source_interface or "",
+                    "response_ms": round(float(latest_sample.response_ms), 2)
+                    if latest_sample is not None
+                    and latest_sample.response_ms is not None
+                    else None,
+                    "availability_24h": availability,
+                }
+            )
+    elif address:
+        # Пока сканер ни разу не завершился успешно для текущего адреса,
+        # оставляем совместимый режим с одним тестом 101.
+        test_ids = [DEFAULT_TEST_ID]
+        latest_sample, availability = samples_for(DEFAULT_TEST_ID)
+        if latest_sample is not None:
+            latest_samples.append(latest_sample)
+            hosts.append(
+                {
+                    "id": latest_sample.test_id,
+                    "name": latest_sample.name,
+                    "description": latest_sample.description,
+                    "status": latest_sample.status,
+                    "status_code": latest_sample.status_code,
+                    "ip": latest_sample.destination or "",
+                    "source": latest_sample.source_interface or "",
+                    "response_ms": round(float(latest_sample.response_ms), 2)
+                    if latest_sample.response_ms is not None
+                    else None,
+                    "availability_24h": availability,
+                }
+            )
 
-    latest_at = latest.recorded_at if latest is not None else None
-    stale = latest_at is None or (
-        now_utc - _utc(latest_at)
-    ).total_seconds() > get_stale_after_seconds()
-    collector_status = (
-        state.status if state_matches else HostsCollectorStatus.UNKNOWN
-    )
-    collector_reason = (
-        state.last_error_code
-        if state_matches
-        and state is not None
-        and state.status != HostsCollectorStatus.OK
-        and state.last_error_code
-        else None
-    )
+    if state_matches and state and state.last_success_at:
+        latest_at = state.last_success_at
+    elif latest_samples:
+        latest_at = max(sample.recorded_at for sample in latest_samples)
+    else:
+        latest_at = None
 
+    collector = _collector_info(
+        state=state,
+        state_matches=state_matches,
+        last_success_at=latest_at,
+        now_utc=now_utc,
+    )
     return {
         "generated_at": iso_utc(now_utc),
         "router_address": address,
-        "test_id": DEFAULT_TEST_ID,
+        "test_id": test_ids[0] if test_ids else DEFAULT_TEST_ID,
+        "test_ids": test_ids,
         "hosts": hosts,
-        "collector": {
-            "status": collector_status,
-            "reason": collector_reason,
-            "last_attempt_at": iso_utc(state.last_attempt_at)
-            if state_matches and state and state.last_attempt_at
-            else None,
-            "last_success_at": iso_utc(latest_at) if latest_at else None,
-            "interval_seconds": get_poll_interval_seconds(),
-            "stale": stale,
-        },
+        "collector": collector,
+        "scanner": _scanner_info(scanner, address, scanner_matches, now_utc),
+    }
+
+
+def _scanner_info(
+    scanner: RouterConfigScannerState | None,
+    address: str,
+    matches: bool,
+    now_utc: datetime,
+) -> dict:
+    interval_seconds = get_config_scan_interval_seconds()
+    last_success_at = (
+        scanner.last_success_at if matches and scanner is not None else None
+    )
+    stale = last_success_at is None or (
+        now_utc - _utc(last_success_at)
+    ).total_seconds() > interval_seconds * 2
+    return {
+        "status": scanner.status if matches and scanner is not None else HostsCollectorStatus.UNKNOWN,
+        "reason": scanner.last_error_code
+        if matches
+        and scanner is not None
+        and scanner.status != HostsCollectorStatus.OK
+        and scanner.last_error_code
+        else None,
+        "last_attempt_at": iso_utc(scanner.last_attempt_at)
+        if matches and scanner is not None and scanner.last_attempt_at
+        else None,
+        "last_success_at": iso_utc(last_success_at) if last_success_at else None,
+        "interval_seconds": interval_seconds,
+        "stale": stale,
+        "hosts_found": scanner.hosts_found
+        if matches and scanner is not None and last_success_at is not None
+        else 0,
+        "added_count": scanner.added_count
+        if matches and scanner is not None and last_success_at is not None
+        else 0,
+        "removed_count": scanner.removed_count
+        if matches and scanner is not None and last_success_at is not None
+        else 0,
     }
