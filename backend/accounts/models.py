@@ -112,6 +112,17 @@ class RouterSettings(models.Model):
         blank=True,
         default="",
     )
+    ssh_username = models.CharField(
+        "Логин SSH",
+        max_length=64,
+        blank=True,
+        default="",
+    )
+    ssh_password_encrypted = models.TextField(
+        "Пароль SSH (зашифрован)",
+        blank=True,
+        default="",
+    )
     updated_at = models.DateTimeField("Обновлён", auto_now=True)
 
     class Meta:
@@ -128,6 +139,14 @@ class RouterSettings(models.Model):
     @snmp_password.setter
     def snmp_password(self, value: str) -> None:
         self.snmp_password_encrypted = encrypt_secret(value or "")
+
+    @property
+    def ssh_password(self) -> str:
+        return decrypt_secret(self.ssh_password_encrypted)
+
+    @ssh_password.setter
+    def ssh_password(self, value: str) -> None:
+        self.ssh_password_encrypted = encrypt_secret(value or "")
 
     def save(self, *args, **kwargs):
         # Настройка всегда хранится в одной строке.

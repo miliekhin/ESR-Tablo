@@ -4,3 +4,4 @@ psycopg[binary]==3.2.10
 gunicorn==23.0.0
 cryptography==51.0.1
 pysnmp==7.1.38
+paramiko==5.1.0

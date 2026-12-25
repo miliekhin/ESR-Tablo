@@ -57,6 +57,12 @@ export async function logoutViaUi(page: Page): Promise<void> {
 export async function screenshot(page: Page, name: string, fullPage = true): Promise<void> {
   const dir = resolve(projectRoot, 'artifacts', 'screenshots')
   await mkdir(dir, { recursive: true })
+  if (fullPage) {
+    // Возвращаем страницу к началу: прокрутка от кнопки сохранения иначе
+    // оставляет sticky-шапку и сайдбар на смещённых позициях в fullPage-снимке.
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(50)
+  }
   await page.screenshot({ path: resolve(dir, `${name}.png`), fullPage })
 }
 

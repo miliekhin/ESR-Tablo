@@ -29,10 +29,12 @@ from .permissions import IsAdminPrincipal
 from .principals import Principal, principal_from_user, root_principal
 from .router_availability import get_router_availability
 from .snmp_availability import probe_snmp_server
+from .ssh_availability import probe_ssh_access
 from .serializers import (
     LoginSerializer,
     RouterSettingsSerializer,
     SnmpAvailabilitySerializer,
+    SshAvailabilitySerializer,
     UserSerializer,
     UserWriteSerializer,
 )
@@ -386,6 +388,43 @@ class RouterSettingsSnmpAvailabilityView(APIView):
                 "available": available,
                 "router_address": data["address"],
                 "snmp_username": data["snmp_username"],
+                "reason": reason,
+                "checked_at": timezone.now().isoformat(),
+            }
+        )
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class RouterSettingsSshAvailabilityView(APIView):
+    """Проверка SSH-доступа по введённым или сохранённым данным.
+
+    Пароль из GET настроек не возвращается. Если администратор не ввёл новый
+    пароль, для совпадающего логина используется сохранённый пароль.
+    """
+
+    permission_classes = [IsAdminPrincipal]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        existing = (
+            RouterSettings.objects.filter(pk=1)
+            .only("ssh_username", "ssh_password_encrypted")
+            .first()
+        )
+        serializer = SshAvailabilitySerializer(
+            data=request.data, context={"existing": existing}
+        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        available, reason = probe_ssh_access(
+            data["address"], data["ssh_username"], data["ssh_password"]
+        )
+        response = Response(
+            {
+                "available": available,
+                "router_address": data["address"],
+                "ssh_username": data["ssh_username"],
                 "reason": reason,
                 "checked_at": timezone.now().isoformat(),
             }

@@ -34,6 +34,10 @@ withDefaults(
       <rect x="2.5" y="7" width="19" height="10" rx="2" />
       <path d="M7 10.5v3M11 10.5v3M15 10.5v3M19 10.5v3M6 17v2.5M10 17v2.5M14 17v2.5M18 17v2.5" />
     </template>
+    <template v-else-if="name === 'terminal'">
+      <rect x="2.5" y="4" width="19" height="16" rx="2.5" />
+      <path d="m7 9 3 3-3 3M13 15h4" />
+    </template>
     <template v-else-if="name === 'thermometer'">
       <path d="M14 14.76V4.5a2.5 2.5 0 0 0-5 0v10.26a4 4 0 1 0 5 0Z" />
       <path d="M11.5 8v8.3" />

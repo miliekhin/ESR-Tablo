@@ -9,7 +9,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 
-from . import router_availability, snmp_availability
+from . import router_availability, snmp_availability, ssh_availability
 from .models import RouterSettings, User
 from .sections import SECTION_ORDER
 
@@ -1339,3 +1339,378 @@ class SnmpProbeTests(SimpleTestCase):
                 ),
                 (True, "reachable"),
             )
+
+
+class RouterSettingsSshTests(ApiTestMixin, TestCase):
+    """Административная учётная запись SSH и проверка доступа."""
+
+    url = "/api/settings/router/"
+    ssh_url = "/api/settings/router/ssh-availability/"
+    ssh_password = "S3cure!SshPass"
+
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.admin = self.make_user(
+            "admin@example.test", "Анна Администратор", role=User.Role.ADMIN
+        )
+        self.user = self.make_user(
+            "user@example.test", "Иван Пользователь", sections=["monitoring"]
+        )
+        RouterSettings.objects.filter(pk=1).delete()
+
+    def login_admin(self, *, client: Client | None = None):
+        target = client or self.client
+        self.assertEqual(self.login(self.admin.email, PASSWORD, client=target).status_code, 200)
+
+    def save_ssh(self, **extra):
+        payload = {
+            "address": "192.0.2.10",
+            "ssh_username": "admin",
+            "ssh_password": self.ssh_password,
+        }
+        payload.update(extra)
+        return self.request("put", self.url, payload)
+
+    def test_ssh_settings_are_admin_only_and_password_is_write_only(self):
+        self.assertEqual(self.client.get(self.url).status_code, 401)
+        self.assertEqual(self.login(self.user.email, PASSWORD).status_code, 200)
+        self.assertEqual(self.request("get", self.url).status_code, 403)
+
+        self.client = Client(enforce_csrf_checks=True)
+        self.login_admin()
+        saved = self.save_ssh()
+        self.assertEqual(saved.status_code, 200, saved.content)
+        payload = saved.json()["router"]
+        self.assertEqual(payload["ssh_username"], "admin")
+        self.assertEqual(payload["address"], "192.0.2.10")
+        self.assertNotIn("ssh_password", payload)
+        self.assertNotIn("ssh_password_encrypted", payload)
+        self.assertNotIn(self.ssh_password, saved.content.decode())
+
+        fetched = self.request("get", self.url)
+        self.assertEqual(fetched.status_code, 200)
+        self.assertNotIn("ssh_password", fetched.json()["router"])
+        self.assertNotIn(self.ssh_password, fetched.content.decode())
+
+        row = RouterSettings.objects.get(pk=1)
+        self.assertNotEqual(row.ssh_password_encrypted, self.ssh_password)
+        self.assertNotIn(self.ssh_password, row.ssh_password_encrypted)
+        self.assertEqual(row.ssh_password, self.ssh_password)
+
+    def test_ssh_settings_validation_and_csrf(self):
+        self.login_admin()
+        cases = [
+            ({"address": "192.0.2.10", "ssh_username": "admin"}, "ssh_password"),
+            ({"address": "192.0.2.10", "ssh_password": self.ssh_password}, "ssh_username"),
+            (
+                {
+                    "address": "192.0.2.10",
+                    "ssh_username": "admin user",
+                    "ssh_password": self.ssh_password,
+                },
+                "ssh_username",
+            ),
+            (
+                {
+                    "address": "192.0.2.10",
+                    "ssh_username": "a" * 65,
+                    "ssh_password": self.ssh_password,
+                },
+                "ssh_username",
+            ),
+            (
+                {
+                    "address": "192.0.2.10",
+                    "ssh_username": "admin",
+                    "ssh_password": "x" * 129,
+                },
+                "ssh_password",
+            ),
+        ]
+        for payload, field in cases:
+            with self.subTest(field=field, payload=payload):
+                response = self.request("put", self.url, payload)
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assertIn(field, response.json())
+        row = RouterSettings.objects.filter(pk=1).first()
+        if row is not None:
+            self.assertEqual(row.ssh_username, "")
+            self.assertEqual(row.ssh_password_encrypted, "")
+
+        without_csrf = self.request(
+            "put",
+            self.url,
+            {
+                "address": "192.0.2.10",
+                "ssh_username": "admin",
+                "ssh_password": self.ssh_password,
+            },
+            csrf=False,
+        )
+        self.assertEqual(without_csrf.status_code, 403)
+        row = RouterSettings.objects.filter(pk=1).first()
+        if row is not None:
+            self.assertEqual(row.ssh_username, "")
+            self.assertEqual(row.ssh_password_encrypted, "")
+
+    def test_ssh_saved_password_reuse_and_clear(self):
+        self.login_admin()
+        self.assertEqual(self.save_ssh().status_code, 200)
+        same = self.request("patch", self.url, {"ssh_username": "admin"})
+        self.assertEqual(same.status_code, 200, same.content)
+        row = RouterSettings.objects.get(pk=1)
+        self.assertEqual(row.ssh_password, self.ssh_password)
+        self.assertNotIn("ssh_password", same.json()["router"])
+
+        renamed_without_password = self.request(
+            "patch", self.url, {"ssh_username": "root"}
+        )
+        self.assertEqual(renamed_without_password.status_code, 400)
+        self.assertIn("ssh_password", renamed_without_password.json())
+        row.refresh_from_db()
+        self.assertEqual(row.ssh_username, "admin")
+        self.assertEqual(row.ssh_password, self.ssh_password)
+
+        new_password = "N3w!SshPassword"
+        renamed = self.request(
+            "patch",
+            self.url,
+            {"ssh_username": "root", "ssh_password": new_password},
+        )
+        self.assertEqual(renamed.status_code, 200, renamed.content)
+        row.refresh_from_db()
+        self.assertEqual(row.ssh_username, "root")
+        self.assertEqual(row.ssh_password, new_password)
+
+        cleared = self.request(
+            "patch", self.url, {"ssh_username": "", "ssh_password": ""}
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.content)
+        row.refresh_from_db()
+        self.assertEqual(row.ssh_username, "")
+        self.assertEqual(row.ssh_password_encrypted, "")
+
+        cannot_set_again = self.request(
+            "patch", self.url, {"ssh_password": self.ssh_password}
+        )
+        self.assertEqual(cannot_set_again.status_code, 400)
+        self.assertIn("ssh_username", cannot_set_again.json())
+
+    def test_ssh_availability_requires_admin_and_csrf(self):
+        payload = {
+            "address": "192.0.2.10",
+            "ssh_username": "admin",
+            "ssh_password": self.ssh_password,
+        }
+        self.assertEqual(self.client.post(self.ssh_url, payload).status_code, 401)
+
+        self.assertEqual(self.login(self.user.email, PASSWORD).status_code, 200)
+        self.assertEqual(self.request("post", self.ssh_url, payload).status_code, 403)
+
+        admin_client = Client(enforce_csrf_checks=True)
+        self.login_admin(client=admin_client)
+        with mock.patch("accounts.views.probe_ssh_access", return_value=(True, "reachable")):
+            self.assertEqual(
+                self.request("post", self.ssh_url, payload, client=admin_client).status_code, 200
+            )
+            self.assertEqual(
+                self.request(
+                    "post", self.ssh_url, payload, client=admin_client, csrf=False
+                ).status_code,
+                403,
+            )
+
+    def test_ssh_availability_checks_entered_values_without_saving(self):
+        RouterSettings.objects.create(pk=1, address="10.0.0.1")
+        self.login_admin()
+        with mock.patch(
+            "accounts.views.probe_ssh_access", return_value=(True, "reachable")
+        ) as probe:
+            response = self.request(
+                "post",
+                self.ssh_url,
+                {
+                    "address": "  ESR-3250.Lab.Example.  ",
+                    "ssh_username": "  admin  ",
+                    "ssh_password": self.ssh_password,
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(
+            response.json() | {},
+            {
+                "available": True,
+                "router_address": "esr-3250.lab.example",
+                "ssh_username": "admin",
+                "reason": "reachable",
+                "checked_at": response.json()["checked_at"],
+            },
+        )
+        self.assertTrue(response.json()["checked_at"])
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertNotIn(self.ssh_password, response.content.decode())
+        probe.assert_called_once_with(
+            "esr-3250.lab.example", "admin", self.ssh_password
+        )
+        saved = RouterSettings.objects.get(pk=1)
+        self.assertEqual(saved.address, "10.0.0.1")
+        self.assertEqual(saved.ssh_username, "")
+        self.assertEqual(saved.ssh_password_encrypted, "")
+
+    def test_ssh_availability_reports_auth_failure_and_validates_input(self):
+        self.login_admin()
+        with mock.patch(
+            "accounts.views.probe_ssh_access", return_value=(False, "authentication_failed")
+        ) as probe:
+            response = self.request(
+                "post",
+                self.ssh_url,
+                {
+                    "address": "192.0.2.10",
+                    "ssh_username": "admin",
+                    "ssh_password": self.ssh_password,
+                },
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(response.json()["available"])
+        self.assertEqual(response.json()["reason"], "authentication_failed")
+        probe.assert_called_once()
+
+        invalid_cases = [
+            (
+                {"address": "", "ssh_username": "admin", "ssh_password": self.ssh_password},
+                "address",
+            ),
+            (
+                {
+                    "address": "ssh://192.0.2.10",
+                    "ssh_username": "admin",
+                    "ssh_password": self.ssh_password,
+                },
+                "address",
+            ),
+            (
+                {"address": "192.0.2.10", "ssh_username": "", "ssh_password": self.ssh_password},
+                "ssh_username",
+            ),
+            (
+                {
+                    "address": "192.0.2.10",
+                    "ssh_username": "admin user",
+                    "ssh_password": self.ssh_password,
+                },
+                "ssh_username",
+            ),
+            (
+                {"address": "192.0.2.10", "ssh_username": "admin", "ssh_password": "x" * 129},
+                "ssh_password",
+            ),
+            (
+                {"address": "192.0.2.10", "ssh_username": "admin"},
+                "ssh_password",
+            ),
+        ]
+        with mock.patch("accounts.views.probe_ssh_access") as invalid_probe:
+            for payload, field in invalid_cases:
+                with self.subTest(field=field):
+                    invalid = self.request("post", self.ssh_url, payload)
+                    self.assertEqual(invalid.status_code, 400, invalid.content)
+                    self.assertIn(field, invalid.json())
+            invalid_probe.assert_not_called()
+
+    def test_ssh_availability_uses_saved_password_only_for_same_username(self):
+        self.login_admin()
+        self.assertEqual(self.save_ssh().status_code, 200)
+
+        with mock.patch(
+            "accounts.views.probe_ssh_access", return_value=(True, "reachable")
+        ) as probe:
+            response = self.request(
+                "post",
+                self.ssh_url,
+                {"address": "192.0.2.20", "ssh_username": "admin"},
+            )
+            blank_password = self.request(
+                "post",
+                self.ssh_url,
+                {"address": "192.0.2.20", "ssh_username": "admin", "ssh_password": ""},
+            )
+            renamed = self.request(
+                "post",
+                self.ssh_url,
+                {"address": "192.0.2.20", "ssh_username": "root"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(response.json()["available"])
+        self.assertEqual(blank_password.status_code, 200, blank_password.content)
+        self.assertEqual(
+            probe.call_args_list,
+            [
+                mock.call("192.0.2.20", "admin", self.ssh_password),
+                mock.call("192.0.2.20", "admin", self.ssh_password),
+            ],
+        )
+        self.assertEqual(renamed.status_code, 400, renamed.content)
+        self.assertIn("ssh_password", renamed.json())
+        row = RouterSettings.objects.get(pk=1)
+        self.assertEqual(row.ssh_username, "admin")
+        self.assertEqual(row.ssh_password, self.ssh_password)
+
+
+class SshProbeTests(SimpleTestCase):
+    def test_probe_connects_with_password_only_and_closes_client(self):
+        client = mock.Mock()
+        with mock.patch.object(ssh_availability.paramiko, "SSHClient", return_value=client):
+            result = ssh_availability.probe_ssh_access(
+                "192.0.2.10", "admin", "S3cure!SshPass"
+            )
+
+        self.assertEqual(result, (True, "reachable"))
+        client.connect.assert_called_once_with(
+            "192.0.2.10",
+            port=22,
+            username="admin",
+            password="S3cure!SshPass",
+            timeout=3.0,
+            banner_timeout=3.0,
+            auth_timeout=3.0,
+            allow_agent=False,
+            look_for_keys=False,
+        )
+        client.close.assert_called_once_with()
+
+    def test_probe_maps_ssh_errors_to_stable_reasons(self):
+        import paramiko
+
+        mismatched_key = mock.Mock()
+        mismatched_key.get_base64.return_value = "AAAA"
+        cases = [
+            (paramiko.AuthenticationException("denied"), "authentication_failed"),
+            (
+                paramiko.BadHostKeyException("host", mismatched_key, mismatched_key),
+                "host_key_error",
+            ),
+            (TimeoutError(), "timeout"),
+            (paramiko.SSHException("Error reading SSH protocol banner"), "timeout"),
+            (paramiko.SSHException("unexpected transport error"), "error"),
+            (OSError("connection refused"), "unreachable"),
+            (RuntimeError("unexpected"), "error"),
+        ]
+        for error, expected_reason in cases:
+            with self.subTest(error=type(error).__name__, message=str(error)):
+                client = mock.Mock()
+                client.connect.side_effect = error
+                with mock.patch.object(ssh_availability.paramiko, "SSHClient", return_value=client):
+                    if expected_reason == "error":
+                        with self.assertLogs("accounts.ssh_availability", level="WARNING"):
+                            result = ssh_availability.probe_ssh_access(
+                                "192.0.2.10", "admin", "S3cure!SshPass"
+                            )
+                    else:
+                        result = ssh_availability.probe_ssh_access(
+                            "192.0.2.10", "admin", "S3cure!SshPass"
+                        )
+                    self.assertEqual(result, (False, expected_reason))
+                client.close.assert_called_once_with()

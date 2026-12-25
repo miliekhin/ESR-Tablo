@@ -5,13 +5,25 @@ import { apiRequest, errorMessage, fieldErrors } from '../api/http'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useToastStore } from '../stores/toast'
-import type { RouterAvailability, RouterSettingsResponse, SnmpAvailability } from '../types'
+import type {
+  RouterAvailability,
+  RouterSettingsResponse,
+  SnmpAvailability,
+  SshAvailability,
+} from '../types'
 
 const toast = useToastStore()
 
 const savedAddress = ref('')
 const savedSnmpUsername = ref('')
-const form = reactive({ address: '', snmp_username: '', snmp_password: '' })
+const savedSshUsername = ref('')
+const form = reactive({
+  address: '',
+  snmp_username: '',
+  snmp_password: '',
+  ssh_username: '',
+  ssh_password: '',
+})
 const loading = ref(true)
 const saving = ref(false)
 const loadError = ref('')
@@ -20,6 +32,9 @@ const addressError = ref('')
 const snmpUsernameError = ref('')
 const snmpPasswordError = ref('')
 const showSnmpPassword = ref(false)
+const sshUsernameError = ref('')
+const sshPasswordError = ref('')
+const showSshPassword = ref(false)
 
 const ROUTER_AVAILABILITY_POLL_MS = 3000
 const ROUTER_AVAILABILITY_DEBOUNCE_MS = 450
@@ -39,19 +54,33 @@ let snmpAvailabilityDebounce: number | undefined
 let snmpAvailabilitySequence = 0
 let snmpAvailabilityRejected = false
 
+const sshAvailability = ref<SshAvailability | null>(null)
+const sshAvailabilityError = ref('')
+let sshAvailabilityAbort: AbortController | null = null
+let sshAvailabilityDebounce: number | undefined
+let sshAvailabilitySequence = 0
+let sshAvailabilityRejected = false
+
 type AvailabilityPhase = 'idle' | 'checking' | 'available' | 'unavailable' | 'error'
 type SnmpAvailabilityPhase = 'idle' | 'checking' | 'available' | 'unavailable' | 'error'
+type SshAvailabilityPhase = 'idle' | 'checking' | 'available' | 'unavailable' | 'error'
 
 const dirty = computed(
   () =>
     form.address.trim() !== savedAddress.value ||
     form.snmp_username.trim() !== savedSnmpUsername.value ||
-    form.snmp_password !== '',
+    form.snmp_password !== '' ||
+    form.ssh_username.trim() !== savedSshUsername.value ||
+    form.ssh_password !== '',
 )
-const hasSavedSettings = computed(() => Boolean(savedAddress.value || savedSnmpUsername.value))
+const hasSavedSettings = computed(() =>
+  Boolean(savedAddress.value || savedSnmpUsername.value || savedSshUsername.value),
+)
 const hasSavedSnmpPassword = computed(() => Boolean(savedSnmpUsername.value))
+const hasSavedSshPassword = computed(() => Boolean(savedSshUsername.value))
 const checkedAddress = computed(() => form.address.trim())
 const checkedSnmpUsername = computed(() => form.snmp_username.trim())
+const checkedSshUsername = computed(() => form.ssh_username.trim())
 const snmpPasswordReusable = computed(
   () =>
     hasSavedSnmpPassword.value &&
@@ -62,6 +91,17 @@ const snmpCheckable = computed(
   () =>
     Boolean(checkedAddress.value && checkedSnmpUsername.value) &&
     (form.snmp_password.length >= 8 || snmpPasswordReusable.value),
+)
+const sshPasswordReusable = computed(
+  () =>
+    hasSavedSshPassword.value &&
+    checkedSshUsername.value === savedSshUsername.value &&
+    form.ssh_password === '',
+)
+const sshCheckable = computed(
+  () =>
+    Boolean(checkedAddress.value && checkedSshUsername.value) &&
+    (form.ssh_password.length > 0 || sshPasswordReusable.value),
 )
 
 const availabilityPhase = computed<AvailabilityPhase>(() => {
@@ -131,6 +171,48 @@ const snmpPasswordHint = computed(() =>
     : 'Один пароль используется для аутентификации и шифрования. Минимум 8 символов.',
 )
 
+const sshAvailabilityPhase = computed<SshAvailabilityPhase>(() => {
+  if (!sshCheckable.value) return 'idle'
+  if (sshAvailabilityError.value) return 'error'
+  if (!sshAvailability.value) return 'checking'
+  return sshAvailability.value.available ? 'available' : 'unavailable'
+})
+
+const sshIdleText = computed(() => {
+  if (!checkedAddress.value) return 'Укажите адрес роутера, чтобы проверить SSH-доступ.'
+  if (!checkedSshUsername.value) return 'Укажите логин SSH, чтобы проверить SSH-доступ.'
+  return 'Введите пароль SSH, чтобы проверить SSH-доступ.'
+})
+
+const sshAvailabilityText = computed(() => {
+  if (sshAvailabilityPhase.value === 'idle') return sshIdleText.value
+  if (sshAvailabilityPhase.value === 'checking') return 'Проверяем SSH-доступ к роутеру…'
+  if (sshAvailabilityPhase.value === 'error') {
+    return sshAvailabilityError.value || 'Не удалось проверить SSH-доступ.'
+  }
+
+  const status = sshAvailability.value
+  if (!status) return 'Проверяем SSH-доступ к роутеру…'
+  if (status.available) {
+    const address = status.router_address || checkedAddress.value
+    const username = status.ssh_username || checkedSshUsername.value
+    return `SSH-доступ доступен: ${address}, пользователь ${username}.`
+  }
+  if (status.reason === 'authentication_failed') {
+    return 'SSH-доступ недоступен: проверьте логин и пароль.'
+  }
+  if (status.reason === 'timeout' || status.reason === 'unreachable') {
+    return 'SSH-доступ недоступен: адрес не отвечает.'
+  }
+  return 'SSH-доступ недоступен: ошибка проверки.'
+})
+
+const sshPasswordHint = computed(() =>
+  sshPasswordReusable.value
+    ? 'Пароль сохранён. Оставьте поле пустым, чтобы не менять его.'
+    : 'Пароль используется только для проверки SSH-доступа к роутеру.',
+)
+
 let isMounted = true
 let activeRequest: AbortController | null = null
 
@@ -141,6 +223,7 @@ watch(
     generalError.value = ''
     scheduleAvailabilityCheck()
     scheduleSnmpAvailabilityCheck()
+    scheduleSshAvailabilityCheck()
   },
 )
 
@@ -162,6 +245,24 @@ watch(
   },
 )
 
+watch(
+  () => form.ssh_username,
+  () => {
+    sshUsernameError.value = ''
+    generalError.value = ''
+    scheduleSshAvailabilityCheck()
+  },
+)
+
+watch(
+  () => form.ssh_password,
+  () => {
+    sshPasswordError.value = ''
+    generalError.value = ''
+    scheduleSshAvailabilityCheck()
+  },
+)
+
 function focusAddress(): void {
   void nextTick(() => document.getElementById('router-address')?.focus())
 }
@@ -172,6 +273,14 @@ function focusSnmpUsername(): void {
 
 function focusSnmpPassword(): void {
   void nextTick(() => document.getElementById('router-snmp-password')?.focus())
+}
+
+function focusSshUsername(): void {
+  void nextTick(() => document.getElementById('router-ssh-username')?.focus())
+}
+
+function focusSshPassword(): void {
+  void nextTick(() => document.getElementById('router-ssh-password')?.focus())
 }
 
 function cancelAvailabilityCheck(): void {
@@ -300,10 +409,84 @@ async function checkSnmpAvailability(): Promise<void> {
   }
 }
 
+function cancelSshAvailabilityCheck(): void {
+  sshAvailabilitySequence += 1
+  sshAvailabilityAbort?.abort()
+  sshAvailabilityAbort = null
+  if (sshAvailabilityDebounce !== undefined) {
+    window.clearTimeout(sshAvailabilityDebounce)
+    sshAvailabilityDebounce = undefined
+  }
+}
+
+function scheduleSshAvailabilityCheck(): void {
+  cancelSshAvailabilityCheck()
+  sshAvailability.value = null
+  sshAvailabilityError.value = ''
+  sshAvailabilityRejected = false
+  if (loading.value || !sshCheckable.value) return
+
+  sshAvailabilityDebounce = window.setTimeout(() => {
+    sshAvailabilityDebounce = undefined
+    void checkSshAvailability()
+  }, ROUTER_AVAILABILITY_DEBOUNCE_MS)
+}
+
+async function checkSshAvailability(): Promise<void> {
+  const address = checkedAddress.value
+  const username = checkedSshUsername.value
+  const password = form.ssh_password
+  if (
+    !isMounted ||
+    loading.value ||
+    saving.value ||
+    !address ||
+    !username ||
+    (!password && !sshPasswordReusable.value) ||
+    sshAvailabilityRejected
+  ) {
+    return
+  }
+
+  sshAvailabilityAbort?.abort()
+  const controller = new AbortController()
+  const sequence = ++sshAvailabilitySequence
+  sshAvailabilityAbort = controller
+
+  try {
+    const status = await apiRequest<SshAvailability>('/settings/router/ssh-availability/', {
+      method: 'POST',
+      body: {
+        address,
+        ssh_username: username,
+        ...(password ? { ssh_password: password } : {}),
+      },
+      signal: controller.signal,
+    })
+    if (!isMounted || sequence !== sshAvailabilitySequence || controller.signal.aborted) return
+    sshAvailability.value = status
+    sshAvailabilityError.value = ''
+    sshAvailabilityRejected = false
+  } catch (error) {
+    if (!isMounted || sequence !== sshAvailabilitySequence || controller.signal.aborted) return
+    sshAvailability.value = null
+    const fields = fieldErrors(error)
+    sshAvailabilityError.value =
+      fields.address ??
+      fields.ssh_username ??
+      fields.ssh_password ??
+      errorMessage(error, 'Не удалось проверить SSH-доступ.')
+    sshAvailabilityRejected = Boolean(fields.address || fields.ssh_username || fields.ssh_password)
+  } finally {
+    if (sshAvailabilityAbort === controller) sshAvailabilityAbort = null
+  }
+}
+
 function handleAvailabilityVisibilityChange(): void {
   if (document.visibilityState === 'visible' && !saving.value) {
     void checkAvailability()
     void checkSnmpAvailability()
+    void checkSshAvailability()
   }
 }
 
@@ -311,12 +494,16 @@ async function load(): Promise<void> {
   activeRequest?.abort()
   cancelAvailabilityCheck()
   cancelSnmpAvailabilityCheck()
+  cancelSshAvailabilityCheck()
   availability.value = null
   availabilityError.value = ''
   availabilityRejected = false
   snmpAvailability.value = null
   snmpAvailabilityError.value = ''
   snmpAvailabilityRejected = false
+  sshAvailability.value = null
+  sshAvailabilityError.value = ''
+  sshAvailabilityRejected = false
   const controller = new AbortController()
   activeRequest = controller
   loading.value = true
@@ -325,6 +512,8 @@ async function load(): Promise<void> {
   addressError.value = ''
   snmpUsernameError.value = ''
   snmpPasswordError.value = ''
+  sshUsernameError.value = ''
+  sshPasswordError.value = ''
 
   try {
     const response = await apiRequest<RouterSettingsResponse>('/settings/router/', {
@@ -333,10 +522,14 @@ async function load(): Promise<void> {
     if (!isMounted || controller.signal.aborted) return
     savedAddress.value = response.router.address
     savedSnmpUsername.value = response.router.snmp_username
+    savedSshUsername.value = response.router.ssh_username
     form.address = response.router.address
     form.snmp_username = response.router.snmp_username
     form.snmp_password = ''
     showSnmpPassword.value = false
+    form.ssh_username = response.router.ssh_username
+    form.ssh_password = ''
+    showSshPassword.value = false
   } catch (error) {
     if (!isMounted || controller.signal.aborted) return
     loadError.value = errorMessage(error, 'Не удалось загрузить настройки роутера.')
@@ -346,6 +539,7 @@ async function load(): Promise<void> {
       if (!loadError.value) {
         scheduleAvailabilityCheck()
         scheduleSnmpAvailabilityCheck()
+        scheduleSshAvailabilityCheck()
       }
     }
   }
@@ -356,9 +550,14 @@ function resetForm(): void {
   form.snmp_username = savedSnmpUsername.value
   form.snmp_password = ''
   showSnmpPassword.value = false
+  form.ssh_username = savedSshUsername.value
+  form.ssh_password = ''
+  showSshPassword.value = false
   addressError.value = ''
   snmpUsernameError.value = ''
   snmpPasswordError.value = ''
+  sshUsernameError.value = ''
+  sshPasswordError.value = ''
   generalError.value = ''
   focusAddress()
 }
@@ -368,6 +567,8 @@ async function save(): Promise<void> {
   addressError.value = ''
   snmpUsernameError.value = ''
   snmpPasswordError.value = ''
+  sshUsernameError.value = ''
+  sshPasswordError.value = ''
   generalError.value = ''
 
   const address = form.address.trim()
@@ -407,12 +608,55 @@ async function save(): Promise<void> {
     return
   }
 
-  const payload: { address: string; snmp_username: string; snmp_password?: string } = {
+  const sshUsername = form.ssh_username.trim()
+  const sshPassword = form.ssh_password
+  let sshUsernameInvalid = false
+  let sshPasswordInvalid = false
+
+  if (!sshUsername && sshPassword) {
+    sshUsernameError.value = 'Укажите логин SSH.'
+    sshUsernameInvalid = true
+  } else if (sshUsername.length > 64) {
+    sshUsernameError.value = 'Логин SSH не должен превышать 64 символа.'
+    sshUsernameInvalid = true
+  } else if (sshUsername && /\s/.test(sshUsername)) {
+    sshUsernameError.value = 'Логин SSH не должен содержать пробелы.'
+    sshUsernameInvalid = true
+  }
+
+  if (
+    sshUsername &&
+    !sshPassword &&
+    !(hasSavedSshPassword.value && sshUsername === savedSshUsername.value)
+  ) {
+    sshPasswordError.value = 'Укажите пароль SSH.'
+    sshPasswordInvalid = true
+  } else if (sshPassword.length > 128) {
+    sshPasswordError.value = 'Пароль SSH не должен превышать 128 символов.'
+    sshPasswordInvalid = true
+  }
+
+  if (sshUsernameInvalid || sshPasswordInvalid) {
+    if (sshUsernameInvalid) focusSshUsername()
+    else focusSshPassword()
+    return
+  }
+
+  const payload: {
+    address: string
+    snmp_username: string
+    snmp_password?: string
+    ssh_username: string
+    ssh_password?: string
+  } = {
     address,
     snmp_username: snmpUsername,
+    ssh_username: sshUsername,
   }
   if (snmpPassword) payload.snmp_password = snmpPassword
   else if (!snmpUsername) payload.snmp_password = ''
+  if (sshPassword) payload.ssh_password = sshPassword
+  else if (!sshUsername) payload.ssh_password = ''
 
   saving.value = true
   let saved = false
@@ -424,10 +668,14 @@ async function save(): Promise<void> {
     if (!isMounted) return
     savedAddress.value = response.router.address
     savedSnmpUsername.value = response.router.snmp_username
+    savedSshUsername.value = response.router.ssh_username
     form.address = response.router.address
     form.snmp_username = response.router.snmp_username
     form.snmp_password = ''
     showSnmpPassword.value = false
+    form.ssh_username = response.router.ssh_username
+    form.ssh_password = ''
+    showSshPassword.value = false
     saved = true
     toast.success('Настройки роутера сохранены.')
   } catch (error) {
@@ -446,10 +694,20 @@ async function save(): Promise<void> {
       snmpPasswordError.value = fields.snmp_password
       handled = true
     }
+    if (fields.ssh_username) {
+      sshUsernameError.value = fields.ssh_username
+      handled = true
+    }
+    if (fields.ssh_password) {
+      sshPasswordError.value = fields.ssh_password
+      handled = true
+    }
     if (handled) {
       if (fields.address) focusAddress()
       else if (fields.snmp_username) focusSnmpUsername()
-      else focusSnmpPassword()
+      else if (fields.snmp_password) focusSnmpPassword()
+      else if (fields.ssh_username) focusSshUsername()
+      else focusSshPassword()
     } else {
       generalError.value = errorMessage(error, 'Не удалось сохранить настройки роутера.')
     }
@@ -459,6 +717,7 @@ async function save(): Promise<void> {
       if (saved) {
         scheduleAvailabilityCheck()
         scheduleSnmpAvailabilityCheck()
+        scheduleSshAvailabilityCheck()
       }
     }
   }
@@ -470,6 +729,7 @@ onMounted(() => {
     if (document.visibilityState !== 'visible' || saving.value) return
     if (!availabilityAbort) void checkAvailability()
     if (!snmpAvailabilityAbort) void checkSnmpAvailability()
+    if (!sshAvailabilityAbort) void checkSshAvailability()
   }, ROUTER_AVAILABILITY_POLL_MS)
   document.addEventListener('visibilitychange', handleAvailabilityVisibilityChange)
 })
@@ -479,6 +739,7 @@ onBeforeUnmount(() => {
   activeRequest?.abort()
   cancelAvailabilityCheck()
   cancelSnmpAvailabilityCheck()
+  cancelSshAvailabilityCheck()
   if (availabilityPoll !== undefined) window.clearInterval(availabilityPoll)
   document.removeEventListener('visibilitychange', handleAvailabilityVisibilityChange)
 })
@@ -489,7 +750,7 @@ onBeforeUnmount(() => {
     <PageHeader
       kicker="Настройки · Сеть"
       title="Роутер"
-      description="Укажите адрес ESR-3250 и параметры доступа к SNMP-серверу устройства."
+      description="Укажите адрес ESR-3250 и параметры доступа к устройству по SNMP и SSH."
     />
 
     <div class="router-layout">
@@ -504,7 +765,7 @@ onBeforeUnmount(() => {
           </span>
           <div class="card-heading">
             <h2 id="router-card-title">Параметры подключения</h2>
-            <p>Адрес роутера и учётные данные для безопасного доступа по SNMPv3.</p>
+            <p>Адрес роутера и учётные данные для доступа по SNMPv3 и SSH.</p>
           </div>
         </header>
 
@@ -669,6 +930,116 @@ onBeforeUnmount(() => {
               ></span>
               <span v-else class="snmp-status-dot" aria-hidden="true"></span>
               <p>{{ snmpAvailabilityText }}</p>
+            </div>
+          </section>
+
+          <section class="ssh-block" aria-labelledby="router-ssh-title">
+            <header class="ssh-header">
+              <span class="ssh-icon" aria-hidden="true">
+                <AppIcon name="terminal" :size="18" />
+              </span>
+              <div>
+                <h3 id="router-ssh-title">Административная учётная запись</h3>
+                <p>Проверка SSH-доступа к командной строке роутера</p>
+              </div>
+            </header>
+
+            <div class="ssh-fields">
+              <div class="field">
+                <label class="field-label" for="router-ssh-username">Логин</label>
+                <input
+                  id="router-ssh-username"
+                  v-model="form.ssh_username"
+                  class="input"
+                  type="text"
+                  name="ssh_username"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  maxlength="64"
+                  placeholder="Например, admin"
+                  :disabled="saving"
+                  :aria-invalid="sshUsernameError ? 'true' : undefined"
+                  :aria-describedby="
+                    sshUsernameError ? 'router-ssh-username-error' : 'router-ssh-username-hint'
+                  "
+                />
+                <p
+                  v-if="sshUsernameError"
+                  id="router-ssh-username-error"
+                  class="field-error"
+                  role="alert"
+                >
+                  <AppIcon name="alert-circle" :size="15" />
+                  <span>{{ sshUsernameError }}</span>
+                </p>
+                <p v-else id="router-ssh-username-hint" class="field-hint">
+                  Логин административной учётной записи роутера.
+                </p>
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="router-ssh-password">Пароль</label>
+                <div class="password-input">
+                  <input
+                    id="router-ssh-password"
+                    v-model="form.ssh_password"
+                    class="input"
+                    :type="showSshPassword ? 'text' : 'password'"
+                    name="ssh_password"
+                    autocomplete="new-password"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    maxlength="128"
+                    :placeholder="
+                      sshPasswordReusable ? 'Сохранённый пароль не отображается' : 'Введите пароль'
+                    "
+                    :disabled="saving"
+                    :aria-invalid="sshPasswordError ? 'true' : undefined"
+                    :aria-describedby="
+                      sshPasswordError ? 'router-ssh-password-error' : 'router-ssh-password-hint'
+                    "
+                  />
+                  <button
+                    type="button"
+                    class="password-toggle"
+                    :aria-label="showSshPassword ? 'Скрыть пароль SSH' : 'Показать пароль SSH'"
+                    :aria-pressed="showSshPassword"
+                    :disabled="saving"
+                    @click="showSshPassword = !showSshPassword"
+                  >
+                    <AppIcon :name="showSshPassword ? 'eye-off' : 'eye'" :size="18" />
+                  </button>
+                </div>
+                <p
+                  v-if="sshPasswordError"
+                  id="router-ssh-password-error"
+                  class="field-error"
+                  role="alert"
+                >
+                  <AppIcon name="alert-circle" :size="15" />
+                  <span>{{ sshPasswordError }}</span>
+                </p>
+                <p v-else id="router-ssh-password-hint" class="field-hint">
+                  {{ sshPasswordHint }}
+                </p>
+              </div>
+            </div>
+
+            <div
+              class="ssh-status"
+              :class="`is-${sshAvailabilityPhase}`"
+              :data-state="sshAvailabilityPhase"
+              role="status"
+              aria-live="polite"
+            >
+              <span
+                v-if="sshAvailabilityPhase === 'checking'"
+                class="spinner router-status-spinner"
+                aria-hidden="true"
+              ></span>
+              <span v-else class="ssh-status-dot" aria-hidden="true"></span>
+              <p>{{ sshAvailabilityText }}</p>
             </div>
           </section>
 
@@ -1066,6 +1437,102 @@ onBeforeUnmount(() => {
   color: var(--danger-text);
 }
 
+.ssh-block {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.ssh-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.ssh-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid var(--accent-border);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.ssh-header h3 {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.ssh-header p {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ssh-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.ssh-fields .field {
+  min-width: 0;
+}
+
+.ssh-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding-top: 15px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.ssh-status p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ssh-status-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.ssh-status.is-available .ssh-status-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px var(--success-soft);
+}
+
+.ssh-status.is-unavailable .ssh-status-dot,
+.ssh-status.is-error .ssh-status-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
+.ssh-status.is-error p {
+  color: var(--danger-text);
+}
+
 .action-buttons {
   display: flex;
   align-items: center;
@@ -1097,7 +1564,18 @@ onBeforeUnmount(() => {
     border-radius: 14px;
   }
 
+  .ssh-block {
+    gap: 15px;
+    padding: 16px;
+    border-radius: 14px;
+  }
+
   .snmp-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .ssh-fields {
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
   }
