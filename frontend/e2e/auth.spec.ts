@@ -264,6 +264,8 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(page.locator('.current-user')).toContainText('root')
     await expect(sidebar).not.toContainText('Этап 1')
     await expect(page.locator('.sidebar-version')).toHaveCount(0)
+    await expect(sidebar.locator('.sidebar-nav')).not.toContainText('Разделы')
+    await expect(sidebar.locator('.nav-caption')).toHaveCount(0)
     await expect(page.locator('body')).not.toContainText(/суперадмин/i)
 
     // В верхней панели пользователь слева, кнопка выхода — справа.

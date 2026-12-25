@@ -99,7 +99,6 @@ function handleSettingsClick(): void {
     </div>
 
     <nav class="sidebar-nav" aria-label="Разделы">
-      <p class="nav-caption">Разделы</p>
       <ul class="nav-list">
         <li v-for="item in visibleSections" :key="item.name">
           <RouterLink
@@ -292,18 +291,6 @@ function handleSettingsClick(): void {
   overflow-x: hidden;
 }
 
-.nav-caption {
-  height: 22px;
-  margin: 4px 10px 9px;
-  color: var(--sidebar-muted);
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.11em;
-  line-height: 22px;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
 .nav-list {
   display: flex;
   flex-direction: column;
@@ -493,7 +480,6 @@ function handleSettingsClick(): void {
 
 .sidebar.is-collapsed .brand-copy,
 .sidebar.is-collapsed .nav-label,
-.sidebar.is-collapsed .nav-caption,
 .sidebar.is-collapsed .nav-chevron,
 .sidebar.is-collapsed .submenu,
 .sidebar.is-collapsed .theme-switch {
@@ -503,13 +489,6 @@ function handleSettingsClick(): void {
 .sidebar.is-collapsed .sidebar-nav {
   padding-left: 12px;
   padding-right: 12px;
-}
-
-.sidebar.is-collapsed .nav-caption {
-  height: 12px;
-  margin: 0 0 8px;
-  border-bottom: 1px solid var(--sidebar-border);
-  line-height: 0;
 }
 
 .sidebar.is-collapsed .nav-item {
@@ -554,14 +533,6 @@ function handleSettingsClick(): void {
   .sidebar.is-collapsed .nav-chevron,
   .sidebar.is-collapsed .theme-switch {
     display: initial;
-  }
-
-  .sidebar.is-collapsed .nav-caption {
-    display: block;
-    height: 22px;
-    margin: 4px 10px 9px;
-    border-bottom: none;
-    line-height: 22px;
   }
 
   .sidebar.is-collapsed .sidebar-nav {
