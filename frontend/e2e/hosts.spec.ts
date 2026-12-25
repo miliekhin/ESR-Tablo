@@ -108,6 +108,13 @@ const LATENCY_RANGE_SECONDS: Record<string, number> = {
   '7d': 7 * 24 * 60 * 60,
 }
 
+const LATENCY_RANGE_SCALE: Record<string, number> = {
+  '1h': 1,
+  '6h': 2,
+  '24h': 0.5,
+  '7d': 3,
+}
+
 function buildLatencyPayload(hostId: number, range: string) {
   const now = Date.now()
   const rangeSeconds = LATENCY_RANGE_SECONDS[range] ?? 3600
@@ -122,9 +129,10 @@ function buildLatencyPayload(hostId: number, range: string) {
         : UP_HOST
   const empty = latencyMode === 'empty' || (mode === 'new-host' && hostId === 102)
   const hasFailure = !empty && range !== '6h'
+  const rangeScale = LATENCY_RANGE_SCALE[range] ?? 1
   const rawPoints = Array.from({ length: 12 }, (_, index) => {
     const isDown = hasFailure && index === 7
-    const response = isDown ? null : 40 + index
+    const response = isDown ? null : Math.round((40 + index) * rangeScale * 100) / 100
     return {
       t: iso(now - (11 - index) * stepSeconds * 1000),
       response_ms: empty || isDown ? null : response,
@@ -417,6 +425,8 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect.poll(() => latencyRequests.at(-1)).toBe('101:1h')
     await expect(panel.locator('canvas')).toBeVisible()
     await expect(panel.locator('.latency-plot')).toHaveCSS('height', '138px')
+    const chartWrap = panel.locator('.latency-chart-wrap')
+    await expect(chartWrap).toHaveAttribute('data-y-axis-max', '76.5')
 
     const zoomIn = panel.getByRole('button', { name: 'Приблизить график по времени' })
     const zoomOut = panel.getByRole('button', { name: 'Отдалить график по времени' })
@@ -439,6 +449,10 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(panel.locator('canvas')).toBeVisible()
     await expect(panel.locator('.latency-stats')).toContainText('14')
     await expect(panel.locator('.latency-chart-wrap')).not.toHaveClass(/is-refreshing/)
+    await expect(panel.locator('.latency-chart-wrap')).toHaveAttribute(
+      'data-y-axis-max',
+      '38.25',
+    )
     await expect(panel).toHaveCSS('opacity', '1')
 
     const beforeRefresh = latencyRequests.length
@@ -472,6 +486,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     const chartWrap = panel.locator('.latency-chart-wrap')
     await expect(panel.locator('canvas')).toBeVisible()
     await expect(chartWrap).not.toHaveClass(/is-refreshing/)
+    await expect(chartWrap).toHaveAttribute('data-y-axis-max', '76.5')
     await expect(panel.locator('.latency-stats')).toContainText('неуспешных: 1')
 
     const initialBox = await panel.boundingBox()
@@ -501,6 +516,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     ).toBe(true)
 
     await expect(chartWrap).not.toHaveClass(/is-refreshing/)
+    await expect(chartWrap).toHaveAttribute('data-y-axis-max', '153')
     await expect(panel).toHaveAttribute('aria-busy', 'false')
     await expect(panel.locator('canvas')).toBeVisible()
     await expect(panel.locator('.latency-stats')).toContainText('13')

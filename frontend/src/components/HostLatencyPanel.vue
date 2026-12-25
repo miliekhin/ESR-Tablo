@@ -23,6 +23,7 @@ import type {
 } from '../types'
 import {
   METRICS_RANGES,
+  calculateLatencyAxisMax,
   formatDayTime,
   formatFullDateTime,
   formatTick,
@@ -57,12 +58,22 @@ const valueFormatter = new Intl.NumberFormat('ru-RU', {
   maximumFractionDigits: 2,
 })
 
+const latencyAxisTickFormatter = new Intl.NumberFormat('ru-RU', {
+  maximumFractionDigits: 3,
+})
+
 const rangeTitle = computed(
   () =>
     METRICS_RANGES.find((option) => option.key === selectedRange.value)?.title ?? '',
 )
 const hasChartData = computed(() => (payload.value?.summary.checks ?? 0) > 0)
 const hasFailedChecks = computed(() => (payload.value?.summary.failed_checks ?? 0) > 0)
+const latencyAxisMax = computed(() => {
+  const values = (payload.value?.points ?? [])
+    .map((point) => point.response_ms)
+    .filter((value): value is number => value !== null && Number.isFinite(value))
+  return calculateLatencyAxisMax(values.length ? Math.max(...values) : null)
+})
 const updatedLabel = computed(() =>
   payload.value ? formatDayTime(payload.value.generated_at) : '',
 )
@@ -135,6 +146,7 @@ function renderChart(restoreZoom?: ZoomWindow | null): void {
     .map((point) => point.response_ms)
     .filter((value): value is number => value !== null)
   const maxResponse = responseValues.length ? Math.max(...responseValues) : 0
+  const yAxisMax = calculateLatencyAxisMax(maxResponse)
   const showResponsePoints = current.summary.successful_checks <= 24
 
   const datasets: ChartDataset<'line', ChartPoint[]>[] = [
@@ -271,16 +283,18 @@ function renderChart(restoreZoom?: ZoomWindow | null): void {
       },
       y: {
         type: 'linear',
+        min: 0,
+        max: yAxisMax,
         beginAtZero: true,
-        suggestedMax: Math.max(100, Math.ceil(maxResponse * 1.2)),
-        grace: '8%',
+        grace: 0,
         border: { display: false },
         grid: { color: withAlpha(borderColor, 0.72), drawTicks: false },
         ticks: {
           color: textColor,
           padding: 9,
           font: { family: fontFamily, size: 10.5, weight: 500 },
-          callback: (value) => `${value} мс`,
+          callback: (value) =>
+            `${latencyAxisTickFormatter.format(Number(value))} мс`,
         },
       },
     },
@@ -518,7 +532,12 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="latency-plot">
-        <div v-if="hasChartData" class="latency-chart-wrap" :class="{ 'is-refreshing': loading }">
+        <div
+          v-if="hasChartData"
+          class="latency-chart-wrap"
+          :class="{ 'is-refreshing': loading }"
+          :data-y-axis-max="latencyAxisMax"
+        >
           <canvas ref="canvas" role="img" :aria-label="chartAriaLabel"></canvas>
         </div>
         <div v-else class="latency-no-data" role="status">

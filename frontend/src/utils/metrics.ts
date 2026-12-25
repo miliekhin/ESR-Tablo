@@ -7,6 +7,25 @@ export const METRICS_RANGES: ReadonlyArray<{ key: MetricsRange; label: string; t
   { key: '7d', label: '7 дней', title: 'за последние 7 дней' },
 ]
 
+/** Доля высоты шкалы графика задержки, которую занимает максимальное значение. */
+export const LATENCY_MAX_SCALE_FRACTION = 2 / 3
+
+/** Минимальный верх шкалы, если в периоде нет успешных измерений задержки. */
+export const LATENCY_FALLBACK_AXIS_MAX_MS = 3
+
+/** Верх вертикальной шкалы, при котором максимум графика находится на 2/3 высоты. */
+export function calculateLatencyAxisMax(maxLatencyMs: number | null | undefined): number {
+  if (
+    maxLatencyMs === null ||
+    maxLatencyMs === undefined ||
+    !Number.isFinite(maxLatencyMs) ||
+    maxLatencyMs <= 0
+  ) {
+    return LATENCY_FALLBACK_AXIS_MAX_MS
+  }
+  return Number((maxLatencyMs / LATENCY_MAX_SCALE_FRACTION).toPrecision(12))
+}
+
 const numberFormatter = new Intl.NumberFormat('ru-RU', {
   minimumFractionDigits: 1,
   maximumFractionDigits: 1,
