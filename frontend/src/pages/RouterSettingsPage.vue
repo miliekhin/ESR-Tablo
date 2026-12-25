@@ -16,7 +16,9 @@ const toast = useToastStore()
 
 const savedAddress = ref('')
 const savedSnmpUsername = ref('')
+const savedSnmpPassword = ref('')
 const savedSshUsername = ref('')
+const savedSshPassword = ref('')
 const form = reactive({
   address: '',
   snmp_username: '',
@@ -38,6 +40,7 @@ const showSshPassword = ref(false)
 
 const ROUTER_AVAILABILITY_POLL_MS = 3000
 const ROUTER_AVAILABILITY_DEBOUNCE_MS = 450
+const ACCESS_CHECK_IDLE_TEXT = 'После ввода данных будет выполнена проверка доступа'
 
 const availability = ref<RouterAvailability | null>(null)
 const availabilityError = ref('')
@@ -69,39 +72,25 @@ const dirty = computed(
   () =>
     form.address.trim() !== savedAddress.value ||
     form.snmp_username.trim() !== savedSnmpUsername.value ||
-    form.snmp_password !== '' ||
+    form.snmp_password !== savedSnmpPassword.value ||
     form.ssh_username.trim() !== savedSshUsername.value ||
-    form.ssh_password !== '',
+    form.ssh_password !== savedSshPassword.value,
 )
 const hasSavedSettings = computed(() =>
   Boolean(savedAddress.value || savedSnmpUsername.value || savedSshUsername.value),
 )
-const hasSavedSnmpPassword = computed(() => Boolean(savedSnmpUsername.value))
-const hasSavedSshPassword = computed(() => Boolean(savedSshUsername.value))
 const checkedAddress = computed(() => form.address.trim())
 const checkedSnmpUsername = computed(() => form.snmp_username.trim())
 const checkedSshUsername = computed(() => form.ssh_username.trim())
-const snmpPasswordReusable = computed(
-  () =>
-    hasSavedSnmpPassword.value &&
-    checkedSnmpUsername.value === savedSnmpUsername.value &&
-    form.snmp_password === '',
-)
 const snmpCheckable = computed(
   () =>
     Boolean(checkedAddress.value && checkedSnmpUsername.value) &&
-    (form.snmp_password.length >= 8 || snmpPasswordReusable.value),
-)
-const sshPasswordReusable = computed(
-  () =>
-    hasSavedSshPassword.value &&
-    checkedSshUsername.value === savedSshUsername.value &&
-    form.ssh_password === '',
+    form.snmp_password.length >= 8,
 )
 const sshCheckable = computed(
   () =>
     Boolean(checkedAddress.value && checkedSshUsername.value) &&
-    (form.ssh_password.length > 0 || sshPasswordReusable.value),
+    form.ssh_password.length > 0,
 )
 
 const availabilityPhase = computed<AvailabilityPhase>(() => {
@@ -136,14 +125,9 @@ const snmpAvailabilityPhase = computed<SnmpAvailabilityPhase>(() => {
   return snmpAvailability.value.available ? 'available' : 'unavailable'
 })
 
-const snmpIdleText = computed(() => {
-  if (!checkedAddress.value) return 'Укажите адрес роутера, чтобы проверить SNMP-сервер.'
-  if (!checkedSnmpUsername.value) return 'Укажите логин SNMP, чтобы проверить SNMP-сервер.'
-  return 'Введите пароль SNMP, чтобы проверить SNMP-сервер.'
-})
-
 const snmpAvailabilityText = computed(() => {
-  if (snmpAvailabilityPhase.value === 'idle') return snmpIdleText.value
+  if (!form.address.trim()) return 'Укажите адрес роутера, чтобы проверить SNMP-сервер.'
+  if (snmpAvailabilityPhase.value === 'idle') return ACCESS_CHECK_IDLE_TEXT
   if (snmpAvailabilityPhase.value === 'checking') return 'Проверяем SNMP-сервер…'
   if (snmpAvailabilityPhase.value === 'error') {
     return snmpAvailabilityError.value || 'Не удалось проверить SNMP-сервер.'
@@ -165,11 +149,7 @@ const snmpAvailabilityText = computed(() => {
   return 'SNMP-сервер недоступен: ошибка проверки.'
 })
 
-const snmpPasswordHint = computed(() =>
-  snmpPasswordReusable.value
-    ? 'Пароль сохранён. Оставьте поле пустым, чтобы не менять его.'
-    : 'Один пароль используется для аутентификации и шифрования. Минимум 8 символов.',
-)
+const snmpPasswordHint = 'Один пароль используется для аутентификации и шифрования.'
 
 const sshAvailabilityPhase = computed<SshAvailabilityPhase>(() => {
   if (!sshCheckable.value) return 'idle'
@@ -178,14 +158,9 @@ const sshAvailabilityPhase = computed<SshAvailabilityPhase>(() => {
   return sshAvailability.value.available ? 'available' : 'unavailable'
 })
 
-const sshIdleText = computed(() => {
-  if (!checkedAddress.value) return 'Укажите адрес роутера, чтобы проверить SSH-доступ.'
-  if (!checkedSshUsername.value) return 'Укажите логин SSH, чтобы проверить SSH-доступ.'
-  return 'Введите пароль SSH, чтобы проверить SSH-доступ.'
-})
-
 const sshAvailabilityText = computed(() => {
-  if (sshAvailabilityPhase.value === 'idle') return sshIdleText.value
+  if (!form.address.trim()) return 'Укажите адрес роутера, чтобы проверить SSH-доступ.'
+  if (sshAvailabilityPhase.value === 'idle') return ACCESS_CHECK_IDLE_TEXT
   if (sshAvailabilityPhase.value === 'checking') return 'Проверяем SSH-доступ к роутеру…'
   if (sshAvailabilityPhase.value === 'error') {
     return sshAvailabilityError.value || 'Не удалось проверить SSH-доступ.'
@@ -196,7 +171,7 @@ const sshAvailabilityText = computed(() => {
   if (status.available) {
     const address = status.router_address || checkedAddress.value
     const username = status.ssh_username || checkedSshUsername.value
-    return `SSH-доступ доступен: ${address}, пользователь ${username}.`
+    return `SSH-доступ предоставлен: ${address}, пользователь ${username}.`
   }
   if (status.reason === 'authentication_failed') {
     return 'SSH-доступ недоступен: проверьте логин и пароль.'
@@ -207,11 +182,7 @@ const sshAvailabilityText = computed(() => {
   return 'SSH-доступ недоступен: ошибка проверки.'
 })
 
-const sshPasswordHint = computed(() =>
-  sshPasswordReusable.value
-    ? 'Пароль сохранён. Оставьте поле пустым, чтобы не менять его.'
-    : 'Пароль используется только для проверки SSH-доступа к роутеру.',
-)
+const sshPasswordHint = 'Пароль используется только для проверки SSH-доступа к роутеру.'
 
 let isMounted = true
 let activeRequest: AbortController | null = null
@@ -369,7 +340,7 @@ async function checkSnmpAvailability(): Promise<void> {
     saving.value ||
     !address ||
     !username ||
-    (!password && !snmpPasswordReusable.value) ||
+    password.length < 8 ||
     snmpAvailabilityRejected
   ) {
     return
@@ -442,7 +413,7 @@ async function checkSshAvailability(): Promise<void> {
     saving.value ||
     !address ||
     !username ||
-    (!password && !sshPasswordReusable.value) ||
+    !password ||
     sshAvailabilityRejected
   ) {
     return
@@ -522,13 +493,15 @@ async function load(): Promise<void> {
     if (!isMounted || controller.signal.aborted) return
     savedAddress.value = response.router.address
     savedSnmpUsername.value = response.router.snmp_username
+    savedSnmpPassword.value = response.router.snmp_password ?? ''
     savedSshUsername.value = response.router.ssh_username
+    savedSshPassword.value = response.router.ssh_password ?? ''
     form.address = response.router.address
     form.snmp_username = response.router.snmp_username
-    form.snmp_password = ''
+    form.snmp_password = savedSnmpPassword.value
     showSnmpPassword.value = false
     form.ssh_username = response.router.ssh_username
-    form.ssh_password = ''
+    form.ssh_password = savedSshPassword.value
     showSshPassword.value = false
   } catch (error) {
     if (!isMounted || controller.signal.aborted) return
@@ -548,10 +521,10 @@ async function load(): Promise<void> {
 function resetForm(): void {
   form.address = savedAddress.value
   form.snmp_username = savedSnmpUsername.value
-  form.snmp_password = ''
+  form.snmp_password = savedSnmpPassword.value
   showSnmpPassword.value = false
   form.ssh_username = savedSshUsername.value
-  form.ssh_password = ''
+  form.ssh_password = savedSshPassword.value
   showSshPassword.value = false
   addressError.value = ''
   snmpUsernameError.value = ''
@@ -594,7 +567,7 @@ async function save(): Promise<void> {
     snmpUsernameInvalid = true
   }
 
-  if (snmpUsername && !snmpPassword && !(hasSavedSnmpPassword.value && snmpUsername === savedSnmpUsername.value)) {
+  if (snmpUsername && !snmpPassword) {
     snmpPasswordError.value = 'Укажите пароль SNMP.'
     snmpPasswordInvalid = true
   } else if (snmpPassword && snmpPassword.length < 8) {
@@ -624,11 +597,7 @@ async function save(): Promise<void> {
     sshUsernameInvalid = true
   }
 
-  if (
-    sshUsername &&
-    !sshPassword &&
-    !(hasSavedSshPassword.value && sshUsername === savedSshUsername.value)
-  ) {
+  if (sshUsername && !sshPassword) {
     sshPasswordError.value = 'Укажите пароль SSH.'
     sshPasswordInvalid = true
   } else if (sshPassword.length > 128) {
@@ -668,13 +637,15 @@ async function save(): Promise<void> {
     if (!isMounted) return
     savedAddress.value = response.router.address
     savedSnmpUsername.value = response.router.snmp_username
+    savedSnmpPassword.value = response.router.snmp_password ?? ''
     savedSshUsername.value = response.router.ssh_username
+    savedSshPassword.value = response.router.ssh_password ?? ''
     form.address = response.router.address
     form.snmp_username = response.router.snmp_username
-    form.snmp_password = ''
+    form.snmp_password = savedSnmpPassword.value
     showSnmpPassword.value = false
     form.ssh_username = response.router.ssh_username
-    form.ssh_password = ''
+    form.ssh_password = savedSshPassword.value
     showSshPassword.value = false
     saved = true
     toast.success('Настройки роутера сохранены.')
@@ -849,7 +820,7 @@ onBeforeUnmount(() => {
                   autocapitalize="off"
                   spellcheck="false"
                   maxlength="32"
-                  placeholder="Например, zabbix"
+                  placeholder="Введите логин"
                   :disabled="saving"
                   :aria-invalid="snmpUsernameError ? 'true' : undefined"
                   :aria-describedby="snmpUsernameError ? 'router-snmp-username-error' : undefined"
@@ -879,11 +850,7 @@ onBeforeUnmount(() => {
                     autocapitalize="off"
                     spellcheck="false"
                     maxlength="128"
-                    :placeholder="
-                      snmpPasswordReusable
-                        ? 'Сохранённый пароль не отображается'
-                        : 'Не менее 8 символов'
-                    "
+                    placeholder="Введите пароль"
                     :disabled="saving"
                     :aria-invalid="snmpPasswordError ? 'true' : undefined"
                     :aria-describedby="
@@ -957,7 +924,7 @@ onBeforeUnmount(() => {
                   autocapitalize="off"
                   spellcheck="false"
                   maxlength="64"
-                  placeholder="Например, admin"
+                  placeholder="Введите логин"
                   :disabled="saving"
                   :aria-invalid="sshUsernameError ? 'true' : undefined"
                   :aria-describedby="
@@ -991,9 +958,7 @@ onBeforeUnmount(() => {
                     autocapitalize="off"
                     spellcheck="false"
                     maxlength="128"
-                    :placeholder="
-                      sshPasswordReusable ? 'Сохранённый пароль не отображается' : 'Введите пароль'
-                    "
+                    placeholder="Введите пароль"
                     :disabled="saving"
                     :aria-invalid="sshPasswordError ? 'true' : undefined"
                     :aria-describedby="

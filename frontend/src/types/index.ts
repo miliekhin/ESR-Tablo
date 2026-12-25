@@ -49,7 +49,9 @@ export interface UsersQuery {
 export interface RouterSettings {
   address: string
   snmp_username: string
+  snmp_password: string
   ssh_username: string
+  ssh_password: string
   updated_at: string
 }
 

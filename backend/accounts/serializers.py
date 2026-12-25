@@ -329,7 +329,6 @@ class RouterSettingsSerializer(serializers.ModelSerializer):
         trim_whitespace=False,
         allow_blank=True,
         required=False,
-        write_only=True,
         style={"input_type": "password"},
         error_messages={
             "max_length": SNMP_PASSWORD_MAX_ERROR,
@@ -349,7 +348,6 @@ class RouterSettingsSerializer(serializers.ModelSerializer):
         trim_whitespace=False,
         allow_blank=True,
         required=False,
-        write_only=True,
         style={"input_type": "password"},
         error_messages={
             "max_length": SSH_PASSWORD_MAX_ERROR,
@@ -501,8 +499,8 @@ class SnmpAvailabilitySerializer(serializers.Serializer):
                 and existing.snmp_username == username
                 and existing.snmp_password_encrypted
             ):
-                # Пароль не возвращается API. Для повторной проверки уже
-                # сохранённых учётных данных используем его на backend.
+                # Клиент может не передавать пароль для уже сохранённого
+                # логина. Для повторной проверки используем его на backend.
                 attrs["snmp_password"] = existing.snmp_password
             else:
                 raise serializers.ValidationError(
@@ -570,8 +568,8 @@ class SshAvailabilitySerializer(serializers.Serializer):
                 and existing.ssh_username == username
                 and existing.ssh_password_encrypted
             ):
-                # Пароль не возвращается API. Для повторной проверки уже
-                # сохранённых учётных данных используем его на backend.
+                # Клиент может не передавать пароль для уже сохранённого
+                # логина. Для повторной проверки используем его на backend.
                 attrs["ssh_password"] = existing.ssh_password
             else:
                 raise serializers.ValidationError(

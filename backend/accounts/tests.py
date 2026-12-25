@@ -920,7 +920,7 @@ class RouterSettingsSnmpTests(ApiTestMixin, TestCase):
         payload.update(extra)
         return self.request("put", self.url, payload)
 
-    def test_snmp_settings_are_admin_only_and_password_is_write_only(self):
+    def test_snmp_settings_are_admin_only_and_password_is_visible_to_admin(self):
         self.assertEqual(self.client.get(self.url).status_code, 401)
         self.assertEqual(self.login(self.user.email, PASSWORD).status_code, 200)
         self.assertEqual(self.request("get", self.url).status_code, 403)
@@ -932,13 +932,12 @@ class RouterSettingsSnmpTests(ApiTestMixin, TestCase):
         payload = saved.json()["router"]
         self.assertEqual(payload["snmp_username"], "zabbix")
         self.assertEqual(payload["address"], "192.0.2.10")
-        self.assertNotIn("snmp_password", payload)
-        self.assertNotIn(self.snmp_password, saved.content.decode())
+        self.assertEqual(payload["snmp_password"], self.snmp_password)
+        self.assertNotIn("snmp_password_encrypted", payload)
 
         fetched = self.request("get", self.url)
         self.assertEqual(fetched.status_code, 200)
-        self.assertNotIn("snmp_password", fetched.json()["router"])
-        self.assertNotIn(self.snmp_password, fetched.content.decode())
+        self.assertEqual(fetched.json()["router"]["snmp_password"], self.snmp_password)
 
         row = RouterSettings.objects.get(pk=1)
         self.assertNotEqual(row.snmp_password_encrypted, self.snmp_password)
@@ -1022,7 +1021,7 @@ class RouterSettingsSnmpTests(ApiTestMixin, TestCase):
         row.refresh_from_db()
         self.assertEqual(row.snmp_username, "snmp-admin")
         self.assertEqual(row.snmp_password, self.snmp_password)
-        self.assertNotIn("snmp_password", renamed.json()["router"])
+        self.assertEqual(renamed.json()["router"]["snmp_password"], self.snmp_password)
 
         new_password = "N3w!SnmpPassword"
         password_only = self.request(
@@ -1371,7 +1370,7 @@ class RouterSettingsSshTests(ApiTestMixin, TestCase):
         payload.update(extra)
         return self.request("put", self.url, payload)
 
-    def test_ssh_settings_are_admin_only_and_password_is_write_only(self):
+    def test_ssh_settings_are_admin_only_and_password_is_visible_to_admin(self):
         self.assertEqual(self.client.get(self.url).status_code, 401)
         self.assertEqual(self.login(self.user.email, PASSWORD).status_code, 200)
         self.assertEqual(self.request("get", self.url).status_code, 403)
@@ -1383,19 +1382,80 @@ class RouterSettingsSshTests(ApiTestMixin, TestCase):
         payload = saved.json()["router"]
         self.assertEqual(payload["ssh_username"], "admin")
         self.assertEqual(payload["address"], "192.0.2.10")
-        self.assertNotIn("ssh_password", payload)
+        self.assertEqual(payload["ssh_password"], self.ssh_password)
         self.assertNotIn("ssh_password_encrypted", payload)
-        self.assertNotIn(self.ssh_password, saved.content.decode())
 
         fetched = self.request("get", self.url)
         self.assertEqual(fetched.status_code, 200)
-        self.assertNotIn("ssh_password", fetched.json()["router"])
-        self.assertNotIn(self.ssh_password, fetched.content.decode())
+        self.assertEqual(fetched.json()["router"]["ssh_password"], self.ssh_password)
 
         row = RouterSettings.objects.get(pk=1)
         self.assertNotEqual(row.ssh_password_encrypted, self.ssh_password)
         self.assertNotIn(self.ssh_password, row.ssh_password_encrypted)
         self.assertEqual(row.ssh_password, self.ssh_password)
+
+    def test_all_admins_and_root_see_the_same_shared_credentials(self):
+        self.login_admin()
+        saved = self.save_ssh(
+            snmp_username="zabbix",
+            snmp_password="S3cure!SnmpPass-27",
+        )
+        self.assertEqual(saved.status_code, 200, saved.content)
+
+        second_admin = self.make_user(
+            "second-admin@example.test",
+            "Борис Администратор",
+            role=User.Role.ADMIN,
+        )
+        second_client = Client(enforce_csrf_checks=True)
+        self.assertEqual(
+            self.login(second_admin.email, PASSWORD, client=second_client).status_code,
+            200,
+        )
+        root_client = Client(enforce_csrf_checks=True)
+        self.assertEqual(
+            self.login(settings.ROOT_USERNAME, settings.ROOT_PASSWORD, client=root_client).status_code,
+            200,
+        )
+
+        for client in (second_client, root_client):
+            with self.subTest(client=client):
+                fetched = self.request("get", self.url, client=client)
+                self.assertEqual(fetched.status_code, 200, fetched.content)
+                self.assertEqual(
+                    fetched.json()["router"],
+                    {
+                        "address": "192.0.2.10",
+                        "snmp_username": "zabbix",
+                        "snmp_password": "S3cure!SnmpPass-27",
+                        "ssh_username": "admin",
+                        "ssh_password": self.ssh_password,
+                        "updated_at": fetched.json()["router"]["updated_at"],
+                    },
+                )
+
+        changed = self.request(
+            "patch",
+            self.url,
+            {
+                "snmp_username": "zabbix-new",
+                "snmp_password": "An0ther!SnmpPass-27",
+                "ssh_username": "netadmin",
+                "ssh_password": "An0ther!SshPass-27",
+            },
+            client=second_client,
+        )
+        self.assertEqual(changed.status_code, 200, changed.content)
+
+        for client in (self.client, root_client):
+            with self.subTest(client=client):
+                refreshed = self.request("get", self.url, client=client)
+                self.assertEqual(refreshed.status_code, 200, refreshed.content)
+                router = refreshed.json()["router"]
+                self.assertEqual(router["snmp_username"], "zabbix-new")
+                self.assertEqual(router["snmp_password"], "An0ther!SnmpPass-27")
+                self.assertEqual(router["ssh_username"], "netadmin")
+                self.assertEqual(router["ssh_password"], "An0ther!SshPass-27")
 
     def test_ssh_settings_validation_and_csrf(self):
         self.login_admin()
@@ -1460,7 +1520,7 @@ class RouterSettingsSshTests(ApiTestMixin, TestCase):
         self.assertEqual(same.status_code, 200, same.content)
         row = RouterSettings.objects.get(pk=1)
         self.assertEqual(row.ssh_password, self.ssh_password)
-        self.assertNotIn("ssh_password", same.json()["router"])
+        self.assertEqual(same.json()["router"]["ssh_password"], self.ssh_password)
 
         renamed_without_password = self.request(
             "patch", self.url, {"ssh_username": "root"}
