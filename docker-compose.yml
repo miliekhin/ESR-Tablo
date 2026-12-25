@@ -85,6 +85,24 @@ services:
     networks:
       - tablo
 
+  hosts-collector:
+    build:
+      context: ./backend
+    command: ["python", "manage.py", "collect_host_checks"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    networks:
+      - tablo
+
 volumes:
   postgres_data:
     name: esr3250_tablo_postgres

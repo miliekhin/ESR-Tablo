@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "accounts.apps.AccountsConfig",
     "monitoring.apps.MonitoringConfig",
+    "hosts.apps.HostsConfig",
 ]
 
 MIDDLEWARE = [

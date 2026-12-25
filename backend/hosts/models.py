@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+from django.db import models
+from django.utils import timezone
+
+from .ipsla import DEFAULT_TEST_ID
+
+
+class HostStatus(models.TextChoices):
+    UP = "up", "Доступен"
+    DOWN = "down", "Недоступен"
+    UNKNOWN = "unknown", "Неизвестно"
+
+
+class HostsCollectorStatus(models.TextChoices):
+    UNKNOWN = "unknown", "Нет данных"
+    OK = "ok", "Работает"
+    ERROR = "error", "Ошибка"
+    NOT_CONFIGURED = "not_configured", "Не настроено"
+
+
+class HostProbeSample(models.Model):
+    """Результат одного опроса IP SLA теста через SNMP."""
+
+    router_address = models.CharField(max_length=253)
+    test_id = models.PositiveSmallIntegerField(default=DEFAULT_TEST_ID)
+    recorded_at = models.DateTimeField(default=timezone.now, db_index=True)
+    name = models.CharField(max_length=128)
+    description = models.CharField(max_length=255, blank=True, default="")
+    destination = models.GenericIPAddressField(protocol="both", null=True, blank=True)
+    source_interface = models.CharField(max_length=128, blank=True, default="")
+    status = models.CharField(
+        max_length=16, choices=HostStatus.choices, default=HostStatus.UNKNOWN
+    )
+    status_code = models.SmallIntegerField(null=True, blank=True)
+    response_ms = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+
+    class Meta:
+        ordering = ("-recorded_at",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=("router_address", "test_id", "recorded_at"),
+                name="uniq_host_probe_address_test_time",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("router_address", "test_id", "-recorded_at"),
+                name="host_probe_lookup_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"HostProbeSample<{self.name}: {self.status}>"
+
+
+class HostsCollectorState(models.Model):
+    """Последнее состояние фонового сборщика доступности хостов (singleton)."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    status = models.CharField(
+        max_length=24,
+        choices=HostsCollectorStatus.choices,
+        default=HostsCollectorStatus.UNKNOWN,
+    )
+    last_address = models.CharField(max_length=253, blank=True, default="")
+    last_test_id = models.PositiveSmallIntegerField(default=DEFAULT_TEST_ID)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_error_code = models.CharField(max_length=48, blank=True, default="")
+    last_error_detail = models.TextField(blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Состояние сборщика хостов"
+        verbose_name_plural = "Состояние сборщика хостов"
+
+    def __str__(self) -> str:
+        return f"HostsCollectorState<{self.status}>"
+

@@ -489,7 +489,10 @@ test.describe('Пользователи: управление доступом',
       await loginAs(otherPage, USER_EMAIL_NEW, USER_PASSWORD)
       await expect(otherPage).toHaveURL(/\/hosts$/)
       await expect(otherPage.getByRole('heading', { level: 1, name: 'Хосты' })).toBeVisible()
-      await expect(otherPage.getByRole('heading', { name: 'Находится в разработке' })).toBeVisible()
+      await expect(otherPage.locator('.hosts-page')).toBeVisible()
+      await expect(
+        otherPage.getByRole('heading', { name: 'Находится в разработке', exact: true }),
+      ).toHaveCount(0)
     } finally {
       await otherContext.close()
     }

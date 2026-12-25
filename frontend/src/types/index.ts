@@ -127,3 +127,32 @@ export interface ResourceMetrics {
   latest: LatestMetric | null
   collector: CollectorInfo
 }
+
+export type HostStatus = 'up' | 'down' | 'unknown'
+
+export interface HostAvailabilityBucket {
+  at: string
+  state: HostStatus
+  successful_checks: number
+  failed_checks: number
+}
+
+export interface HostRow {
+  id: number
+  name: string
+  description: string
+  status: HostStatus
+  status_code: number | null
+  ip: string
+  source: string
+  response_ms: number | null
+  availability_24h: HostAvailabilityBucket[]
+}
+
+export interface HostsOverview {
+  generated_at: string
+  router_address: string
+  test_id: number
+  hosts: HostRow[]
+  collector: CollectorInfo
+}

@@ -275,7 +275,6 @@ test.describe('Аутентификация, макет и темы', () => {
     expect(logoutBox!.x + logoutBox!.width).toBeGreaterThan(topbarBox!.x + topbarBox!.width * 0.9)
     // Заглушки остались только у разделов, которые ещё не реализованы.
     const pages: Array<{ link: string; path: string; heading: string }> = [
-      { link: 'Хосты', path: '/hosts', heading: 'Хосты' },
       { link: 'Туннели', path: '/tunnels', heading: 'Туннели' },
       { link: 'Маршруты', path: '/routes', heading: 'Маршруты' },
     ]
@@ -287,6 +286,15 @@ test.describe('Аутентификация, макет и темы', () => {
         page.getByRole('heading', { name: 'Находится в разработке', exact: true }),
       ).toBeVisible()
     }
+
+    // «Хосты» уже используют данные IP SLA, а не заглушку.
+    await sidebar.getByRole('link', { name: 'Хосты', exact: true }).click()
+    await expect(page).toHaveURL(/\/hosts$/)
+    await expect(page.getByRole('heading', { level: 1, name: 'Хосты' })).toBeVisible()
+    await expect(page.locator('.hosts-page')).toBeVisible()
+    await expect(
+      page.getByRole('heading', { name: 'Находится в разработке', exact: true }),
+    ).toHaveCount(0)
 
     // «Мониторинг» уже показывает рабочие показатели, а не заглушку.
     await sidebar.getByRole('link', { name: 'Мониторинг', exact: true }).click()
