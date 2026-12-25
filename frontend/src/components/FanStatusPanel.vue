@@ -57,11 +57,10 @@ const rows = computed(() =>
 
 <style scoped>
 .fans-panel {
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 20px;
 }
 
 .fan-row {
@@ -74,13 +73,11 @@ const rows = computed(() =>
   align-items: center;
   column-gap: 12px;
   row-gap: 8px;
-  padding: 14px 20px 14px 17px;
-  border-bottom: 1px solid var(--border);
+  padding: 13px 16px 13px 13px;
+  border: 1px solid var(--border);
   border-left: 3px solid var(--fan-tone);
-}
-
-.fan-row:last-child {
-  border-bottom: 0;
+  border-radius: 12px;
+  background: var(--surface-2);
 }
 
 .fan-row.is-ok {

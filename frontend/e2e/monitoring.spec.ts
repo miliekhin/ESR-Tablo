@@ -202,6 +202,11 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     // Вентиляторы: один блок с текущими статусами без графиков.
     const fansSection = page.locator('.fans-section')
     await expect(fansSection.getByRole('heading', { name: 'Вентиляторы', exact: true })).toBeVisible()
+    await expect(fansSection.locator('.fans-heading p')).toHaveText(
+      'Текущие статусы вентиляторов Eltex ESR-3250',
+    )
+    await expect(page.locator('.monitoring-page')).not.toContainText('Оборудование')
+    await expect(fansSection.locator('.fans-kicker')).toHaveCount(0)
     const fanPanel = fansSection.locator('.fans-panel')
     await expect(fanPanel).toHaveCount(1)
     await expect(fanPanel).toHaveAttribute('role', 'list')

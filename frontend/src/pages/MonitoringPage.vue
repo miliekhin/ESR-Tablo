@@ -393,9 +393,14 @@ onBeforeUnmount(() => {
 
       <section v-if="hasAnyData" class="fans-section" aria-labelledby="fans-title">
         <header class="fans-header">
-          <div>
-            <p class="fans-kicker">Оборудование</p>
-            <h2 id="fans-title">Вентиляторы</h2>
+          <div class="fans-heading">
+            <span class="fans-icon" aria-hidden="true">
+              <AppIcon name="fan" :size="21" />
+            </span>
+            <div>
+              <h2 id="fans-title">Вентиляторы</h2>
+              <p>Текущие статусы вентиляторов Eltex ESR-3250</p>
+            </div>
           </div>
           <p class="fans-meta">
             <template v-if="presentFans.length">
@@ -570,47 +575,88 @@ onBeforeUnmount(() => {
 }
 
 .fans-section {
-  margin-top: 24px;
+  position: relative;
+  margin-top: 20px;
+  padding: 22px 22px 20px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background:
+    radial-gradient(460px 220px at 100% 0%, rgb(var(--accent-rgb) / 0.06), transparent 72%),
+    var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.fans-section::before {
+  position: absolute;
+  top: 0;
+  left: 22px;
+  width: 52px;
+  height: 3px;
+  border-radius: 0 0 4px 4px;
+  background: var(--accent);
+  content: '';
+  opacity: 0.85;
 }
 
 .fans-header {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 18px;
-  margin-bottom: 14px;
+  gap: 10px 18px;
 }
 
-.fans-kicker {
-  margin-bottom: 3px;
+.fans-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.fans-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border: 1px solid var(--accent-border);
+  border-radius: 13px;
+  background: var(--accent-soft);
   color: var(--accent-text);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.11em;
-  line-height: 1.4;
-  text-transform: uppercase;
 }
 
-.fans-header h2 {
+.fans-heading h2 {
+  padding-top: 1px;
   color: var(--text);
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.3;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+}
+
+.fans-heading p {
+  margin-top: 3px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 .fans-meta {
+  flex: none;
+  padding-top: 4px;
   color: var(--text-3);
   font-size: 11.5px;
   line-height: 1.45;
 }
 
 .fans-empty {
-  padding: 20px;
+  margin-top: 18px;
+  padding: 18px;
   border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
   color: var(--text-2);
   font-size: 13px;
   line-height: 1.55;
@@ -806,7 +852,17 @@ onBeforeUnmount(() => {
   }
 
   .fans-section {
-    margin-top: 20px;
+    margin-top: 16px;
+    padding: 18px 16px 16px;
+    border-radius: var(--radius-lg);
+  }
+
+  .fans-section::before {
+    left: 16px;
+  }
+
+  .fans-meta {
+    padding-top: 0;
   }
 
   .monitor-empty {
