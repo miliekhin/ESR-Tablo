@@ -89,6 +89,22 @@ export interface LatestMetric {
   cpu_temperature: number | null
   ram_used_kb: number | null
   ram_total_kb: number | null
+  fans: FanStatus[]
+}
+
+export type FanStatusState =
+  | 'normal'
+  | 'warning'
+  | 'critical'
+  | 'shutdown'
+  | 'not_present'
+  | 'not_functioning'
+  | 'unknown'
+
+export interface FanStatus {
+  index: number
+  status: FanStatusState
+  status_code: number | null
 }
 
 export interface CollectorInfo {

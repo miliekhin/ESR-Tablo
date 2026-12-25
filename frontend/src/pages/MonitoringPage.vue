@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 
 import { apiRequest, errorMessage } from '../api/http'
 import AppIcon from '../components/AppIcon.vue'
+import FanStatusCard from '../components/FanStatusCard.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ResourceChartCard from '../components/ResourceChartCard.vue'
 import { useAuthStore } from '../stores/auth'
@@ -30,6 +31,8 @@ const showRefreshing = computed(
 )
 const points = computed(() => data.value?.points ?? [])
 const latest = computed(() => data.value?.latest ?? null)
+const fans = computed(() => latest.value?.fans ?? [])
+const presentFans = computed(() => fans.value.filter((fan) => fan.status !== 'not_present'))
 const hasRangeData = computed(() =>
   points.value.some((point) => point.cpu !== null || point.ram !== null),
 )
@@ -387,6 +390,32 @@ onBeforeUnmount(() => {
           :refreshing="showRefreshing"
         />
       </div>
+
+      <section v-if="hasAnyData" class="fans-section" aria-labelledby="fans-title">
+        <header class="fans-header">
+          <div>
+            <p class="fans-kicker">Оборудование</p>
+            <h2 id="fans-title">Вентиляторы</h2>
+          </div>
+          <p class="fans-meta">
+            <template v-if="presentFans.length">
+              Установлено: {{ presentFans.length }} · данные на {{ formatDayTime(latest?.t) }}
+            </template>
+            <template v-else>Опрос каждые {{ data.collector.interval_seconds }} с</template>
+          </p>
+        </header>
+
+        <div v-if="presentFans.length" class="fans-grid">
+          <FanStatusCard v-for="fan in presentFans" :key="fan.index" :fan="fan" />
+        </div>
+        <p v-else class="fans-empty">
+          {{
+            fans.length === 0
+              ? 'Статусы вентиляторов появятся после следующего опроса роутера.'
+              : 'Установленные вентиляторы не обнаружены.'
+          }}
+        </p>
+      </section>
     </template>
   </div>
 </template>
@@ -542,6 +571,60 @@ onBeforeUnmount(() => {
   margin-top: 20px;
 }
 
+.fans-section {
+  margin-top: 24px;
+}
+
+.fans-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-bottom: 14px;
+}
+
+.fans-kicker {
+  margin-bottom: 3px;
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+.fans-header h2 {
+  color: var(--text);
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.3;
+}
+
+.fans-meta {
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.fans-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.fans-empty {
+  padding: 20px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.55;
+  text-align: center;
+}
+
 .monitor-inline-error {
   display: flex;
   align-items: center;
@@ -694,6 +777,10 @@ onBeforeUnmount(() => {
   .skeleton-card {
     height: 350px;
   }
+
+  .fans-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 720px) {
@@ -729,6 +816,14 @@ onBeforeUnmount(() => {
     margin-top: 16px;
   }
 
+  .fans-section {
+    margin-top: 20px;
+  }
+
+  .fans-grid {
+    gap: 12px;
+  }
+
   .monitor-empty {
     margin-top: 16px;
     border-radius: var(--radius-lg);
@@ -737,6 +832,12 @@ onBeforeUnmount(() => {
   .monitor-inline-error {
     align-items: flex-start;
     flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 560px) {
+  .fans-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

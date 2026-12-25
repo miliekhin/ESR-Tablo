@@ -34,6 +34,18 @@ MEM_TOTAL_OID = "1.3.6.1.4.1.2021.4.5.0"
 MEM_AVAIL_OID = "1.3.6.1.4.1.2021.4.6.0"
 # RADLAN-Physicaldescription-MIB: rlPhdUnitEnvParamTempSensorValue — температура CPU, °C.
 CPU_TEMPERATURE_OID = "1.3.6.1.4.1.89.53.15.1.9.0"
+# RADLAN-Physicaldescription-MIB: Fan1..Fan5Status (ESR-3250 uses .9 for CPU temp).
+FAN_STATUS_OIDS = tuple(
+    (index, f"1.3.6.1.4.1.89.53.15.1.{index + 3}.0") for index in range(1, 6)
+)
+FAN_STATUS_LABELS = {
+    1: "normal",
+    2: "warning",
+    3: "critical",
+    4: "shutdown",
+    5: "not_present",
+    6: "not_functioning",
+}
 
 # Коллектор работает в фоне и может позволить себе более терпеливую проверку,
 # чем интерактивная проверка доступности SNMP на странице настроек.
@@ -45,6 +57,7 @@ STAGE_CONNECTION = "подключение к SNMP-серверу"
 STAGE_CPU = "CPU (cpmCPUTotal1minRev)"
 STAGE_RAM = "RAM (UCD-SNMP-MIB)"
 STAGE_TEMPERATURE = "температура CPU (RADLAN-Physicaldescription-MIB)"
+STAGE_FANS = "вентиляторы (RADLAN-Physicaldescription-MIB)"
 
 
 class SnmpMetricsError(Exception):
@@ -58,12 +71,20 @@ class SnmpMetricsError(Exception):
 
 
 @dataclass(frozen=True)
+class FanReading:
+    index: int
+    status: str
+    status_code: int | None
+
+
+@dataclass(frozen=True)
 class SnmpResourceReading:
     cpu_percent: float
     ram_percent: float
     ram_used_kb: int
     ram_total_kb: int
     cpu_temperature_c: float | None = None
+    fans: tuple[FanReading, ...] = ()
 
 
 def _reason_from_error_status(error_status) -> str:
@@ -143,6 +164,7 @@ def _calculate_resources(
     total_kb: int,
     available_kb: int,
     cpu_temperature_c: float | None = None,
+    fans: tuple[FanReading, ...] | list[FanReading] = (),
 ) -> SnmpResourceReading:
     if not cpu_values:
         raise SnmpMetricsError("snmp_error", "Роутер не вернул значения CPU.")
@@ -157,6 +179,7 @@ def _calculate_resources(
         ram_used_kb=used_kb,
         ram_total_kb=total_kb,
         cpu_temperature_c=cpu_temperature_c,
+        fans=tuple(fans),
     )
 
 
@@ -200,6 +223,56 @@ async def _read_cpu_temperature(engine, credentials, target) -> float | None:
     if not math.isfinite(temperature) or not -40 <= temperature <= 150:
         return None
     return round(temperature, 1)
+
+
+def _parse_fan_status(value) -> tuple[str, int | None]:
+    try:
+        code = int(str(value))
+    except (TypeError, ValueError):
+        return "unknown", None
+    return FAN_STATUS_LABELS.get(code, "unknown"), code
+
+
+async def _read_fan_statuses(engine, credentials, target) -> tuple[FanReading, ...]:
+    """Читает статусы Fan1..Fan5Status; ошибка датчиков не ломает сбор CPU/RAM."""
+
+    timeout_detail = (
+        f"SNMP-этап «{STAGE_FANS}»: таймаут запроса "
+        f"({COLLECTOR_SNMP_TIMEOUT_SECONDS:g} с, повторов: {COLLECTOR_SNMP_RETRIES})."
+    )
+    try:
+        error_indication, error_status, _error_index, var_binds = await get_cmd(
+            engine,
+            credentials,
+            target,
+            ContextData(),
+            *[ObjectType(ObjectIdentity(oid)) for _index, oid in FAN_STATUS_OIDS],
+            lookupMib=False,
+        )
+    except Exception as exc:
+        if isinstance(exc, TimeoutError) or _reason_from_error_indication(exc) == "timeout":
+            logger.warning("%s", timeout_detail)
+        else:
+            logger.debug("Статусы вентиляторов недоступны (%s).", type(exc).__name__)
+        return ()
+    if error_indication:
+        if _reason_from_error_indication(error_indication) == "timeout":
+            logger.warning("%s", timeout_detail)
+        else:
+            logger.debug("Роутер не вернул статусы вентиляторов.")
+        return ()
+    if error_status or not var_binds:
+        logger.debug("Роутер не вернул статусы вентиляторов.")
+        return ()
+
+    fans: list[FanReading] = []
+    for (index, _oid), binding in zip(FAN_STATUS_OIDS, var_binds):
+        if not isinstance(binding, (tuple, list)) or len(binding) < 2:
+            fans.append(FanReading(index=index, status="unknown", status_code=None))
+            continue
+        status, status_code = _parse_fan_status(binding[1])
+        fans.append(FanReading(index=index, status=status, status_code=status_code))
+    return tuple(fans)
 
 
 async def _collect_resources(
@@ -273,9 +346,11 @@ async def _collect_resources(
         cpu_values = _parse_cpu_values(cpu_results, stage=STAGE_CPU)
         stage["current"] = STAGE_TEMPERATURE
         cpu_temperature_c = await _read_cpu_temperature(engine, credentials, target)
+        stage["current"] = STAGE_FANS
+        fans = await _read_fan_statuses(engine, credentials, target)
         stage["current"] = "расчёт показателей"
         return _calculate_resources(
-            cpu_values, total_kb, available_kb, cpu_temperature_c
+            cpu_values, total_kb, available_kb, cpu_temperature_c, fans
         )
     finally:
         engine.close_dispatcher()

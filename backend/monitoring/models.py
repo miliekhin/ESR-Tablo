@@ -17,6 +17,7 @@ class MetricSample(models.Model):
     cpu_temperature_c = models.DecimalField(
         max_digits=5, decimal_places=2, null=True, blank=True
     )
+    fan_statuses = models.JSONField(default=list, blank=True)
 
     class Meta:
         ordering = ("-recorded_at",)

@@ -39,6 +39,13 @@ withDefaults(
       <path d="M11.5 8v8.3" />
       <circle cx="11.5" cy="17.5" r="1.2" fill="currentColor" stroke="none" />
     </template>
+    <template v-else-if="name === 'fan'">
+      <circle cx="12" cy="12" r="2" />
+      <path d="M12 10c0-3 .7-5.3 2.2-6.1 1.8-.9 3.8.8 3.4 2.8-.3 1.7-2.2 3-5.6 3.3Z" />
+      <path d="M14 12c3 0 5.3.7 6.1 2.2.9 1.8-.8 3.8-2.8 3.4-1.7-.3-3-2.2-3.3-5.6Z" />
+      <path d="M12 14c0 3-.7 5.3-2.2 6.1-1.8.9-3.8-.8-3.4-2.8.3-1.7 2.2-3 5.6-3.3Z" />
+      <path d="M10 12c-3 0-5.3-.7-6.1-2.2-.9-1.8.8-3.8 2.8-3.4 1.7.3 3 2.2 3.3 5.6Z" />
+    </template>
     <template v-else-if="name === 'server'">
       <rect x="2" y="3" width="20" height="8" rx="2" />
       <rect x="2" y="13" width="20" height="8" rx="2" />

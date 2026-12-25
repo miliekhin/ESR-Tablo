@@ -51,6 +51,15 @@ let tick = 0
 let requestedRanges: string[] = []
 let intervalSeconds = 30
 
+const MOCK_FANS = [
+  { index: 1, status: 'normal', status_code: 1 },
+  { index: 2, status: 'warning', status_code: 2 },
+  { index: 3, status: 'critical', status_code: 3 },
+  { index: 4, status: 'shutdown', status_code: 4 },
+  { index: 5, status: 'not_present', status_code: 5 },
+  { index: 6, status: 'not_functioning', status_code: 6 },
+]
+
 function iso(ms: number): string {
   return new Date(ms).toISOString()
 }
@@ -102,6 +111,7 @@ function buildPayload(rawRange: string) {
           cpu_temperature: last.cpu_temperature,
           ram_used_kb: Math.round(((last.ram ?? 0) / 100) * 4194304),
           ram_total_kb: 4194304,
+          fans: hasData ? MOCK_FANS : [],
         }
       : null,
     collector: {
@@ -188,6 +198,31 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     await expect(ram.locator('.metric-stats')).toContainText('Минимум')
     await expect(ram.locator('.metric-period')).toContainText('последний час')
     expect(requestedRanges).toEqual(['1h'])
+
+    // Блоки вентиляторов: текущие статусы без графиков, цвет индикатора по статусу.
+    const fansSection = page.locator('.fans-section')
+    await expect(fansSection.getByRole('heading', { name: 'Вентиляторы', exact: true })).toBeVisible()
+    const fanCards = fansSection.locator('.fan-card')
+    await expect(fanCards).toHaveCount(5)
+    await expect(fansSection.locator('[data-status="not_present"]')).toHaveCount(0)
+    await expect(fanCards.locator('canvas')).toHaveCount(0)
+    await expect(fanCards.nth(0)).toContainText('Вентилятор 1')
+    await expect(fanCards.nth(0)).toContainText('Норма')
+    await expect(fanCards.nth(1)).toContainText('Предупреждение')
+    await expect(fanCards.nth(2)).toContainText('Критическое состояние')
+    await expect(fanCards.nth(3)).toContainText('Остановлен')
+    await expect(fanCards.nth(4)).toContainText('Неисправен')
+    await expect(fanCards.nth(0)).toHaveClass(/is-ok/)
+    await expect(fanCards.nth(1)).toHaveClass(/is-warning/)
+    for (const index of [2, 3, 4]) {
+      await expect(fanCards.nth(index)).toHaveClass(/is-danger/)
+    }
+    const lampColor = (index: number) =>
+      fanCards.nth(index).locator('.fan-lamp').evaluate((element) => getComputedStyle(element).backgroundColor)
+    expect(await lampColor(0)).toBe('rgb(11, 143, 97)')
+    expect(await lampColor(1)).toBe('rgb(164, 93, 7)')
+    expect(await lampColor(2)).toBe('rgb(201, 36, 63)')
+    expect(await lampColor(4)).toBe('rgb(201, 36, 63)')
 
     const cpuCanvas = cpu.locator('canvas')
     const ramCanvas = ram.locator('canvas')

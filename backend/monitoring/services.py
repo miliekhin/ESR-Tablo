@@ -150,6 +150,14 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
         if reading.cpu_temperature_c is not None
         else None
     )
+    fan_statuses = [
+        {
+            "index": fan.index,
+            "status": fan.status,
+            "status_code": fan.status_code,
+        }
+        for fan in reading.fans
+    ]
     with transaction.atomic():
         sample = MetricSample.objects.create(
             router_address=address,
@@ -159,6 +167,7 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             ram_used_kb=reading.ram_used_kb,
             ram_total_kb=reading.ram_total_kb,
             cpu_temperature_c=temperature,
+            fan_statuses=fan_statuses,
         )
         _save_state(
             status=CollectorStatus.OK,
@@ -191,6 +200,7 @@ def _latest_payload(sample: MetricSample | None) -> dict | None:
         "cpu_temperature": _round_percent(sample.cpu_temperature_c),
         "ram_used_kb": sample.ram_used_kb,
         "ram_total_kb": sample.ram_total_kb,
+        "fans": sample.fan_statuses or [],
     }
 
 

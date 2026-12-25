@@ -25,15 +25,19 @@ from .snmp_metrics import (
     COLLECTOR_SNMP_TIMEOUT_SECONDS,
     CPU_ONE_MINUTE_OID,
     CPU_TEMPERATURE_OID,
+    FAN_STATUS_OIDS,
     METRICS_DEADLINE_SECONDS,
     STAGE_CPU,
+    STAGE_FANS,
     STAGE_RAM,
     STAGE_TEMPERATURE,
+    FanReading,
     SnmpMetricsError,
     SnmpResourceReading,
     _calculate_resources,
     _parse_cpu_values,
     _read_cpu_temperature,
+    _read_fan_statuses,
     _raise_for_snmp_error,
     collect_snmp_metrics,
 )
@@ -124,6 +128,73 @@ class SnmpMetricsCalculationTests(SimpleTestCase):
         self.assertIn("таймаут", log_output)
         self.assertIn(STAGE_TEMPERATURE, log_output)
 
+    def test_fan_status_reader_maps_snmp_states(self):
+        bindings = [
+            (oid, str(code))
+            for (_index, oid), code in zip(FAN_STATUS_OIDS, (1, 2, 3, 4, 5))
+        ]
+        self.assertEqual(len(FAN_STATUS_OIDS), 5)
+        self.assertEqual(
+            [oid for _index, oid in FAN_STATUS_OIDS],
+            [f"1.3.6.1.4.1.89.53.15.1.{column}.0" for column in range(4, 9)],
+        )
+
+        async def read_result(result):
+            with mock.patch(
+                "monitoring.snmp_metrics.get_cmd",
+                new=mock.AsyncMock(return_value=result),
+            ):
+                return await _read_fan_statuses(None, None, None)
+
+        fans = asyncio.run(read_result((None, None, 0, bindings)))
+        self.assertEqual(
+            [(fan.index, fan.status, fan.status_code) for fan in fans],
+            [
+                (1, "normal", 1),
+                (2, "warning", 2),
+                (3, "critical", 3),
+                (4, "shutdown", 4),
+                (5, "not_present", 5),
+            ],
+        )
+        self.assertEqual(
+            asyncio.run(
+                read_result((None, None, 0, [(FAN_STATUS_OIDS[0][1], "42")]))
+            )[0].status,
+            "unknown",
+        )
+        self.assertEqual(
+            asyncio.run(read_result((None, None, 0, [(FAN_STATUS_OIDS[0][1], "no-data")])))[0].status_code,
+            None,
+        )
+        self.assertEqual(asyncio.run(read_result((None, None, 0, []))), ())
+
+    def test_fan_reader_failure_is_optional_and_logged_with_stage(self):
+        async def timed_out_request():
+            with mock.patch(
+                "monitoring.snmp_metrics.get_cmd",
+                new=mock.AsyncMock(
+                    return_value=(Exception("RequestTimedOut"), 0, 0, [])
+                ),
+            ):
+                with self.assertLogs("monitoring.snmp_metrics", level="WARNING") as logs:
+                    result = await _read_fan_statuses(None, None, None)
+            return result, "\n".join(logs.output)
+
+        result, log_output = asyncio.run(timed_out_request())
+        self.assertEqual(result, ())
+        self.assertIn(STAGE_FANS, log_output)
+
+    def test_calculate_resources_keeps_fan_readings(self):
+        fans = (
+            FanReading(index=1, status="normal", status_code=1),
+            FanReading(index=5, status="not_present", status_code=5),
+        )
+        reading = _calculate_resources(
+            [10], total_kb=1000, available_kb=500, fans=fans
+        )
+        self.assertEqual(reading.fans, fans)
+
     def test_overall_timeout_reports_last_stage_and_logs_it(self):
         async def stalled_collection(address, username, password, tracker):
             tracker["current"] = STAGE_RAM
@@ -173,6 +244,11 @@ class MonitoringCycleTests(TestCase):
             ram_used_kb=625_000,
             ram_total_kb=1_000_000,
             cpu_temperature_c=42.25,
+            fans=(
+                FanReading(index=1, status="normal", status_code=1),
+                FanReading(index=2, status="warning", status_code=2),
+                FanReading(index=5, status="not_present", status_code=5),
+            ),
         )
 
     @mock.patch("monitoring.services.collect_snmp_metrics")
@@ -189,6 +265,14 @@ class MonitoringCycleTests(TestCase):
         self.assertEqual(str(sample.ram_percent), "62.50")
         self.assertEqual(sample.ram_used_kb, 625_000)
         self.assertEqual(str(sample.cpu_temperature_c), "42.25")
+        self.assertEqual(
+            sample.fan_statuses,
+            [
+                {"index": 1, "status": "normal", "status_code": 1},
+                {"index": 2, "status": "warning", "status_code": 2},
+                {"index": 5, "status": "not_present", "status_code": 5},
+            ],
+        )
         self.assertEqual(sample.recorded_at, now)
         state = CollectorState.objects.get(pk=1)
         self.assertEqual(state.status, CollectorStatus.OK)
@@ -497,6 +581,10 @@ class MonitoringApiTests(ApiTestMixin, TestCase):
             ram_used_kb=442,
             ram_total_kb=1000,
             cpu_temperature_c="52.30",
+            fan_statuses=[
+                {"index": 1, "status": "normal", "status_code": 1},
+                {"index": 5, "status": "warning", "status_code": 2},
+            ],
         )
 
     def test_endpoint_requires_authentication(self):
@@ -526,6 +614,13 @@ class MonitoringApiTests(ApiTestMixin, TestCase):
         self.assertEqual(body["latest"]["cpu"], 15.4)
         self.assertEqual(body["latest"]["ram"], 44.2)
         self.assertEqual(body["latest"]["cpu_temperature"], 52.3)
+        self.assertEqual(
+            body["latest"]["fans"],
+            [
+                {"index": 1, "status": "normal", "status_code": 1},
+                {"index": 5, "status": "warning", "status_code": 2},
+            ],
+        )
         self.assertIn("collector", body)
         self.assertIn("interval_seconds", body["collector"])
         self.assertIn("stale", body["collector"])
