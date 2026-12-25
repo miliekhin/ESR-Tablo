@@ -389,9 +389,8 @@ onBeforeUnmount(() => {
           :to="data.to"
           :refreshing="showRefreshing"
         />
-      </div>
 
-      <section v-if="hasAnyData" class="fans-section" aria-labelledby="fans-title">
+        <section v-if="hasAnyData" class="fans-section" aria-labelledby="fans-title">
         <header class="fans-header">
           <div class="fans-heading">
             <span class="fans-icon" aria-hidden="true">
@@ -418,7 +417,8 @@ onBeforeUnmount(() => {
               : 'Установленные вентиляторы не обнаружены.'
           }}
         </p>
-      </section>
+        </section>
+      </div>
     </template>
   </div>
 </template>
@@ -569,14 +569,16 @@ onBeforeUnmount(() => {
 
 .metrics-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
   gap: 20px;
   margin-top: 20px;
 }
 
 .fans-section {
   position: relative;
-  margin-top: 20px;
+  min-width: 0;
+  margin-top: 0;
   padding: 22px 22px 20px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -758,7 +760,7 @@ onBeforeUnmount(() => {
 
 .skeleton-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
   margin-top: 20px;
 }
@@ -789,33 +791,15 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 1680px) {
-  .metrics-grid,
-  .skeleton-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .metrics-grid :deep(.metric-card--cpu_temperature),
-  .skeleton-grid .skeleton-card:last-child {
-    grid-column: 1 / -1;
-  }
-}
-
 @media (max-width: 1040px) {
   .metrics-grid,
   .skeleton-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .metrics-grid :deep(.metric-card--cpu_temperature),
-  .skeleton-grid .skeleton-card:last-child {
-    grid-column: auto;
-  }
-
   .skeleton-card {
     height: 350px;
   }
-
 }
 
 @media (max-width: 720px) {
@@ -852,7 +836,7 @@ onBeforeUnmount(() => {
   }
 
   .fans-section {
-    margin-top: 16px;
+    margin-top: 0;
     padding: 18px 16px 16px;
     border-radius: var(--radius-lg);
   }

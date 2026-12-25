@@ -207,6 +207,19 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     )
     await expect(page.locator('.monitoring-page')).not.toContainText('Оборудование')
     await expect(fansSection.locator('.fans-kicker')).toHaveCount(0)
+    const [cpuBox, ramBox, temperatureBox, fansBox] = await Promise.all([
+      cpu.boundingBox(),
+      ram.boundingBox(),
+      temperature.boundingBox(),
+      fansSection.boundingBox(),
+    ])
+    expect(cpuBox && ramBox && temperatureBox && fansBox).toBeTruthy()
+    expect(Math.abs(cpuBox!.y - ramBox!.y)).toBeLessThanOrEqual(2)
+    expect(ramBox!.x).toBeGreaterThanOrEqual(cpuBox!.x + cpuBox!.width + 8)
+    expect(Math.abs(temperatureBox!.y - fansBox!.y)).toBeLessThanOrEqual(2)
+    expect(Math.abs(temperatureBox!.width - fansBox!.width)).toBeLessThanOrEqual(2)
+    expect(fansBox!.x).toBeGreaterThanOrEqual(temperatureBox!.x + temperatureBox!.width + 8)
+    expect(temperatureBox!.y).toBeGreaterThan(cpuBox!.y + cpuBox!.height)
     const fanPanel = fansSection.locator('.fans-panel')
     await expect(fanPanel).toHaveCount(1)
     await expect(fanPanel).toHaveAttribute('role', 'list')
