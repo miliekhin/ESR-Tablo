@@ -9,7 +9,12 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from .models import RouterSettings, User
+from .models import (
+    MAX_AUTO_SYNC_INTERVAL_MINUTES,
+    MIN_AUTO_SYNC_INTERVAL_MINUTES,
+    RouterSettings,
+    User,
+)
 from .sections import SECTION_CHOICES, SECTION_ORDER, normalize_sections
 
 _HOST_LABEL_RE = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
@@ -353,6 +358,36 @@ class RouterSettingsSerializer(serializers.ModelSerializer):
             "max_length": SSH_PASSWORD_MAX_ERROR,
         },
     )
+    auto_sync_enabled = serializers.BooleanField(
+        required=False,
+        error_messages={
+            "invalid": "Включите или отключите автосинхронизацию.",
+            "null": "Включите или отключите автосинхронизацию.",
+        },
+    )
+    auto_sync_interval_minutes = serializers.IntegerField(
+        min_value=MIN_AUTO_SYNC_INTERVAL_MINUTES,
+        max_value=MAX_AUTO_SYNC_INTERVAL_MINUTES,
+        required=False,
+        error_messages={
+            "invalid": (
+                "Интервал автосинхронизации должен быть целым числом "
+                "от 1 до 1440 минут."
+            ),
+            "min_value": (
+                "Интервал автосинхронизации должен быть целым числом "
+                "от 1 до 1440 минут."
+            ),
+            "max_value": (
+                "Интервал автосинхронизации должен быть целым числом "
+                "от 1 до 1440 минут."
+            ),
+            "null": (
+                "Интервал автосинхронизации должен быть целым числом "
+                "от 1 до 1440 минут."
+            ),
+        },
+    )
 
     class Meta:
         model = RouterSettings
@@ -362,6 +397,8 @@ class RouterSettingsSerializer(serializers.ModelSerializer):
             "snmp_password",
             "ssh_username",
             "ssh_password",
+            "auto_sync_enabled",
+            "auto_sync_interval_minutes",
             "updated_at",
         )
         read_only_fields = ("updated_at",)

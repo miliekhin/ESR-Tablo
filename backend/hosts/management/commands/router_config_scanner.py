@@ -9,7 +9,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from hosts.models import HostsCollectorStatus, RouterConfigScannerState
-from hosts.services import get_config_scan_interval_seconds, run_config_scan
+from hosts.services import get_config_scan_settings, run_config_scan
 
 
 class Command(BaseCommand):
@@ -64,44 +64,70 @@ class Command(BaseCommand):
         self.stdout.write("Сканер конфигурации IP SLA запущен.")
 
         last_signature: tuple | None = None
+        was_enabled: bool | None = None
+        next_run_at: float | None = None
         while not stop_event.is_set():
             cycle_started = time.monotonic()
             try:
-                run_config_scan()
-                state = RouterConfigScannerState.objects.filter(pk=1).first()
-                signature = (
-                    state.status if state else "unknown",
-                    state.last_error_code if state else "",
-                    state.last_address if state else "",
-                    state.hosts_found if state else 0,
-                    state.added_count if state else 0,
-                    state.removed_count if state else 0,
-                )
-                if signature != last_signature:
-                    label = timezone.localtime().strftime("%H:%M:%S")
-                    if state is not None and state.status == HostsCollectorStatus.OK:
-                        self.stdout.write(f"[{label}] {self._success_text(state)}")
-                    elif state is not None and state.status == HostsCollectorStatus.NOT_CONFIGURED:
-                        self.stdout.write(
-                            f"[{label}] Сканирование не настроено: {state.last_error_code}."
+                enabled, _interval = get_config_scan_settings()
+                if not enabled:
+                    if was_enabled is not False:
+                        label = timezone.localtime().strftime("%H:%M:%S")
+                        self.stdout.write(f"[{label}] Автосинхронизация отключена.")
+                    was_enabled = False
+                    next_run_at = None
+                    last_signature = None
+                else:
+                    if was_enabled is not True:
+                        next_run_at = cycle_started
+                        last_signature = None
+                    was_enabled = True
+                    if next_run_at is None or cycle_started >= next_run_at:
+                        run_config_scan()
+                        state = RouterConfigScannerState.objects.filter(pk=1).first()
+                        signature = (
+                            state.status if state else "unknown",
+                            state.last_error_code if state else "",
+                            state.last_address if state else "",
+                            state.hosts_found if state else 0,
+                            state.added_count if state else 0,
+                            state.removed_count if state else 0,
                         )
-                    elif state is not None:
-                        self.stderr.write(
-                            f"[{label}] Ошибка сканирования: {state.last_error_code} "
-                            f"({state.last_error_detail})."
-                        )
-                    else:
-                        self.stderr.write(f"[{label}] Состояние сканера недоступно.")
-                    last_signature = signature
+                        self._report_state(state, signature, last_signature)
+                        last_signature = signature
+                        _enabled, interval_seconds = get_config_scan_settings()
+                        next_run_at = time.monotonic() + interval_seconds
             except Exception:  # Фоновый процесс не должен падать от разовой ошибки.
                 self.stderr.write(
                     "Ошибка цикла сканирования конфигурации. "
                     "Следующая попытка — через интервал сканирования."
                 )
+                next_run_at = time.monotonic() + 5
             finally:
                 close_old_connections()
 
-            elapsed = time.monotonic() - cycle_started
-            stop_event.wait(max(1.0, get_config_scan_interval_seconds() - elapsed))
+            stop_event.wait(1.0)
 
         self.stdout.write("Сканер конфигурации IP SLA остановлен.")
+
+    def _report_state(
+        self,
+        state: RouterConfigScannerState | None,
+        signature: tuple,
+        last_signature: tuple | None,
+    ) -> None:
+        if signature != last_signature:
+            label = timezone.localtime().strftime("%H:%M:%S")
+            if state is not None and state.status == HostsCollectorStatus.OK:
+                self.stdout.write(f"[{label}] {self._success_text(state)}")
+            elif state is not None and state.status == HostsCollectorStatus.NOT_CONFIGURED:
+                self.stdout.write(
+                    f"[{label}] Сканирование не настроено: {state.last_error_code}."
+                )
+            elif state is not None:
+                self.stderr.write(
+                    f"[{label}] Ошибка сканирования: {state.last_error_code} "
+                    f"({state.last_error_detail})."
+                )
+            else:
+                self.stderr.write(f"[{label}] Состояние сканера недоступно.")

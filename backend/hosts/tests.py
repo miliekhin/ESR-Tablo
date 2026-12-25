@@ -269,20 +269,15 @@ class RouterConfigScannerTests(TestCase):
         self.assertIn("timeout", str(error.exception))
 
     def test_interval_defaults_and_override_are_bounded(self, scan):
-        with mock.patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(get_config_scan_interval_seconds(), 300)
-        with mock.patch.dict(
-            "os.environ", {"ROUTER_CONFIG_SCAN_INTERVAL_SECONDS": "45"}, clear=True
-        ):
-            self.assertEqual(get_config_scan_interval_seconds(), 45)
-        with mock.patch.dict(
-            "os.environ", {"ROUTER_CONFIG_SCAN_INTERVAL_SECONDS": "5"}, clear=True
-        ):
-            self.assertEqual(get_config_scan_interval_seconds(), 30)
-        with mock.patch.dict(
-            "os.environ", {"ROUTER_CONFIG_SCAN_INTERVAL_SECONDS": "abc"}, clear=True
-        ):
-            self.assertEqual(get_config_scan_interval_seconds(), 300)
+        self.assertEqual(get_config_scan_interval_seconds(), 300)
+        RouterSettings.objects.filter(pk=1).update(auto_sync_interval_minutes=15)
+        self.assertEqual(get_config_scan_interval_seconds(), 900)
+        RouterSettings.objects.filter(pk=1).update(auto_sync_interval_minutes=0)
+        self.assertEqual(get_config_scan_interval_seconds(), 60)
+        RouterSettings.objects.filter(pk=1).update(auto_sync_interval_minutes=5000)
+        self.assertEqual(get_config_scan_interval_seconds(), 86400)
+        RouterSettings.objects.filter(pk=1).delete()
+        self.assertEqual(get_config_scan_interval_seconds(), 300)
 
 
 @mock.patch("hosts.services.collect_ipsla_test")
@@ -508,6 +503,28 @@ class HostsInventoryPayloadTests(TestCase):
         self.assertFalse(scanner["stale"])
         self.assertEqual(scanner["hosts_found"], 2)
         self.assertEqual(scanner["interval_seconds"], 300)
+
+    def test_payload_marks_stale_only_when_auto_sync_enabled(self):
+        self.add_scanner()
+        self.add_host(101, name="Rostov")
+        RouterConfigScannerState.objects.filter(pk=1).update(
+            last_success_at=self.now - timedelta(minutes=20)
+        )
+
+        payload = build_hosts_payload(self.now)
+
+        self.assertTrue(payload["scanner"]["auto_sync_enabled"])
+        self.assertTrue(payload["scanner"]["stale"])
+
+        RouterSettings.objects.filter(pk=1).update(
+            auto_sync_enabled=False, auto_sync_interval_minutes=15
+        )
+        payload = build_hosts_payload(self.now)
+
+        self.assertFalse(payload["scanner"]["auto_sync_enabled"])
+        self.assertFalse(payload["scanner"]["stale"])
+        self.assertEqual(payload["scanner"]["interval_seconds"], 900)
+        self.assertEqual([host["id"] for host in payload["hosts"]], [101])
 
     def test_payload_hides_host_removed_from_config_even_if_history_remains(self):
         self.add_scanner()
@@ -1223,6 +1240,63 @@ class HostsApiTests(ApiTestMixin, TestCase):
         body = self.client.get("/api/hosts/101/latency/").content.decode()
         self.assertNotIn("SecretSNMP", body)
         self.assertNotIn("snmp", body.lower())
+
+
+class HostsConfigSyncApiTests(ApiTestMixin, TestCase):
+    url = "/api/hosts/sync/"
+
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.admin = self.make_user(
+            "admin@example.test", "Анна Администратор", role=User.Role.ADMIN
+        )
+        self.viewer = self.make_user(
+            "viewer@example.test", "Иван Наблюдатель", sections=["hosts"]
+        )
+        RouterSettings.objects.update_or_create(
+            pk=1, defaults={"address": "10.7.33.254"}
+        )
+
+    def test_anonymous_and_viewer_cannot_sync(self):
+        self.assertEqual(self.client.get(self.url).status_code, 401)
+        self.assertEqual(self.client.post(self.url).status_code, 401)
+
+        self.login(self.viewer.email, PASSWORD)
+        with mock.patch("hosts.views.run_config_scan") as run:
+            self.assertEqual(self.client.get(self.url).status_code, 403)
+            self.assertEqual(self.request("post", self.url, {}).status_code, 403)
+            run.assert_not_called()
+
+    @mock.patch("hosts.views.run_config_scan")
+    def test_admin_reads_and_runs_configuration_sync(self, run):
+        now = timezone.now()
+        RouterConfigScannerState.objects.create(
+            pk=1,
+            status=HostsCollectorStatus.OK,
+            last_address="10.7.33.254",
+            last_attempt_at=now,
+            last_success_at=now,
+            hosts_found=2,
+        )
+        self.login(self.admin.email, PASSWORD)
+
+        status = self.client.get(self.url)
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(status["Cache-Control"], "no-store")
+        self.assertEqual(status.json()["scanner"]["status"], "ok")
+        self.assertIs(status.json()["scanner"]["auto_sync_enabled"], True)
+        self.assertEqual(status.json()["scanner"]["interval_seconds"], 300)
+        run.assert_not_called()
+
+        without_csrf = self.request("post", self.url, {}, csrf=False)
+        self.assertEqual(without_csrf.status_code, 403)
+        run.assert_not_called()
+
+        response = self.request("post", self.url, {})
+        self.assertEqual(response.status_code, 200, response.content)
+        run.assert_called_once_with()
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(response.json()["scanner"]["status"], "ok")
 
 
 def config(

@@ -4,6 +4,7 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.permissions import IsAdminPrincipal
 from accounts.principals import Principal
 from accounts.sections import SECTION_HOSTS
 
@@ -12,6 +13,8 @@ from .services import (
     LATENCY_RANGE_OPTIONS,
     build_host_latency_payload,
     build_hosts_payload,
+    get_scanner_status,
+    run_config_scan,
 )
 
 
@@ -58,3 +61,21 @@ class HostLatencyView(APIView):
         response = Response(payload)
         response["Cache-Control"] = "no-store"
         return response
+
+
+class HostsConfigSyncView(APIView):
+    """Ручной запуск синхронизации списка хостов с конфигурацией роутера."""
+
+    permission_classes = [IsAdminPrincipal]
+
+    def _response(self, now=None):
+        response = Response({"scanner": get_scanner_status(now)})
+        response["Cache-Control"] = "no-store"
+        return response
+
+    def get(self, request):
+        return self._response()
+
+    def post(self, request):
+        run_config_scan()
+        return self._response()

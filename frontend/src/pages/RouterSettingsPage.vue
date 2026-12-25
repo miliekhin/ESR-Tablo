@@ -6,6 +6,8 @@ import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useToastStore } from '../stores/toast'
 import type {
+  HostsScannerInfo,
+  HostsSyncResponse,
   RouterAvailability,
   RouterSettingsResponse,
   SnmpAvailability,
@@ -19,12 +21,16 @@ const savedSnmpUsername = ref('')
 const savedSnmpPassword = ref('')
 const savedSshUsername = ref('')
 const savedSshPassword = ref('')
+const savedAutoSyncEnabled = ref(true)
+const savedAutoSyncIntervalMinutes = ref(5)
 const form = reactive({
   address: '',
   snmp_username: '',
   snmp_password: '',
   ssh_username: '',
   ssh_password: '',
+  auto_sync_enabled: true,
+  auto_sync_interval_minutes: 5,
 })
 const loading = ref(true)
 const saving = ref(false)
@@ -37,6 +43,14 @@ const showSnmpPassword = ref(false)
 const sshUsernameError = ref('')
 const sshPasswordError = ref('')
 const showSshPassword = ref(false)
+const autoSyncIntervalError = ref('')
+
+const scannerInfo = ref<HostsScannerInfo | null>(null)
+const scannerLoading = ref(false)
+const syncing = ref(false)
+const scannerActionError = ref('')
+let scannerRequest: AbortController | null = null
+let scannerSequence = 0
 
 const ROUTER_AVAILABILITY_POLL_MS = 3000
 const ROUTER_AVAILABILITY_DEBOUNCE_MS = 450
@@ -74,7 +88,9 @@ const dirty = computed(
     form.snmp_username.trim() !== savedSnmpUsername.value ||
     form.snmp_password !== savedSnmpPassword.value ||
     form.ssh_username.trim() !== savedSshUsername.value ||
-    form.ssh_password !== savedSshPassword.value,
+    form.ssh_password !== savedSshPassword.value ||
+    form.auto_sync_enabled !== savedAutoSyncEnabled.value ||
+    Number(form.auto_sync_interval_minutes) !== savedAutoSyncIntervalMinutes.value,
 )
 const hasSavedSettings = computed(() =>
   Boolean(savedAddress.value || savedSnmpUsername.value || savedSshUsername.value),
@@ -184,6 +200,72 @@ const sshAvailabilityText = computed(() => {
 
 const sshPasswordHint = 'Пароль используется только для проверки SSH-доступа к роутеру.'
 
+const SCANNER_ERROR_REASONS: Record<string, string> = {
+  timeout: 'роутер не ответил по SNMP',
+  authentication_failed: 'SNMP отклонил логин или пароль',
+  snmp_not_configured: 'не указаны данные доступа SNMP',
+  test_not_found: 'на роутере не найдены IP SLA-тесты',
+  invalid_response: 'роутер вернул неполные данные IP SLA',
+  snmp_error: 'ошибка SNMP-запроса',
+}
+
+function formatSyncTime(value: string | null): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return new Intl.DateTimeFormat('ru-RU', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date)
+}
+
+function scannerErrorText(reason: string | null): string {
+  if (!reason) return 'не удалось получить конфигурацию роутера'
+  return SCANNER_ERROR_REASONS[reason] ?? 'не удалось получить конфигурацию роутера'
+}
+
+const scannerStatusText = computed(() => {
+  if (scannerLoading.value && !scannerInfo.value) {
+    return 'Проверяем состояние синхронизации…'
+  }
+  const info = scannerInfo.value
+  if (!info) return 'Состояние синхронизации пока неизвестно.'
+  if (info.status === 'ok') {
+    let text = `Синхронизировано ${formatSyncTime(info.last_success_at)}: найдено хостов — ${info.hosts_found}, добавлено — ${info.added_count}, убрано — ${info.removed_count}.`
+    if (!info.auto_sync_enabled) {
+      text += ' Автосинхронизация отключена.'
+    } else if (info.stale) {
+      text += ` Автосинхронизация не выполнялась дольше ${Math.round(info.interval_seconds / 60)} мин.`
+    }
+    return text
+  }
+  if (info.status === 'error') {
+    let text = `Ошибка синхронизации: ${scannerErrorText(info.reason)}.`
+    if (info.last_success_at) {
+      text += ` Последний успешный список — ${formatSyncTime(info.last_success_at)}.`
+    }
+    return text
+  }
+  if (info.status === 'not_configured') {
+    return 'Синхронизация не настроена: укажите адрес роутера и данные SNMP, затем сохраните настройки.'
+  }
+  return 'Синхронизация ещё не выполнялась.'
+})
+
+const scannerStatusClass = computed(() => {
+  if (syncing.value || (scannerLoading.value && !scannerInfo.value)) return 'is-checking'
+  if (scannerActionError.value) return 'is-error'
+  const info = scannerInfo.value
+  if (!info || info.status === 'unknown') return 'is-idle'
+  if (info.status === 'error' || info.status === 'not_configured') return 'is-error'
+  if (info.stale && info.auto_sync_enabled) return 'is-warning'
+  return 'is-available'
+})
+
+const syncDisabled = computed(() => syncing.value || saving.value || dirty.value)
+
 let isMounted = true
 let activeRequest: AbortController | null = null
 
@@ -234,6 +316,14 @@ watch(
   },
 )
 
+watch(
+  () => form.auto_sync_interval_minutes,
+  () => {
+    autoSyncIntervalError.value = ''
+    scannerActionError.value = ''
+  },
+)
+
 function focusAddress(): void {
   void nextTick(() => document.getElementById('router-address')?.focus())
 }
@@ -252,6 +342,10 @@ function focusSshUsername(): void {
 
 function focusSshPassword(): void {
   void nextTick(() => document.getElementById('router-ssh-password')?.focus())
+}
+
+function focusSyncInterval(): void {
+  void nextTick(() => document.getElementById('router-sync-interval')?.focus())
 }
 
 function cancelAvailabilityCheck(): void {
@@ -463,6 +557,9 @@ function handleAvailabilityVisibilityChange(): void {
 
 async function load(): Promise<void> {
   activeRequest?.abort()
+  scannerRequest?.abort()
+  scannerRequest = null
+  scannerSequence += 1
   cancelAvailabilityCheck()
   cancelSnmpAvailabilityCheck()
   cancelSshAvailabilityCheck()
@@ -475,6 +572,9 @@ async function load(): Promise<void> {
   sshAvailability.value = null
   sshAvailabilityError.value = ''
   sshAvailabilityRejected = false
+  scannerInfo.value = null
+  scannerLoading.value = false
+  scannerActionError.value = ''
   const controller = new AbortController()
   activeRequest = controller
   loading.value = true
@@ -485,6 +585,7 @@ async function load(): Promise<void> {
   snmpPasswordError.value = ''
   sshUsernameError.value = ''
   sshPasswordError.value = ''
+  autoSyncIntervalError.value = ''
 
   try {
     const response = await apiRequest<RouterSettingsResponse>('/settings/router/', {
@@ -503,6 +604,10 @@ async function load(): Promise<void> {
     form.ssh_username = response.router.ssh_username
     form.ssh_password = savedSshPassword.value
     showSshPassword.value = false
+    savedAutoSyncEnabled.value = response.router.auto_sync_enabled ?? true
+    savedAutoSyncIntervalMinutes.value = response.router.auto_sync_interval_minutes ?? 5
+    form.auto_sync_enabled = savedAutoSyncEnabled.value
+    form.auto_sync_interval_minutes = savedAutoSyncIntervalMinutes.value
   } catch (error) {
     if (!isMounted || controller.signal.aborted) return
     loadError.value = errorMessage(error, 'Не удалось загрузить настройки роутера.')
@@ -513,8 +618,60 @@ async function load(): Promise<void> {
         scheduleAvailabilityCheck()
         scheduleSnmpAvailabilityCheck()
         scheduleSshAvailabilityCheck()
+        void loadScannerStatus()
       }
     }
+  }
+}
+
+async function loadScannerStatus(): Promise<void> {
+  scannerRequest?.abort()
+  const controller = new AbortController()
+  const sequence = ++scannerSequence
+  scannerRequest = controller
+  scannerLoading.value = true
+  try {
+    const response = await apiRequest<HostsSyncResponse>('/hosts/sync/', {
+      signal: controller.signal,
+    })
+    if (!isMounted || sequence !== scannerSequence || controller.signal.aborted) return
+    scannerInfo.value = response.scanner
+  } catch (error) {
+    if (!isMounted || sequence !== scannerSequence || controller.signal.aborted) return
+    scannerActionError.value = errorMessage(
+      error,
+      'Не удалось получить состояние синхронизации.',
+    )
+  } finally {
+    if (scannerRequest === controller) scannerRequest = null
+    if (isMounted && sequence === scannerSequence) scannerLoading.value = false
+  }
+}
+
+async function syncConfig(): Promise<void> {
+  if (syncDisabled.value) return
+  syncing.value = true
+  scannerActionError.value = ''
+  try {
+    const response = await apiRequest<HostsSyncResponse>('/hosts/sync/', {
+      method: 'POST',
+      body: {},
+    })
+    if (!isMounted) return
+    scannerInfo.value = response.scanner
+    if (response.scanner.status === 'ok') {
+      toast.success(
+        `Синхронизация выполнена: найдено ${response.scanner.hosts_found}, добавлено ${response.scanner.added_count}, убрано ${response.scanner.removed_count}.`,
+      )
+    }
+  } catch (error) {
+    if (!isMounted) return
+    scannerActionError.value = errorMessage(
+      error,
+      'Не удалось синхронизировать список хостов.',
+    )
+  } finally {
+    if (isMounted) syncing.value = false
   }
 }
 
@@ -526,11 +683,15 @@ function resetForm(): void {
   form.ssh_username = savedSshUsername.value
   form.ssh_password = savedSshPassword.value
   showSshPassword.value = false
+  form.auto_sync_enabled = savedAutoSyncEnabled.value
+  form.auto_sync_interval_minutes = savedAutoSyncIntervalMinutes.value
   addressError.value = ''
   snmpUsernameError.value = ''
   snmpPasswordError.value = ''
   sshUsernameError.value = ''
   sshPasswordError.value = ''
+  autoSyncIntervalError.value = ''
+  scannerActionError.value = ''
   generalError.value = ''
   focusAddress()
 }
@@ -542,6 +703,8 @@ async function save(): Promise<void> {
   snmpPasswordError.value = ''
   sshUsernameError.value = ''
   sshPasswordError.value = ''
+  autoSyncIntervalError.value = ''
+  scannerActionError.value = ''
   generalError.value = ''
 
   const address = form.address.trim()
@@ -611,16 +774,31 @@ async function save(): Promise<void> {
     return
   }
 
+  const autoSyncInterval = Number(form.auto_sync_interval_minutes)
+  if (
+    !Number.isInteger(autoSyncInterval) ||
+    autoSyncInterval < 1 ||
+    autoSyncInterval > 1440
+  ) {
+    autoSyncIntervalError.value = 'Укажите целое число от 1 до 1440 минут.'
+    focusSyncInterval()
+    return
+  }
+
   const payload: {
     address: string
     snmp_username: string
     snmp_password?: string
     ssh_username: string
     ssh_password?: string
+    auto_sync_enabled: boolean
+    auto_sync_interval_minutes: number
   } = {
     address,
     snmp_username: snmpUsername,
     ssh_username: sshUsername,
+    auto_sync_enabled: form.auto_sync_enabled,
+    auto_sync_interval_minutes: autoSyncInterval,
   }
   if (snmpPassword) payload.snmp_password = snmpPassword
   else if (!snmpUsername) payload.snmp_password = ''
@@ -647,6 +825,10 @@ async function save(): Promise<void> {
     form.ssh_username = response.router.ssh_username
     form.ssh_password = savedSshPassword.value
     showSshPassword.value = false
+    savedAutoSyncEnabled.value = response.router.auto_sync_enabled ?? true
+    savedAutoSyncIntervalMinutes.value = response.router.auto_sync_interval_minutes ?? 5
+    form.auto_sync_enabled = savedAutoSyncEnabled.value
+    form.auto_sync_interval_minutes = savedAutoSyncIntervalMinutes.value
     saved = true
     toast.success('Настройки роутера сохранены.')
   } catch (error) {
@@ -673,11 +855,16 @@ async function save(): Promise<void> {
       sshPasswordError.value = fields.ssh_password
       handled = true
     }
+    if (fields.auto_sync_interval_minutes) {
+      autoSyncIntervalError.value = fields.auto_sync_interval_minutes
+      handled = true
+    }
     if (handled) {
       if (fields.address) focusAddress()
       else if (fields.snmp_username) focusSnmpUsername()
       else if (fields.snmp_password) focusSnmpPassword()
       else if (fields.ssh_username) focusSshUsername()
+      else if (fields.auto_sync_interval_minutes) focusSyncInterval()
       else focusSshPassword()
     } else {
       generalError.value = errorMessage(error, 'Не удалось сохранить настройки роутера.')
@@ -689,6 +876,7 @@ async function save(): Promise<void> {
         scheduleAvailabilityCheck()
         scheduleSnmpAvailabilityCheck()
         scheduleSshAvailabilityCheck()
+        void loadScannerStatus()
       }
     }
   }
@@ -708,6 +896,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   isMounted = false
   activeRequest?.abort()
+  scannerRequest?.abort()
+  scannerRequest = null
+  scannerSequence += 1
   cancelAvailabilityCheck()
   cancelSnmpAvailabilityCheck()
   cancelSshAvailabilityCheck()
@@ -1005,6 +1196,104 @@ onBeforeUnmount(() => {
               ></span>
               <span v-else class="ssh-status-dot" aria-hidden="true"></span>
               <p>{{ sshAvailabilityText }}</p>
+            </div>
+          </section>
+
+          <section
+            class="sync-block"
+            aria-labelledby="router-sync-title"
+            :aria-busy="syncing ? 'true' : 'false'"
+          >
+            <header class="sync-header">
+              <span class="sync-icon" aria-hidden="true">
+                <AppIcon name="refresh" :size="18" />
+              </span>
+              <div class="sync-heading">
+                <h3 id="router-sync-title">Синхронизация с конфигурацией роутера</h3>
+                <p>
+                  Добавляет новые IP SLA-хосты и убирает из «Табло» тесты, которых больше
+                  нет в конфигурации роутера.
+                </p>
+              </div>
+            </header>
+
+            <div class="sync-schedule">
+              <label class="sync-checkbox" for="router-sync-enabled">
+                <input
+                  id="router-sync-enabled"
+                  v-model="form.auto_sync_enabled"
+                  type="checkbox"
+                  name="auto_sync_enabled"
+                />
+                <span>Выполнять автосинхронизацию каждые</span>
+              </label>
+              <div class="sync-interval" :class="{ 'has-error': !!autoSyncIntervalError }">
+                <input
+                  id="router-sync-interval"
+                  v-model.number="form.auto_sync_interval_minutes"
+                  class="input sync-interval-input"
+                  type="number"
+                  name="auto_sync_interval_minutes"
+                  min="1"
+                  max="1440"
+                  step="1"
+                  inputmode="numeric"
+                  aria-label="Интервал автосинхронизации в минутах"
+                  :aria-invalid="autoSyncIntervalError ? 'true' : 'false'"
+                  :aria-describedby="
+                    autoSyncIntervalError
+                      ? 'router-sync-interval-error'
+                      : 'router-sync-interval-hint'
+                  "
+                />
+                <span>мин.</span>
+              </div>
+            </div>
+            <p
+              v-if="autoSyncIntervalError"
+              id="router-sync-interval-error"
+              class="field-error sync-field-error"
+              role="alert"
+            >
+              <AppIcon name="alert-circle" :size="15" />
+              <span>{{ autoSyncIntervalError }}</span>
+            </p>
+            <p v-else id="router-sync-interval-hint" class="field-hint">
+              Целое число от 1 до 1440. По умолчанию — 5 минут. Синхронизация использует
+              сохранённые настройки.
+            </p>
+
+            <div class="sync-actions">
+              <div
+                class="sync-status"
+                :class="scannerStatusClass"
+                role="status"
+                aria-live="polite"
+              >
+                <span
+                  v-if="scannerStatusClass === 'is-checking'"
+                  class="spinner router-status-spinner"
+                  aria-hidden="true"
+                ></span>
+                <span v-else class="sync-status-dot" aria-hidden="true"></span>
+                <p>{{ scannerStatusText }}</p>
+              </div>
+              <button
+                type="button"
+                class="btn btn-primary sync-button"
+                :disabled="syncDisabled"
+                :title="dirty ? 'Сначала сохраните изменения настроек' : undefined"
+                @click="syncConfig"
+              >
+                <span v-if="syncing" class="spinner spinner-sm" aria-hidden="true"></span>
+                <AppIcon v-else name="refresh" :size="16" />
+                {{ syncing ? 'Синхронизируем…' : 'Синхронизировать' }}
+              </button>
+            </div>
+
+            <div v-if="scannerActionError" class="form-alert" role="alert">
+              <AppIcon name="alert-circle" :size="18" />
+              <span>{{ scannerActionError }}</span>
             </div>
           </section>
 
@@ -1498,6 +1787,176 @@ onBeforeUnmount(() => {
   color: var(--danger-text);
 }
 
+.sync-block {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.sync-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.sync-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid var(--accent-border);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.sync-heading {
+  min-width: 0;
+}
+
+.sync-header h3 {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.sync-header p {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sync-schedule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.sync-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sync-checkbox input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.sync-checkbox input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sync-interval {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.sync-interval-input {
+  width: 82px;
+  height: 38px;
+  min-height: 38px;
+  padding: 0 8px;
+  text-align: center;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.sync-interval.has-error .sync-interval-input {
+  border-color: var(--danger);
+}
+
+.sync-field-error {
+  margin-top: -8px;
+}
+
+.sync-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.sync-status {
+  display: flex;
+  flex: 1 1 280px;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.sync-status p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sync-status-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.sync-status.is-available .sync-status-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px var(--success-soft);
+}
+
+.sync-status.is-warning .sync-status-dot {
+  background: var(--warning);
+  box-shadow: 0 0 0 3px var(--warning-soft);
+}
+
+.sync-status.is-warning p {
+  color: var(--warning);
+}
+
+.sync-status.is-error .sync-status-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
+.sync-status.is-error p {
+  color: var(--danger-text);
+}
+
+.sync-button {
+  flex: none;
+  min-width: 170px;
+}
+
 .action-buttons {
   display: flex;
   align-items: center;
@@ -1533,6 +1992,25 @@ onBeforeUnmount(() => {
     gap: 15px;
     padding: 16px;
     border-radius: 14px;
+  }
+
+  .sync-block {
+    gap: 15px;
+    padding: 16px;
+    border-radius: 14px;
+  }
+
+  .sync-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .sync-status {
+    flex: none;
+  }
+
+  .sync-button {
+    width: 100%;
   }
 
   .snmp-fields {

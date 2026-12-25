@@ -74,6 +74,8 @@ const responseFormatter = new Intl.NumberFormat('ru-RU', {
   maximumFractionDigits: 2,
 })
 
+const autoSyncEnabled = computed(() => data.value?.scanner?.auto_sync_enabled ?? true)
+
 function formatResponse(value: number | null): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—'
   return responseFormatter.format(value)
@@ -117,6 +119,17 @@ const emptyState = computed<{
         settings: true,
         actionLabel: 'Проверить настройки',
         tone: 'error',
+      }
+    }
+    if (!autoSyncEnabled.value) {
+      return {
+        icon: 'server',
+        title: 'IP SLA тесты не найдены',
+        detail:
+          'На роутере нет настроенных IP SLA тестов. Автосинхронизация отключена — запустите синхронизацию в настройках роутера.',
+        settings: true,
+        actionLabel: 'Настроить синхронизацию',
+        tone: 'neutral',
       }
     }
     return {
@@ -441,12 +454,22 @@ onBeforeUnmount(() => {
           <span
             v-if="testIds.length"
             class="auto-refresh-note"
-            :title="`Данные IP SLA обновляются каждые ${data.collector.interval_seconds} с, список тестов — каждые ${formatInterval(data.scanner?.interval_seconds ?? 300)}`"
+            :title="
+              autoSyncEnabled
+                ? `Данные IP SLA обновляются каждые ${data.collector.interval_seconds} с, список тестов — каждые ${formatInterval(data.scanner?.interval_seconds ?? 300)}`
+                : `Данные IP SLA обновляются каждые ${data.collector.interval_seconds} с. Автосинхронизация списка отключена.`
+            "
           >
             <span class="auto-refresh-dot" aria-hidden="true"></span>
             данные каждые {{ data.collector.interval_seconds }} с
-            <span class="auto-refresh-sep" aria-hidden="true">·</span>
-            список каждые {{ formatInterval(data.scanner?.interval_seconds ?? 300) }}
+            <template v-if="autoSyncEnabled">
+              <span class="auto-refresh-sep" aria-hidden="true">·</span>
+              список каждые {{ formatInterval(data.scanner?.interval_seconds ?? 300) }}
+            </template>
+            <template v-else>
+              <span class="auto-refresh-sep" aria-hidden="true">·</span>
+              список вручную
+            </template>
           </span>
         </div>
       </section>

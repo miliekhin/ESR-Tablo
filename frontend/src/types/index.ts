@@ -52,6 +52,8 @@ export interface RouterSettings {
   snmp_password: string
   ssh_username: string
   ssh_password: string
+  auto_sync_enabled: boolean
+  auto_sync_interval_minutes: number
   updated_at: string
 }
 
@@ -173,10 +175,15 @@ export interface HostsScannerInfo {
   last_attempt_at: string | null
   last_success_at: string | null
   interval_seconds: number
+  auto_sync_enabled: boolean
   stale: boolean
   hosts_found: number
   added_count: number
   removed_count: number
+}
+
+export interface HostsSyncResponse {
+  scanner: HostsScannerInfo
 }
 
 export interface HostsOverview {

@@ -26,6 +26,8 @@ let latencyDelayMs = 0
 let tick = 0
 let requestCount = 0
 let intervalSeconds = 30
+let autoSyncEnabledMock = true
+let autoSyncIntervalMockSeconds = 300
 const latencyRequests: string[] = []
 
 function iso(ms: number): string {
@@ -267,11 +269,12 @@ function buildPayload() {
       reason: scannerError ? 'timeout' : null,
       last_attempt_at: hasScannerSuccess || scannerError ? iso(now) : null,
       last_success_at: hasScannerSuccess ? iso(lastSuccess) : null,
-      interval_seconds: 300,
+      interval_seconds: autoSyncIntervalMockSeconds,
       stale: false,
       hosts_found: testIds.length,
       added_count: mode === 'new-host' ? 1 : 0,
       removed_count: 0,
+      auto_sync_enabled: autoSyncEnabledMock,
     },
   }
 }
@@ -348,6 +351,8 @@ test.describe('Хосты — доступность по IP SLA', () => {
     tick = 0
     requestCount = 0
     intervalSeconds = 30
+    autoSyncEnabledMock = true
+    autoSyncIntervalMockSeconds = 300
     latencyRequests.length = 0
     await installHostsRoute(page)
     await installLatencyRoute(page)
@@ -713,6 +718,25 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await refreshHosts(page)
     await expect(page.locator('.host-row[data-host-id="101"]')).toBeVisible()
     await expect(page.locator('.hosts-scanner-notice')).toHaveCount(0)
+
+    autoSyncEnabledMock = false
+    autoSyncIntervalMockSeconds = 600
+    await refreshHosts(page)
+    const autoRefresh = summary.locator('.auto-refresh-note')
+    await expect(autoRefresh).toContainText('данные каждые 30 с')
+    await expect(autoRefresh).toContainText('список вручную')
+    await expect(autoRefresh).not.toContainText('список каждые')
+    await expect(autoRefresh).toHaveAttribute('title', /Автосинхронизация списка отключена/)
+    await expect(page.locator('.hosts-scanner-notice')).toHaveCount(0)
+
+    mode = 'no-tests'
+    await refreshHosts(page)
+    await expect(summary).toContainText('IP SLA тесты не найдены')
+    await expect(empty).toContainText('Автосинхронизация отключена')
+    await expect(empty.getByRole('link', { name: 'Настроить синхронизацию' })).toHaveAttribute(
+      'href',
+      '/settings/router',
+    )
   })
 
   test('мобильная версия показывает карточки без горизонтальной прокрутки', async ({ page }) => {

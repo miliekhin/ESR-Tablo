@@ -37,6 +37,8 @@ type RouterSettings = {
   snmp_password: string
   ssh_username: string
   ssh_password: string
+  auto_sync_enabled: boolean
+  auto_sync_interval_minutes: number
   updated_at: string
 }
 type SnmpCheckRequest = { address: string; snmp_username: string; snmp_password?: string }
@@ -70,6 +72,8 @@ async function saveSettings(
     snmp_password?: string
     ssh_username?: string
     ssh_password?: string
+    auto_sync_enabled?: boolean
+    auto_sync_interval_minutes?: number
   },
 ): Promise<void> {
   const response = await apiContext.fetch(ROUTER_URL, {
@@ -88,6 +92,8 @@ async function clearTestCredentials(apiContext: APIRequestContext): Promise<void
     snmp_password: '',
     ssh_username: '',
     ssh_password: '',
+    auto_sync_enabled: originalSettings.auto_sync_enabled,
+    auto_sync_interval_minutes: originalSettings.auto_sync_interval_minutes,
   })
 }
 
@@ -975,6 +981,116 @@ test.describe('Настройки роутера', () => {
     } finally {
       await viewerApi.dispose()
     }
+  })
+
+  test('блок синхронизации: запускает сканер, сохраняет расписание и валидирует интервал', async ({
+    page,
+  }) => {
+    let syncEnabled = true
+    let syncMinutes = 5
+    let syncAdded = 0
+    let syncedAt = '2026-12-25T12:00:00Z'
+    const syncRequests: string[] = []
+    await page.route('**/api/hosts/sync/', async (route) => {
+      const method = route.request().method()
+      syncRequests.push(method)
+      if (method === 'POST') {
+        syncAdded = 1
+        syncedAt = new Date().toISOString()
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          scanner: {
+            status: 'ok',
+            reason: null,
+            last_attempt_at: syncedAt,
+            last_success_at: syncedAt,
+            interval_seconds: syncMinutes * 60,
+            stale: false,
+            hosts_found: 2,
+            added_count: syncAdded,
+            removed_count: 0,
+            auto_sync_enabled: syncEnabled,
+          },
+        }),
+      })
+    })
+
+    await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
+    await page.goto('/settings/router')
+    await expect(page).toHaveURL(/\/settings\/router$/)
+    const block = page.locator('.sync-block')
+    const checkbox = block.getByLabel('Выполнять автосинхронизацию каждые', { exact: true })
+    const interval = block.getByLabel('Интервал автосинхронизации в минутах', { exact: true })
+    const syncButton = block.getByRole('button', { name: 'Синхронизировать', exact: true })
+    const syncStatus = block.locator('.sync-status')
+
+    await expect(
+      block.getByRole('heading', { name: 'Синхронизация с конфигурацией роутера' }),
+    ).toBeVisible()
+    await expect.poll(() => syncRequests).toContain('GET')
+    await expect(checkbox).toBeChecked()
+    await expect(interval).toHaveValue('5')
+    await expect(syncStatus).toContainText('Синхронизировано')
+    await expect(syncStatus).toContainText('найдено хостов — 2, добавлено — 0, убрано — 0')
+    await expect(syncButton).toBeEnabled()
+
+    await syncButton.click()
+    await expect.poll(() => syncRequests.filter((method) => method === 'POST')).toHaveLength(1)
+    await expect(syncStatus).toContainText('добавлено — 1')
+    await expect(syncButton).toBeEnabled()
+
+    await checkbox.uncheck()
+    await interval.fill('15')
+    await expect(syncButton).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Отменить', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Отменить', exact: true }).click()
+    await expect(checkbox).toBeChecked()
+    await expect(interval).toHaveValue('5')
+    await expect(syncButton).toBeEnabled()
+
+    syncEnabled = false
+    syncMinutes = 15
+    await checkbox.uncheck()
+    await interval.fill('15')
+    const saveResponse = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(ROUTER_URL) && response.request().method() === 'PATCH',
+    )
+    await saveButton(page).click()
+    expect((await saveResponse).status()).toBe(200)
+    await expect.poll(async () => (await readRouterSettings(api)).auto_sync_enabled).toBe(false)
+    await expect
+      .poll(async () => (await readRouterSettings(api)).auto_sync_interval_minutes)
+      .toBe(15)
+    await expect(syncStatus).toContainText('Автосинхронизация отключена')
+    await expect(syncButton).toBeEnabled()
+
+    await page.reload()
+    await expect(
+      block.getByRole('heading', { name: 'Синхронизация с конфигурацией роутера' }),
+    ).toBeVisible()
+    await expect(checkbox).not.toBeChecked()
+    await expect(interval).toHaveValue('15')
+    await expect(syncStatus).toContainText('Автосинхронизация отключена')
+
+    const patchCalls: string[] = []
+    page.on('request', (request) => {
+      if (request.url().endsWith(ROUTER_URL) && request.method() === 'PATCH') {
+        patchCalls.push(request.url())
+      }
+    })
+    await checkbox.check()
+    await interval.fill('0')
+    await saveButton(page).click()
+    await expect(block.locator('.sync-field-error')).toContainText(
+      'Укажите целое число от 1 до 1440 минут.',
+    )
+    await expect(interval).toHaveAttribute('aria-invalid', 'true')
+    await expect(interval).toBeFocused()
+    expect(patchCalls).toHaveLength(0)
   })
 
   test.describe('Настройки роутера на мобильном', () => {

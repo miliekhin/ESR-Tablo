@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from django.db import transaction
 from django.utils import timezone
 
-from accounts.models import RouterSettings
+from accounts.models import (
+    DEFAULT_AUTO_SYNC_INTERVAL_MINUTES,
+    MAX_AUTO_SYNC_INTERVAL_MINUTES,
+    MIN_AUTO_SYNC_INTERVAL_MINUTES,
+    RouterSettings,
+)
 from monitoring.services import get_poll_interval_seconds, get_stale_after_seconds, iso_utc
 
 from .ipsla import (
@@ -46,13 +50,25 @@ LATENCY_RANGE_OPTIONS: dict[str, tuple[int, int]] = {
 }
 
 
+def get_config_scan_settings() -> tuple[bool, int]:
+    """Настройки автосинхронизации из карточки роутера: (включена, интервал в секундах)."""
+
+    router = (
+        RouterSettings.objects.filter(pk=1)
+        .only("auto_sync_enabled", "auto_sync_interval_minutes")
+        .first()
+    )
+    if router is None:
+        return True, DEFAULT_CONFIG_SCAN_INTERVAL_SECONDS
+    minutes = max(
+        MIN_AUTO_SYNC_INTERVAL_MINUTES,
+        min(MAX_AUTO_SYNC_INTERVAL_MINUTES, int(router.auto_sync_interval_minutes)),
+    )
+    return bool(router.auto_sync_enabled), minutes * 60
+
+
 def get_config_scan_interval_seconds() -> int:
-    raw = os.environ.get("ROUTER_CONFIG_SCAN_INTERVAL_SECONDS", "").strip()
-    try:
-        value = int(raw) if raw else DEFAULT_CONFIG_SCAN_INTERVAL_SECONDS
-    except ValueError:
-        value = DEFAULT_CONFIG_SCAN_INTERVAL_SECONDS
-    return max(30, value)
+    return get_config_scan_settings()[1]
 
 
 def _save_state(
@@ -785,13 +801,14 @@ def _scanner_info(
     matches: bool,
     now_utc: datetime,
 ) -> dict:
-    interval_seconds = get_config_scan_interval_seconds()
+    auto_sync_enabled, interval_seconds = get_config_scan_settings()
     last_success_at = (
         scanner.last_success_at if matches and scanner is not None else None
     )
-    stale = last_success_at is None or (
-        now_utc - _utc(last_success_at)
-    ).total_seconds() > interval_seconds * 2
+    stale = auto_sync_enabled and (
+        last_success_at is None
+        or (now_utc - _utc(last_success_at)).total_seconds() > interval_seconds * 2
+    )
     return {
         "status": scanner.status if matches and scanner is not None else HostsCollectorStatus.UNKNOWN,
         "reason": scanner.last_error_code
@@ -805,6 +822,7 @@ def _scanner_info(
         else None,
         "last_success_at": iso_utc(last_success_at) if last_success_at else None,
         "interval_seconds": interval_seconds,
+        "auto_sync_enabled": auto_sync_enabled,
         "stale": stale,
         "hosts_found": scanner.hosts_found
         if matches and scanner is not None and last_success_at is not None
@@ -816,3 +834,11 @@ def _scanner_info(
         if matches and scanner is not None and last_success_at is not None
         else 0,
     }
+
+
+def get_scanner_status(now: datetime | None = None) -> dict:
+    now_utc = _utc(now or timezone.now())
+    address = _current_router_address()
+    scanner = RouterConfigScannerState.objects.filter(pk=1).first()
+    matches = scanner is not None and bool(address) and scanner.last_address == address
+    return _scanner_info(scanner, address, matches, now_utc)

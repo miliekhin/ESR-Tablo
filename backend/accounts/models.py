@@ -3,10 +3,15 @@ from __future__ import annotations
 import uuid
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from .credential_crypto import decrypt_secret, encrypt_secret
 from .sections import SECTION_ORDER, normalize_sections
+
+MIN_AUTO_SYNC_INTERVAL_MINUTES = 1
+MAX_AUTO_SYNC_INTERVAL_MINUTES = 1440
+DEFAULT_AUTO_SYNC_INTERVAL_MINUTES = 5
 
 
 class UserManager(BaseUserManager):
@@ -122,6 +127,18 @@ class RouterSettings(models.Model):
         "Пароль SSH (зашифрован)",
         blank=True,
         default="",
+    )
+    auto_sync_enabled = models.BooleanField(
+        "Выполнять автосинхронизацию",
+        default=True,
+    )
+    auto_sync_interval_minutes = models.PositiveSmallIntegerField(
+        "Интервал автосинхронизации, мин.",
+        default=DEFAULT_AUTO_SYNC_INTERVAL_MINUTES,
+        validators=[
+            MinValueValidator(MIN_AUTO_SYNC_INTERVAL_MINUTES),
+            MaxValueValidator(MAX_AUTO_SYNC_INTERVAL_MINUTES),
+        ],
     )
     updated_at = models.DateTimeField("Обновлён", auto_now=True)
 

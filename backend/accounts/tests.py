@@ -591,6 +591,57 @@ class RouterSettingsTests(ApiTestMixin, TestCase):
         self.assertEqual(cleared.status_code, 200, cleared.content)
         self.assertEqual(cleared.json()["router"]["address"], "")
 
+    def test_auto_sync_settings_defaults_and_validation(self):
+        self.login_admin()
+        router = self.request("get", "/api/settings/router/").json()["router"]
+        self.assertIs(router["auto_sync_enabled"], True)
+        self.assertEqual(router["auto_sync_interval_minutes"], 5)
+
+        for invalid in (0, 1441, -1, "abc", 1.5, None, True):
+            with self.subTest(interval=invalid):
+                response = self.request(
+                    "patch",
+                    "/api/settings/router/",
+                    {"auto_sync_interval_minutes": invalid},
+                )
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assertIn("auto_sync_interval_minutes", response.json())
+
+        saved = self.request(
+            "patch",
+            "/api/settings/router/",
+            {"auto_sync_enabled": False, "auto_sync_interval_minutes": 15},
+        )
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.assertIs(saved.json()["router"]["auto_sync_enabled"], False)
+        self.assertEqual(saved.json()["router"]["auto_sync_interval_minutes"], 15)
+
+        changed_address = self.request(
+            "put",
+            "/api/settings/router/",
+            {"address": "10.0.0.5"},
+        )
+        self.assertEqual(changed_address.status_code, 200, changed_address.content)
+        self.assertIs(changed_address.json()["router"]["auto_sync_enabled"], False)
+        self.assertEqual(
+            changed_address.json()["router"]["auto_sync_interval_minutes"], 15
+        )
+
+        enabled = self.request(
+            "patch", "/api/settings/router/", {"auto_sync_enabled": True}
+        )
+        self.assertEqual(enabled.status_code, 200, enabled.content)
+        self.assertIs(enabled.json()["router"]["auto_sync_enabled"], True)
+        self.assertEqual(enabled.json()["router"]["auto_sync_interval_minutes"], 15)
+
+        bounds = self.request(
+            "patch",
+            "/api/settings/router/",
+            {"auto_sync_interval_minutes": 1440},
+        )
+        self.assertEqual(bounds.status_code, 200, bounds.content)
+        self.assertEqual(bounds.json()["router"]["auto_sync_interval_minutes"], 1440)
+
     def test_updating_router_settings_requires_csrf(self):
         self.login_admin()
         without_token = self.request(
@@ -1430,6 +1481,8 @@ class RouterSettingsSshTests(ApiTestMixin, TestCase):
                         "snmp_password": "S3cure!SnmpPass-27",
                         "ssh_username": "admin",
                         "ssh_password": self.ssh_password,
+                        "auto_sync_enabled": True,
+                        "auto_sync_interval_minutes": 5,
                         "updated_at": fetched.json()["router"]["updated_at"],
                     },
                 )
