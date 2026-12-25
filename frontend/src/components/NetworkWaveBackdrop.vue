@@ -27,7 +27,6 @@ let context: CanvasRenderingContext2D | null = null
 let resizeObserver: ResizeObserver | null = null
 let motionQuery: MediaQueryList | null = null
 let backgroundCache: HTMLCanvasElement | null = null
-let glowSprite: HTMLCanvasElement | null = null
 let frameId = 0
 let width = 0
 let height = 0
@@ -43,15 +42,15 @@ const settings = {
   spacing: 92,
   connectionDistance: 132,
   movementSpeed: 0.00035,
-  movementPower: 20,
-  mouseRadius: 185,
-  mousePower: 62,
+  movementPower: 22,
+  mouseRadius: 190,
+  mousePower: 65,
   waveSpeed: 4,
-  wavePower: 62,
+  wavePower: 65,
   lineColor: '118, 166, 255',
   nodeColor: '176, 214, 255',
   lineOpacity: 0.5,
-  maxWaveRadius: 900,
+  maxWaveRadius: 800,
 }
 const DRAW_INTERVAL_MS = 1000 / 30
 
@@ -253,37 +252,11 @@ function drawConnections(): void {
   context.globalAlpha = 1
 }
 
-function getGlowSprite(): HTMLCanvasElement {
-  if (glowSprite) return glowSprite
-  const sprite = document.createElement('canvas')
-  sprite.width = 32
-  sprite.height = 32
-  const spriteContext = sprite.getContext('2d')
-  if (spriteContext) {
-    const glow = spriteContext.createRadialGradient(16, 16, 0, 16, 16, 16)
-    glow.addColorStop(0, 'rgba(210, 235, 255, 1)')
-    glow.addColorStop(0.16, 'rgba(150, 205, 255, 0.9)')
-    glow.addColorStop(0.4, 'rgba(96, 165, 250, 0.45)')
-    glow.addColorStop(0.72, 'rgba(59, 130, 246, 0.12)')
-    glow.addColorStop(1, 'rgba(59, 130, 246, 0)')
-    spriteContext.fillStyle = glow
-    spriteContext.fillRect(0, 0, 32, 32)
-  }
-  glowSprite = sprite
-  return sprite
-}
-
 function drawNodes(time: number): void {
   if (!context) return
-  const glow = getGlowSprite()
   for (const point of nodes) {
     const pulse = 0.7 + Math.sin(time * 0.002 + point.phase) * 0.3
     const alpha = point.brightness * pulse
-    const glowSize = 20 + point.size * 5
-
-    context.globalAlpha = alpha * 0.9
-    context.drawImage(glow, point.x - glowSize / 2, point.y - glowSize / 2, glowSize, glowSize)
-
     context.globalAlpha = alpha
     context.beginPath()
     context.fillStyle = 'rgba(235, 245, 255, 0.95)'
@@ -299,7 +272,7 @@ function drawWaves(): void {
     const alpha = Math.max(0, 1 - wave.radius / settings.maxWaveRadius)
     context.beginPath()
     context.arc(wave.x, wave.y, wave.radius, 0, Math.PI * 2)
-    context.strokeStyle = `rgba(115, 175, 255, ${alpha * 0.5})`
+    context.strokeStyle = `rgba(115, 175, 255, ${alpha * 0.2})`
     context.lineWidth = 1.5
     context.shadowColor = '#60a5fa'
     context.shadowBlur = 15
