@@ -1314,7 +1314,7 @@ onBeforeUnmount(() => {
 }
 
 .hosts-table tbody tr.host-latency-row td {
-  padding: 0 18px 18px;
+  padding: 8px;
   border-top: 0;
   background: transparent;
   white-space: normal;
