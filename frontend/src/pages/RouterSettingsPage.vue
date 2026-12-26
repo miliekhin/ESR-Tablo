@@ -917,18 +917,27 @@ onBeforeUnmount(() => {
       description="Укажите адрес ESR-3250 и параметры доступа к устройству по SNMP и SSH."
     />
 
-  <Teleport v-if="topbarReady" to="#topbar-actions">
-      <button
-        v-if="dirty"
-        type="submit"
-        form="router-settings-form"
-        class="btn btn-primary btn-sm apply-button"
-        :disabled="saving"
-      >
-        <span v-if="saving" class="spinner spinner-sm" aria-hidden="true"></span>
-        <AppIcon v-else name="check" :size="17" />
-        Применить
-      </button>
+    <Teleport v-if="topbarReady" to="#topbar-actions">
+      <template v-if="dirty">
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm topbar-cancel"
+          :disabled="saving"
+          @click="resetForm"
+        >
+          Отменить
+        </button>
+        <button
+          type="submit"
+          form="router-settings-form"
+          class="btn btn-primary btn-sm apply-button"
+          :disabled="saving"
+        >
+          <span v-if="saving" class="spinner spinner-sm" aria-hidden="true"></span>
+          <AppIcon v-else name="check" :size="17" />
+          Применить
+        </button>
+      </template>
     </Teleport>
 
     <div v-if="loading" class="router-card settings-state" role="status">
@@ -1004,8 +1013,7 @@ onBeforeUnmount(() => {
               <span>{{ addressError }}</span>
             </p>
             <p v-else id="router-address-hint" class="field-hint">
-              Без http://, порта и пути. Например: 192.168.1.1 или router.local. Оставьте поле
-              пустым, чтобы не указывать адрес.
+              Без http://, порта и пути. Например: 192.168.1.1 или router.local.
             </p>
           </div>
         </div>
@@ -1357,15 +1365,6 @@ onBeforeUnmount(() => {
           <span v-else-if="hasSavedSettings">Настройки сохранены</span>
           <span v-else>Настройки ещё не заданы</span>
         </p>
-        <button
-          v-if="dirty"
-          type="button"
-          class="btn btn-secondary btn-sm"
-          :disabled="saving"
-          @click="resetForm"
-        >
-          Отменить
-        </button>
       </div>
     </form>
   </div>
@@ -2118,6 +2117,13 @@ onBeforeUnmount(() => {
 
 .apply-button {
   min-width: 118px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+}
+
+.topbar-cancel {
   height: 38px;
   padding: 0 16px;
   border-radius: var(--radius-md);

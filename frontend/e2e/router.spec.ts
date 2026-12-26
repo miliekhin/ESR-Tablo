@@ -105,6 +105,10 @@ function saveButton(page: Page) {
   return page.locator('header.topbar').getByRole('button', { name: 'Применить', exact: true })
 }
 
+function cancelButton(page: Page) {
+  return page.locator('header.topbar').getByRole('button', { name: 'Отменить', exact: true })
+}
+
 function statusLine(page: Page) {
   return page.locator('.router-status')
 }
@@ -304,6 +308,7 @@ test.describe('Настройки роутера', () => {
     await expect(sshPassword).toHaveAttribute('type', 'password')
     await expect(sshPassword).toHaveAttribute('placeholder', 'Введите пароль')
     await expect(saveButton(page)).toHaveCount(0)
+    await expect(cancelButton(page)).toHaveCount(0)
     await expect(page.locator('.card-loading')).toHaveCount(0)
     await expect(page.locator('.router-availability')).toHaveCount(0)
     await expect(page.locator('.router-art')).toHaveCount(0)
@@ -322,6 +327,11 @@ test.describe('Настройки роутера', () => {
     // Некорректный адрес отклоняет backend, ошибка показывается у поля.
     await input.fill('http://192.168.1.1')
     await expect(saveButton(page)).toBeVisible()
+    await expect(cancelButton(page)).toBeVisible()
+    const cancelBox = await cancelButton(page).boundingBox()
+    const applyBox = await saveButton(page).boundingBox()
+    expect(cancelBox!.y).toBe(applyBox!.y)
+    expect(cancelBox!.x + cancelBox!.width).toBeLessThan(applyBox!.x)
     const invalidResponse = page.waitForResponse(
       (response) =>
         response.url().endsWith(ROUTER_URL) && response.request().method() === 'PATCH',
@@ -349,6 +359,7 @@ test.describe('Настройки роутера', () => {
     await expect(input).toHaveValue('192.168.10.20')
     await expect(page.locator('.change-note')).toContainText('Настройки сохранены')
     await expect(saveButton(page)).toHaveCount(0)
+    await expect(cancelButton(page)).toHaveCount(0)
     expect(await readAddress(api)).toBe('192.168.10.20')
     const availabilityStatus = statusLine(page)
     await expect(availabilityStatus).toHaveAttribute('data-state', 'available')
@@ -1060,8 +1071,9 @@ test.describe('Настройки роутера', () => {
     await checkbox.uncheck()
     await interval.fill('15')
     await expect(syncButton).toBeDisabled()
-    await expect(page.getByRole('button', { name: 'Отменить', exact: true })).toBeVisible()
-    await page.getByRole('button', { name: 'Отменить', exact: true }).click()
+    await expect(cancelButton(page)).toBeVisible()
+    await cancelButton(page).click()
+    await expect(cancelButton(page)).toHaveCount(0)
     await expect(checkbox).toBeChecked()
     await expect(interval).toHaveValue('5')
     await expect(syncButton).toBeEnabled()
@@ -1137,6 +1149,7 @@ test.describe('Настройки роутера', () => {
       await expect(sshUsername).toBeVisible()
       await expect(sshPassword).toBeVisible()
       await expect(saveButton(page)).toHaveCount(0)
+      await expect(cancelButton(page)).toHaveCount(0)
       await expect(sidebar).not.toHaveClass(/is-open/)
       if (originalAddress) {
         await expect(statusLine(page)).toHaveAttribute('data-state', 'available')
@@ -1147,7 +1160,9 @@ test.describe('Настройки роутера', () => {
       // Заполняем SNMP-поля, чтобы проверить их вёрстку и статус на узком экране.
       await input.fill(CHECK_ADDRESS)
       await expect(saveButton(page)).toBeVisible()
+      await expect(cancelButton(page)).toBeVisible()
       await expect(page.locator('header.topbar')).toContainText('Применить')
+      await expect(page.locator('header.topbar')).toContainText('Отменить')
       await username.fill(SNMP_USER)
       await password.fill(SNMP_PASSWORD)
       await expect(snmpStatusLine(page)).toHaveAttribute('data-state', 'available')
