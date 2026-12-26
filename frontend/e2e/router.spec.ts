@@ -353,7 +353,7 @@ test.describe('Настройки роутера', () => {
     )
     await saveButton(page).click()
     expect((await ipv4Response).status()).toBe(200)
-    await expect(page.locator('.toast-success').last()).toContainText(
+    await expect(page.locator('.toast-info').last()).toContainText(
       'Настройки роутера сохранены.',
     )
     await expect(input).toHaveValue('192.168.10.20')
@@ -514,7 +514,7 @@ test.describe('Настройки роутера', () => {
     )
     await saveButton(page).click()
     expect((await saveResponse).status()).toBe(200)
-    await expect(page.locator('.toast-success').last()).toContainText(
+    await expect(page.locator('.toast-info').last()).toContainText(
       'Настройки роутера сохранены.',
     )
     await expect(password).toHaveValue(SNMP_PASSWORD)
@@ -699,7 +699,7 @@ test.describe('Настройки роутера', () => {
     )
     await saveButton(page).click()
     expect((await saveResponse).status()).toBe(200)
-    await expect(page.locator('.toast-success').last()).toContainText(
+    await expect(page.locator('.toast-info').last()).toContainText(
       'Настройки роутера сохранены.',
     )
     await expect(password).toHaveValue(SSH_PASSWORD)
@@ -867,7 +867,7 @@ test.describe('Настройки роутера', () => {
     )
     await saveButton(page).click()
     expect((await saveResponse).status()).toBe(200)
-    await expect(page.locator('.toast-success').last()).toContainText(
+    await expect(page.locator('.toast-info').last()).toContainText(
       'Настройки роутера сохранены.',
     )
     await expect(snmpPassword).toHaveValue(SNMP_PASSWORD)
@@ -926,7 +926,7 @@ test.describe('Настройки роутера', () => {
     )
     await saveButton(page).click()
     expect((await secondSaveResponse).status()).toBe(200)
-    await expect(page.locator('.toast-success').last()).toContainText(
+    await expect(page.locator('.toast-info').last()).toContainText(
       'Настройки роутера сохранены.',
     )
     expect(await readRouterSettings(api)).toMatchObject({

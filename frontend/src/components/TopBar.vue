@@ -3,10 +3,12 @@ import { computed } from 'vue'
 
 import AppIcon from './AppIcon.vue'
 import { useAuthStore } from '../stores/auth'
+import { useToastStore } from '../stores/toast'
 
 defineEmits<{ 'open-menu': [] }>()
 
 const auth = useAuthStore()
+const toast = useToastStore()
 
 const initials = computed(() => {
   const name = auth.user?.full_name?.trim() ?? ''
@@ -42,6 +44,21 @@ const initials = computed(() => {
     <div class="topbar-right">
       <!-- Сюда страницы могут телепортировать свои действия для верхней панели. -->
       <div id="topbar-actions" class="topbar-actions"></div>
+      <button
+        type="button"
+        class="notifications-trigger"
+        :class="{ 'is-open': toast.panelOpen }"
+        :aria-label="toast.panelOpen ? 'Закрыть сообщения' : 'Открыть сообщения'"
+        :aria-expanded="toast.panelOpen"
+        aria-controls="notifications-panel"
+        :title="toast.panelOpen ? 'Закрыть сообщения' : 'Сообщения'"
+        @click="toast.togglePanel()"
+      >
+        <AppIcon name="bell" :size="20" />
+        <span v-if="toast.totalCount" class="notifications-badge" aria-hidden="true">
+          {{ toast.totalCount }}
+        </span>
+      </button>
     </div>
   </header>
 </template>
@@ -124,6 +141,7 @@ const initials = computed(() => {
 .topbar-right {
   display: flex;
   align-items: center;
+  gap: 10px;
   flex: none;
 }
 
@@ -133,6 +151,56 @@ const initials = computed(() => {
   justify-content: flex-end;
   gap: 10px;
   min-width: 0;
+}
+
+.notifications-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.notifications-trigger:hover,
+.notifications-trigger.is-open {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.notifications-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.notifications-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--danger-solid);
+  color: #ffffff;
+  box-shadow: 0 0 0 2px var(--surface);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 960px) {
@@ -165,6 +233,15 @@ const initials = computed(() => {
   }
 
   .mobile-menu-button {
+    width: 34px;
+    height: 34px;
+  }
+
+  .topbar-right {
+    gap: 6px;
+  }
+
+  .notifications-trigger {
     width: 34px;
     height: 34px;
   }

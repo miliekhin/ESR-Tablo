@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
+import {
+  isTopModal,
+  pushModalLayer,
+  removeModalLayer,
+  updateModalPanel,
+} from '../utils/modalLayers'
 import AppIcon from './AppIcon.vue'
 
 const props = withDefaults(
@@ -9,8 +15,9 @@ const props = withDefaults(
     kicker?: string
     size?: 'sm' | 'md' | 'lg' | 'xl'
     busy?: boolean
+    topLayer?: boolean
   }>(),
-  { size: 'md', busy: false },
+  { size: 'md', busy: false, topLayer: false },
 )
 
 const emit = defineEmits<{ close: [] }>()
@@ -29,6 +36,7 @@ function requestClose(): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (!isTopModal(uid)) return
   if (event.key === 'Escape') {
     event.preventDefault()
     requestClose()
@@ -59,9 +67,11 @@ function onKeydown(event: KeyboardEvent): void {
 
 onMounted(async () => {
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  document.body.classList.add('no-scroll')
+  updateModalPanel(uid, panel.value)
+  pushModalLayer(uid, panel.value)
   window.addEventListener('keydown', onKeydown, true)
   await nextTick()
+  updateModalPanel(uid, panel.value)
   if (!panel.value) return
   const preferred = panel.value.querySelector<HTMLElement>('[data-autofocus]')
   const first = panel.value.querySelector<HTMLElement>(FOCUSABLE)
@@ -70,15 +80,23 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown, true)
-  document.body.classList.remove('no-scroll')
-  previousFocus?.focus({ preventScroll: true })
+  const previousLayer = removeModalLayer(uid)
+  if (previousFocus?.isConnected) {
+    previousFocus.focus({ preventScroll: true })
+  } else {
+    previousLayer?.panel?.focus({ preventScroll: true })
+  }
 })
 </script>
 
 <template>
   <Teleport to="body">
     <Transition name="modal" appear>
-      <div class="modal-overlay" @mousedown.self="requestClose">
+      <div
+        class="modal-overlay"
+        :class="{ 'modal-overlay--top': topLayer }"
+        @mousedown.self="requestClose"
+      >
         <section
           ref="panel"
           class="modal-panel"
@@ -127,6 +145,10 @@ onBeforeUnmount(() => {
   background: var(--backdrop);
   backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
+}
+
+.modal-overlay--top {
+  z-index: 3000;
 }
 
 .modal-panel {
