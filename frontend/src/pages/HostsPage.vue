@@ -609,7 +609,7 @@ onBeforeUnmount(() => {
               </span>
               <div>
                 <h2 :id="`host-group-title-${group.id}`">{{ group.name || 'Общая группа' }}</h2>
-                <p>{{ group.description || 'Без описания' }}</p>
+                <p v-if="group.description">{{ group.description }}</p>
               </div>
             </div>
             <div class="hosts-card-tools">

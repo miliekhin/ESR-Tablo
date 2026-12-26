@@ -842,7 +842,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     groupsState = [
       { id: 1, name: 'Офис', description: 'Основные узлы', is_default: true, hosts: [101] },
       { id: 2, name: 'Резерв', description: 'Узлы филиала', is_default: false, hosts: [102] },
-      { id: 3, name: 'Архив', description: 'Пустая резервная группа', is_default: false, hosts: [] },
+      { id: 3, name: 'Архив', description: '', is_default: false, hosts: [] },
     ]
     await goToHosts(page)
 
@@ -853,6 +853,9 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(cards.nth(1).getByRole('heading', { level: 2, name: 'Резерв' })).toBeVisible()
     await expect(cards.nth(1)).toContainText('Узлы филиала')
     await expect(cards.nth(2).getByRole('heading', { level: 2, name: 'Архив' })).toBeVisible()
+    await expect(cards.nth(0).locator('.hosts-heading p')).toHaveText('Основные узлы')
+    await expect(cards.nth(2).locator('.hosts-heading p')).toHaveCount(0)
+    await expect(cards.nth(2)).not.toContainText('Без описания')
     await expect(cards.nth(0).locator('.host-row[data-host-id="101"]')).toHaveCount(1)
     await expect(cards.nth(0).locator('.host-row[data-host-id="102"]')).toHaveCount(0)
     await expect(cards.nth(1).locator('.host-row[data-host-id="102"]')).toHaveCount(1)
