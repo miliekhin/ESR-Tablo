@@ -100,7 +100,7 @@ class HostIntelligenceTests(SimpleTestCase):
             decode_destination(OctetText(b"not-an-ip"))
         self.assertEqual(error.exception.reason, "invalid_response")
 
-    def test_scan_skips_tests_without_enable_line_or_with_enable_false(self):
+    def test_scan_keeps_disabled_tests_in_inventory_with_enabled_flag(self):
         enable = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_ENABLE}"
         destination = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_DESTINATION}"
         description = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_DESCRIPTION}"
@@ -140,7 +140,8 @@ class HostIntelligenceTests(SimpleTestCase):
                 _scan_ipsla_config("10.7.33.254", "zabbix", "snmp-pass", {})
             )
 
-        self.assertEqual([item.test_id for item in configs], [101])
+        self.assertEqual([item.test_id for item in configs], [101, 102, 103])
+        self.assertEqual([item.enabled for item in configs], [True, False, False])
 
 
 class HostGroupsTests(TestCase):
@@ -630,6 +631,35 @@ class RouterConfigScannerTests(TestCase):
         self.assertEqual(state.last_success_at, now)
         self.assertTrue(IpslaHost.objects.get(test_id=101).is_active)
 
+    def test_scan_updates_monitoring_enabled_without_reactivating_disabled_hosts(self, scan):
+        now = datetime(2026, 12, 25, 15, 0, tzinfo=UTC)
+        scan.return_value = [
+            config(101, "Monitoring Rostov availability"),
+            config(102, "Monitoring Omsk availability", enabled=False),
+        ]
+        run_config_scan(now=now)
+
+        rostov = IpslaHost.objects.get(test_id=101)
+        omsk = IpslaHost.objects.get(test_id=102)
+        self.assertTrue(rostov.monitoring_enabled)
+        self.assertFalse(omsk.monitoring_enabled)
+        self.assertTrue(rostov.is_active)
+        self.assertTrue(omsk.is_active)
+        self.assertEqual(RouterConfigScannerState.objects.get(pk=1).hosts_found, 2)
+
+        later = now + timedelta(minutes=5)
+        scan.return_value = [
+            config(101, "Monitoring Rostov availability", enabled=False),
+            config(102, "Monitoring Omsk availability", enabled=True),
+        ]
+        run_config_scan(now=later)
+
+        rostov.refresh_from_db()
+        omsk.refresh_from_db()
+        self.assertFalse(rostov.monitoring_enabled)
+        self.assertTrue(omsk.monitoring_enabled)
+        self.assertEqual(IpslaHost.objects.filter(is_active=True).count(), 2)
+
     def test_scan_not_configured_preserves_existing_inventory(self, scan):
         now = datetime(2026, 12, 25, 15, 0, tzinfo=UTC)
         scan.return_value = [config(101, "Monitoring Rostov availability")]
@@ -796,6 +826,20 @@ class HostsMultiTestCycleTests(TestCase):
         self.assertEqual(state.last_test_id, 0)
         self.assertEqual(state.last_success_at, now)
 
+    def test_cycle_skips_hosts_with_disabled_monitoring(self, collect):
+        self.add_inventory((101, 102, 103))
+        IpslaHost.objects.filter(test_id__in=(102, 103)).update(monitoring_enabled=False)
+        now = datetime(2026, 12, 25, 15, 5, tzinfo=UTC)
+        collect.return_value = self.reading
+
+        samples = run_hosts_cycle(now=now)
+
+        self.assertEqual([sample.test_id for sample in samples], [101])
+        self.assertEqual([call.args[3] for call in collect.call_args_list], [101])
+        state = HostsCollectorState.objects.get(pk=1)
+        self.assertEqual(state.status, HostsCollectorStatus.OK)
+        self.assertEqual(state.last_success_at, now)
+
     def test_scanner_error_before_first_success_keeps_legacy_test(self, collect):
         now = datetime(2026, 12, 25, 15, 0, tzinfo=UTC)
         RouterConfigScannerState.objects.create(
@@ -857,7 +901,7 @@ class HostsInventoryPayloadTests(TestCase):
             },
         )
 
-    def add_host(self, test_id: int, *, active=True, name="Host"):
+    def add_host(self, test_id: int, *, active=True, name="Host", monitoring_enabled=True):
         return IpslaHost.objects.create(
             router_address="10.7.33.254",
             test_id=test_id,
@@ -867,6 +911,7 @@ class HostsInventoryPayloadTests(TestCase):
             source_interface_index=1,
             source_interface="GE1/0/1",
             is_active=active,
+            monitoring_enabled=monitoring_enabled,
         )
 
     def add_sample(self, recorded_at, *, test_id=101, name="Rostov", status=HostStatus.UP, response="45.5"):
@@ -979,6 +1024,53 @@ class HostsInventoryPayloadTests(TestCase):
         payload = build_hosts_payload(self.now)
         self.assertEqual(payload["test_ids"], [])
         self.assertEqual(payload["hosts"], [])
+
+    def test_payload_shows_disabled_host_without_current_measurements_but_with_history(self):
+        self.add_scanner()
+        self.add_host(101, name="Rostov")
+        self.add_host(102, name="Omsk", monitoring_enabled=False)
+        self.add_sample(self.now - timedelta(seconds=20))
+        self.add_sample(self.now - timedelta(seconds=20), test_id=102, name="Omsk")
+        HostsCollectorState.objects.create(
+            pk=1,
+            status=HostsCollectorStatus.OK,
+            last_address="10.7.33.254",
+            last_test_id=101,
+            last_attempt_at=self.now - timedelta(seconds=20),
+            last_success_at=self.now - timedelta(seconds=20),
+        )
+
+        payload = build_hosts_payload(self.now)
+
+        self.assertEqual(payload["test_ids"], [101, 102])
+        hosts = {host["id"]: host for host in payload["hosts"]}
+        omsk = hosts[102]
+        self.assertEqual(omsk["status"], "disabled")
+        self.assertIsNone(omsk["status_code"])
+        self.assertIsNone(omsk["response_ms"])
+        self.assertIn("up", {bucket["state"] for bucket in omsk["availability_24h"]})
+
+    def test_collector_timeout_does_not_override_disabled_host(self):
+        self.add_scanner()
+        self.add_host(101, name="Rostov")
+        self.add_host(102, name="Omsk", monitoring_enabled=False)
+        HostsCollectorState.objects.update_or_create(
+            pk=1,
+            defaults={
+                "status": HostsCollectorStatus.ERROR,
+                "last_address": "10.7.33.254",
+                "last_error_code": "timeout",
+                "last_attempt_at": self.now - timedelta(minutes=10),
+                "last_success_at": self.now - timedelta(minutes=10),
+            },
+        )
+
+        payload = build_hosts_payload(self.now)
+
+        hosts = {host["id"]: host for host in payload["hosts"]}
+        self.assertEqual(hosts[101]["status"], "down")
+        self.assertEqual(hosts[102]["status"], "disabled")
+        self.assertIsNone(hosts[102]["response_ms"])
 
     def test_payload_keeps_inventory_on_scanner_error_after_success(self):
         self.add_scanner(status=HostsCollectorStatus.ERROR, errors="timeout")
@@ -1743,6 +1835,7 @@ def config(
     destination: str = "31.47.144.196",
     source_interface_index: int | None = 1,
     source_interface: str = "GE1/0/1",
+    enabled: bool = True,
 ) -> IpslaConfig:
     return IpslaConfig(
         test_id=test_id,
@@ -1750,6 +1843,7 @@ def config(
         destination=destination,
         source_interface_index=source_interface_index,
         source_interface=source_interface,
+        enabled=enabled,
     )
 
 

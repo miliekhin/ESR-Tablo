@@ -66,6 +66,7 @@ const statusLabels: Record<HostStatus, string> = {
   up: 'Доступен',
   down: 'Недоступен',
   unknown: 'Статус неизвестен',
+  disabled: 'Мониторинг отключен',
 }
 
 const reasonMessages: Record<string, string> = {
@@ -244,6 +245,17 @@ const overview = computed<{
       detail: emptyState.value.detail,
     }
   }
+  const disabledCount = hosts.value.filter((host) => host.status === 'disabled').length
+  const monitoredHosts = hosts.value.filter((host) => host.status !== 'disabled')
+  if (!monitoredHosts.length) {
+    return {
+      tone: 'neutral',
+      icon: 'pause-circle',
+      title: 'Мониторинг хостов отключен',
+      detail: `Мониторинг отключен для всех хостов: ${disabledCount}. Включите IP SLA тесты на роутере и дождитесь синхронизации.`,
+    }
+  }
+  const disabledNote = disabledCount ? ` · отключено: ${disabledCount}` : ''
   if (collector.stale) {
     const reason = collector.reason ? `${reasonMessage(collector.reason)} ` : ''
     return {
@@ -253,14 +265,14 @@ const overview = computed<{
       detail: `${reason}Последняя успешная проверка: ${lastCheck} · обновление каждые ${interval} с.`,
     }
   }
-  const downCount = hosts.value.filter((host) => host.status === 'down').length
-  const unknownCount = hosts.value.filter((host) => host.status === 'unknown').length
+  const downCount = monitoredHosts.filter((host) => host.status === 'down').length
+  const unknownCount = monitoredHosts.filter((host) => host.status === 'unknown').length
   if (downCount > 0) {
     return {
       tone: 'error',
       icon: 'alert-circle',
-      title: downCount === hosts.value.length ? 'Хосты недоступны' : 'Есть недоступные хосты',
-      detail: `Недоступных хостов: ${downCount} из ${hosts.value.length} · последняя проверка: ${lastCheck} · обновление каждые ${interval} с.`,
+      title: downCount === monitoredHosts.length ? 'Хосты недоступны' : 'Есть недоступные хосты',
+      detail: `Недоступных хостов: ${downCount} из ${monitoredHosts.length}${disabledNote} · последняя проверка: ${lastCheck} · обновление каждые ${interval} с.`,
     }
   }
   if (unknownCount > 0) {
@@ -268,14 +280,14 @@ const overview = computed<{
       tone: 'warning',
       icon: 'alert-circle',
       title: 'Статус хостов неизвестен',
-      detail: `Последняя проверка: ${lastCheck} · обновление каждые ${interval} с.`,
+      detail: `Последняя проверка: ${lastCheck}${disabledNote} · обновление каждые ${interval} с.`,
     }
   }
   return {
     tone: 'ok',
     icon: 'shield-check',
     title: 'Хосты доступны',
-    detail: `Последняя проверка: ${lastCheck} · обновление каждые ${interval} с.`,
+    detail: `Последняя проверка: ${lastCheck}${disabledNote} · обновление каждые ${interval} с.`,
   }
 })
 
@@ -376,11 +388,12 @@ function isGroupCollapsed(groupId: number): boolean {
   return collapsedGroupIds.value.includes(groupId)
 }
 
-function groupCounts(group: HostGroup): { up: number; down: number; unknown: number } {
+function groupCounts(group: HostGroup): { up: number; down: number; unknown: number; disabled: number } {
   return {
     up: group.hosts.filter((host) => host.status === 'up').length,
     down: group.hosts.filter((host) => host.status === 'down').length,
     unknown: group.hosts.filter((host) => host.status === 'unknown').length,
+    disabled: group.hosts.filter((host) => host.status === 'disabled').length,
   }
 }
 
@@ -653,6 +666,9 @@ onBeforeUnmount(() => {
               <span class="collapsed-stat is-unknown">
                 Нет данных: <strong>{{ groupCounts(group).unknown }}</strong>
               </span>
+              <span class="collapsed-stat is-disabled">
+                Отключены: <strong>{{ groupCounts(group).disabled }}</strong>
+              </span>
             </div>
             <template v-else>
               <p v-if="!group.hosts.length" class="host-group-empty">
@@ -695,6 +711,14 @@ onBeforeUnmount(() => {
                           <td>
                             <div class="host-identity" :title="statusLabel(host.status)">
                               <span
+                                v-if="host.status === 'disabled'"
+                                class="host-status-icon is-disabled"
+                                aria-hidden="true"
+                              >
+                                <AppIcon name="pause-circle" :size="18" />
+                              </span>
+                              <span
+                                v-else
                                 class="host-status-dot"
                                 :class="`is-${host.status}`"
                                 aria-hidden="true"
@@ -760,11 +784,20 @@ onBeforeUnmount(() => {
                       <header class="host-card-header">
                         <div class="host-identity">
                           <span
+                            v-if="host.status === 'disabled'"
+                            class="host-status-icon is-disabled"
+                            aria-hidden="true"
+                          >
+                            <AppIcon name="pause-circle" :size="18" />
+                          </span>
+                          <span
+                            v-else
                             class="host-status-dot"
                             :class="`is-${host.status}`"
                             aria-hidden="true"
                           ></span>
                           <h3>{{ host.name }}</h3>
+                          <span class="sr-only">{{ statusLabel(host.status) }}</span>
                         </div>
                         <div class="host-card-tools">
                           <span class="host-card-id">Id {{ host.id }}</span>
@@ -1154,6 +1187,20 @@ onBeforeUnmount(() => {
   background: var(--text-3);
 }
 
+.host-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--text-3);
+}
+
+.host-status-icon.is-disabled {
+  color: var(--text-3);
+}
+
 .host-name {
   color: var(--text);
   font-size: 14px;
@@ -1541,6 +1588,10 @@ onBeforeUnmount(() => {
   color: var(--danger-text);
 }
 
+.collapsed-stat.is-disabled strong {
+  color: var(--text-2);
+}
+
 .host-group-empty {
   padding: 18px 22px 22px;
   border-top: 1px solid var(--border);
@@ -1696,6 +1747,10 @@ onBeforeUnmount(() => {
   }
 
   .status-text.is-unknown {
+    color: var(--text-2);
+  }
+
+  .status-text.is-disabled {
     color: var(--text-2);
   }
 

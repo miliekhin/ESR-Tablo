@@ -279,6 +279,7 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
                     source_interface_index=config.source_interface_index,
                     source_interface=config.source_interface,
                     is_active=True,
+                    monitoring_enabled=config.enabled,
                     first_seen_at=attempted_at,
                     last_seen_at=attempted_at,
                     removed_at=None,
@@ -291,6 +292,7 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
             host.destination = config.destination
             host.source_interface_index = config.source_interface_index
             host.source_interface = config.source_interface
+            host.monitoring_enabled = config.enabled
             if host.group_id is None:
                 host.group = default_group
                 host.position = next_position
@@ -376,7 +378,11 @@ def run_hosts_cycle(now: datetime | None = None) -> list[HostProbeSample] | None
     )
     if scanner_ready:
         test_ids = list(
-            IpslaHost.objects.filter(router_address=address, is_active=True)
+            IpslaHost.objects.filter(
+                router_address=address,
+                is_active=True,
+                monitoring_enabled=True,
+            )
             .order_by("test_id")
             .values_list("test_id", flat=True)
         )
@@ -715,6 +721,9 @@ def build_host_latency_payload(
     if _collector_is_unavailable(state, state_matches):
         host_status = HostStatus.DOWN
         host_response_ms = None
+    if inventory_host is not None and not inventory_host.monitoring_enabled:
+        host_status = HostStatus.DISABLED
+        host_response_ms = None
     return {
         "range": range_key,
         "step_seconds": step_seconds,
@@ -829,21 +838,27 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
             latest_sample, availability = samples_for(host.test_id)
             if latest_sample is not None:
                 latest_samples.append(latest_sample)
+            disabled = not host.monitoring_enabled
             hosts.append(
                 {
                     "id": host.test_id,
                     "name": host.name,
                     "description": host.description,
-                    "status": latest_sample.status
+                    "status": HostStatus.DISABLED
+                    if disabled
+                    else latest_sample.status
                     if latest_sample is not None
                     else HostStatus.UNKNOWN,
-                    "status_code": latest_sample.status_code
+                    "status_code": None
+                    if disabled
+                    else latest_sample.status_code
                     if latest_sample is not None
                     else None,
                     "ip": host.destination or "",
                     "source": host.source_interface or "",
                     "response_ms": round(float(latest_sample.response_ms), 2)
-                    if latest_sample is not None
+                    if not disabled
+                    and latest_sample is not None
                     and latest_sample.response_ms is not None
                     else None,
                     "availability_24h": availability,
@@ -889,6 +904,8 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
     timed_out = _collector_is_unavailable(state, state_matches)
     if timed_out:
         for row in hosts:
+            if row["status"] == HostStatus.DISABLED:
+                continue
             row["status"] = HostStatus.DOWN
             row["status_code"] = None
             row["response_ms"] = None

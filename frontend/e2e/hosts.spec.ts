@@ -17,6 +17,7 @@ type HostsMode =
   | 'scanner-error'
   | 'scanner-empty-error'
   | 'new-host'
+  | 'disabled-monitoring'
 
 type LatencyMode = 'ok' | 'empty' | 'http-error'
 
@@ -117,6 +118,18 @@ const NEW_HOST = {
   availability_24h: buckets([]),
 }
 
+const DISABLED_HOST = {
+  id: 102,
+  name: 'Филиал Омск',
+  description: 'Monitoring Omsk availability',
+  status: 'disabled',
+  status_code: null,
+  ip: '10.10.0.7',
+  source: 'GE1/0/3',
+  response_ms: null,
+  availability_24h: buckets([...Array.from({ length: 22 }, () => null), 'up', 'up']),
+}
+
 const LATENCY_RANGE_SECONDS: Record<string, number> = {
   '1h': 60 * 60,
   '6h': 6 * 60 * 60,
@@ -141,7 +154,9 @@ function buildLatencyPayload(hostId: number, range: string) {
       : hostId === 102
         ? mode === 'new-host'
           ? NEW_HOST
-          : DOWN_HOST
+          : mode === 'disabled-monitoring'
+            ? DISABLED_HOST
+            : DOWN_HOST
         : UP_HOST
   const empty = latencyMode === 'empty' || (mode === 'new-host' && hostId === 102)
   const hasFailure = !empty && range !== '6h'
@@ -212,11 +227,11 @@ function buildPayload() {
   const now = Date.now()
   const lastSuccess = now - 5_000
   const address = mode === 'router-missing' ? '' : '192.168.10.20'
-  const hasHosts = ['ok', 'multi', 'stale', 'new-host', 'scanner-error'].includes(mode)
+  const hasHosts = ['ok', 'multi', 'stale', 'new-host', 'scanner-error', 'disabled-monitoring'].includes(mode)
   const hasCollectorSuccess = hasHosts || ['no-tests', 'scanner-empty-error'].includes(mode)
   const hasScannerSuccess = hasCollectorSuccess
   const testIds =
-    mode === 'multi' || mode === 'new-host'
+    mode === 'multi' || mode === 'new-host' || mode === 'disabled-monitoring'
       ? [101, 102]
       : hasHosts
         ? [101]
@@ -230,6 +245,7 @@ function buildPayload() {
       : [
         { ...UP_HOST, response_ms: Number((UP_HOST.response_ms + tick * 1.1).toFixed(2)) },
         ...(mode === 'multi' ? [DOWN_HOST] : []),
+        ...(mode === 'disabled-monitoring' ? [DISABLED_HOST] : []),
       ]
     : []
   const groups = groupsState
@@ -688,6 +704,47 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(summary).toContainText('Данные устарели')
     await expect(summary).toContainText('Роутер не ответил на SNMP-запрос вовремя')
     await expect(page.locator('.host-row')).toHaveCount(1)
+  })
+
+  test('выключенный IP SLA остаётся в списке с иконкой и учитывается в свёрнутой группе', async ({
+    page,
+  }) => {
+    mode = 'disabled-monitoring'
+    await goToHosts(page)
+    const summary = page.locator('.hosts-summary')
+    await expect(summary).toHaveClass(/is-ok/)
+    await expect(summary).not.toContainText('Есть недоступные хосты')
+    await expect(summary.locator('.summary-detail')).toContainText('отключено: 1')
+    await expect(page.locator('.host-row')).toHaveCount(2)
+
+    const disabled = page.locator('.host-row[data-host-id="102"]')
+    await expect(disabled).toHaveAttribute('data-host-status', 'disabled')
+    await expect(disabled.locator('.host-status-icon')).toBeVisible()
+    await expect(disabled.locator('.host-status-dot')).toHaveCount(0)
+    await expect(disabled.locator('.host-name')).toHaveText('Филиал Омск')
+    await expect(disabled.locator('.host-identity')).toHaveAttribute('title', 'Мониторинг отключен')
+    await expect(disabled.getByText('Мониторинг отключен', { exact: true })).toHaveCount(1)
+    await expect(disabled.locator('.host-response')).toHaveText('—')
+    await expect(disabled.locator('.availability-hour.is-up')).toHaveCount(2)
+    await screenshot(page, 'hosts-disabled-monitoring')
+
+    await page.getByRole('button', { name: 'Свернуть группу Общая группа' }).click()
+    const collapsed = page.locator('.host-group-collapsed')
+    await expect(collapsed.locator('.collapsed-stat.is-disabled')).toHaveText('Отключены: 1')
+    await expect(collapsed.locator('.collapsed-stat.is-down')).toHaveText('Недоступны: 0')
+    await screenshot(page, 'hosts-disabled-collapsed')
+  })
+
+  test('на мобильном выключенный хост показывает иконку вместо цветной точки', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    mode = 'disabled-monitoring'
+    await goToHosts(page)
+    const card = page.locator('.host-card[data-host-id="102"]')
+    await expect(card).toHaveAttribute('data-host-status', 'disabled')
+    await expect(card.locator('.host-status-icon')).toBeVisible()
+    await expect(card.locator('.host-status-dot')).toHaveCount(0)
+    await expect(card).toContainText('Мониторинг отключен')
+    await expect(card.locator('.response-unit')).toHaveCount(0)
   })
 
   test('показывает понятные состояния без данных, ошибки конфигурации и восстанавливается после 503', async ({

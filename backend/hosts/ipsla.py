@@ -97,6 +97,7 @@ class IpslaConfig:
     destination: str
     source_interface_index: int | None
     source_interface: str
+    enabled: bool = True
 
     @property
     def name(self) -> str:
@@ -335,8 +336,8 @@ def _optional_if_index(value) -> int | None:
 def _is_config_enabled(value) -> bool:
     """eltEsrIpSlaRunConfTestEnable: 1 — true, 2 — false.
 
-    Отсутствующая или нераспознанная колонка считается выключенной: хост
-    добавляется в «Табло» только при явно заданной строке enable.
+    Отсутствующая или нераспознанная колонка считается выключенной. Такие
+    тесты остаются в инвентаре, но не опрашиваются сборщиком.
     """
 
     if value is None or _binding_missing(value):
@@ -408,8 +409,6 @@ async def _scan_ipsla_config(
         interface_names: dict[int, str] = {}
         configs: list[IpslaConfig] = []
         for test_id in sorted(destinations):
-            if not _is_config_enabled(enables.get(test_id)):
-                continue
             try:
                 destination = decode_destination(destinations[test_id])
             except IpslaError as exc:
@@ -435,6 +434,7 @@ async def _scan_ipsla_config(
                     destination=destination,
                     source_interface_index=source_if_index,
                     source_interface=source_interface,
+                    enabled=_is_config_enabled(enables.get(test_id)),
                 )
             )
         return configs

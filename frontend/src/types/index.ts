@@ -148,7 +148,7 @@ export interface ResourceMetrics {
   collector: CollectorInfo
 }
 
-export type HostStatus = 'up' | 'down' | 'unknown'
+export type HostStatus = 'up' | 'down' | 'unknown' | 'disabled'
 
 export interface HostAvailabilityBucket {
   at: string

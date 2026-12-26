@@ -10,6 +10,7 @@ class HostStatus(models.TextChoices):
     UP = "up", "Доступен"
     DOWN = "down", "Недоступен"
     UNKNOWN = "unknown", "Неизвестно"
+    DISABLED = "disabled", "Мониторинг отключен"
 
 
 class HostsCollectorStatus(models.TextChoices):
@@ -57,6 +58,7 @@ class IpslaHost(models.Model):
     source_interface_index = models.PositiveIntegerField(null=True, blank=True)
     source_interface = models.CharField(max_length=128, blank=True, default="")
     is_active = models.BooleanField(default=True)
+    monitoring_enabled = models.BooleanField(default=True)
     first_seen_at = models.DateTimeField(default=timezone.now)
     last_seen_at = models.DateTimeField(default=timezone.now)
     removed_at = models.DateTimeField(null=True, blank=True)

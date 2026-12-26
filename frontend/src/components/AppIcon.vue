@@ -143,6 +143,10 @@ withDefaults(
       <circle cx="12" cy="12" r="10" />
       <path d="M12 8v4M12 16h.01" />
     </template>
+    <template v-else-if="name === 'pause-circle'">
+      <circle cx="12" cy="12" r="10" />
+      <path d="M10 8v8M14 8v8" />
+    </template>
     <template v-else-if="name === 'info'">
       <circle cx="12" cy="12" r="10" />
       <path d="M12 16v-4M12 8h.01" />

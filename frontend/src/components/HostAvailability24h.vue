@@ -11,6 +11,7 @@ const stateLabels: Record<HostStatus, string> = {
   up: 'доступен',
   down: 'недоступен',
   unknown: 'нет данных',
+  disabled: 'мониторинг отключен',
 }
 
 const shortTime = new Intl.DateTimeFormat('ru-RU', {
@@ -94,6 +95,11 @@ function bucketTitle(bucket: HostAvailabilityBucket): string {
 .availability-hour.is-unknown {
   background: var(--border-strong);
   opacity: 0.65;
+}
+
+.availability-hour.is-disabled {
+  background: var(--border-strong);
+  opacity: 0.4;
 }
 
 @media (prefers-reduced-motion: reduce) {
