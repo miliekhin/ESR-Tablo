@@ -3,7 +3,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'v
 import { useRoute, useRouter } from 'vue-router'
 
 import AppIcon from '../components/AppIcon.vue'
-import BrandMark from '../components/BrandMark.vue'
 import NetworkWaveBackdrop from '../components/NetworkWaveBackdrop.vue'
 import RouterAvailabilityBadge from '../components/RouterAvailabilityBadge.vue'
 import RouterFrontArt from '../components/RouterFrontArt.vue'
@@ -178,16 +177,6 @@ async function submit(): Promise<void> {
     <section class="showcase" aria-label="О системе ESR-3250 Табло">
       <NetworkWaveBackdrop />
 
-      <header class="showcase-header">
-        <div class="showcase-brand">
-          <BrandMark :size="42" />
-          <div class="showcase-brand-copy">
-            <strong>ESR-3250</strong>
-            <span>Табло</span>
-          </div>
-        </div>
-      </header>
-
       <div class="showcase-body">
         <p class="showcase-eyebrow"><span></span>Панель управления и мониторинга</p>
         <h1>ESR-3250 <em>Табло</em></h1>
@@ -210,14 +199,6 @@ async function submit(): Promise<void> {
 
     <main class="login-panel">
       <div class="login-box">
-        <div class="mobile-brand">
-          <BrandMark :size="38" />
-          <div class="mobile-brand-copy">
-            <strong>ESR-3250</strong>
-            <span>Табло</span>
-          </div>
-        </div>
-
         <div class="login-heading">
           <span class="login-kicker">Вход в систему</span>
           <h2>С возвращением</h2>
@@ -350,43 +331,6 @@ async function submit(): Promise<void> {
   isolation: isolate;
 }
 
-.showcase-header {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  flex: none;
-}
-
-.showcase-brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.showcase-brand-copy {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.12;
-}
-
-.showcase-brand-copy strong {
-  font-size: 18px;
-  font-weight: 800;
-  letter-spacing: 0.015em;
-}
-
-.showcase-brand-copy span {
-  margin-top: 2px;
-  color: #a8c4ee;
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
 .showcase-body {
   position: relative;
   z-index: 1;
@@ -492,35 +436,6 @@ figure.showcase-router {
   width: 100%;
   max-width: 392px;
   margin: auto;
-}
-
-.mobile-brand {
-  display: none;
-  align-items: center;
-  gap: 11px;
-  margin-bottom: 38px;
-}
-
-.mobile-brand-copy {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.12;
-}
-
-.mobile-brand-copy strong {
-  color: var(--text);
-  font-size: 17px;
-  font-weight: 800;
-  letter-spacing: 0.015em;
-}
-
-.mobile-brand-copy span {
-  margin-top: 2px;
-  color: var(--text-3);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
 }
 
 .login-heading {
@@ -663,10 +578,6 @@ figure.showcase-router {
     background: transparent;
   }
 
-  .mobile-brand {
-    display: flex;
-  }
-
   .login-box {
     max-width: 420px;
     margin-top: auto;
@@ -691,10 +602,6 @@ figure.showcase-router {
     border: none;
     background: transparent;
     box-shadow: none;
-  }
-
-  .mobile-brand {
-    margin-bottom: 30px;
   }
 
   .login-heading {
