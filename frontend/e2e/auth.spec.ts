@@ -279,13 +279,12 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(sidebar.locator('.nav-caption')).toHaveCount(0)
     await expect(page.locator('body')).not.toContainText(/суперадмин/i)
 
-    // В верхней панели пользователь слева, кнопка выхода — справа.
+    // В верхней панели пользователь слева, а кнопка выхода перенесена вниз боковой панели.
     const topbarBox = await topbar.boundingBox()
     const userBox = await page.locator('.current-user').boundingBox()
-    const logoutBox = await topbar.getByRole('button', { name: 'Выйти из системы' }).boundingBox()
-    expect(topbarBox && userBox && logoutBox).toBeTruthy()
-    expect(userBox!.x).toBeLessThan(logoutBox!.x)
-    expect(logoutBox!.x + logoutBox!.width).toBeGreaterThan(topbarBox!.x + topbarBox!.width * 0.9)
+    expect(topbarBox && userBox).toBeTruthy()
+    expect(userBox!.x).toBeLessThan(topbarBox!.x + topbarBox!.width / 2)
+    await expect(topbar.getByRole('button', { name: 'Выйти из системы' })).toHaveCount(0)
     // Заглушки остались только у разделов, которые ещё не реализованы.
     const pages: Array<{ link: string; path: string; heading: string }> = [
       { link: 'Туннели', path: '/tunnels', heading: 'Туннели' },
@@ -317,8 +316,9 @@ test.describe('Аутентификация, макет и темы', () => {
       page.getByRole('heading', { name: 'Находится в разработке', exact: true }),
     ).toHaveCount(0)
 
-    // Кнопка выхода — только иконка, без видимой подписи.
-    const logoutButton = page.getByRole('button', { name: 'Выйти из системы' })
+    // Кнопка выхода — только иконка, без видимой подписи, над переключателем темы.
+    const logoutButton = sidebar.getByRole('button', { name: 'Выйти из системы' })
+    await expect(sidebar.locator('.sidebar-footer .logout-button')).toBeVisible()
     expect((await logoutButton.innerText()).trim()).toBe('')
 
     // Настройки — раскрывающийся подраздел с «Пользователями».
@@ -342,7 +342,11 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(themeToggle.locator('.theme-icon')).toBeVisible()
     await expect(themeToggle.locator('.theme-switch')).toBeVisible()
     await expect(themeToggle.locator('.theme-copy, .theme-label, .theme-hint')).toHaveCount(0)
-    expect((await themeToggle.boundingBox())!.y).toBeGreaterThan(
+    const logoutBox = await logoutButton.boundingBox()
+    const themeBox = await themeToggle.boundingBox()
+    expect(logoutBox && themeBox).toBeTruthy()
+    expect(logoutBox!.y + logoutBox!.height).toBeLessThanOrEqual(themeBox!.y)
+    expect(themeBox!.y).toBeGreaterThan(
       (await usersLink.boundingBox())!.y + 100,
     )
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
@@ -392,7 +396,7 @@ test.describe('Мобильная версия', () => {
     await expect(page.getByRole('button', { name: 'Открыть меню' })).toBeVisible()
     await expect(page.locator('.project-title')).toHaveCount(0)
     await expect(page.locator('.current-user')).toContainText('root')
-    await expect(page.locator('.topbar-right').getByRole('button', { name: 'Выйти из системы' })).toBeVisible()
+    await expect(page.locator('.topbar-right').getByRole('button', { name: 'Выйти из системы' })).toHaveCount(0)
     await expect(sidebar).not.toBeInViewport()
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(1)
@@ -408,6 +412,14 @@ test.describe('Мобильная версия', () => {
         return box ? Math.round(box.x) : null
       })
       .toBe(0)
+    const mobileLogout = sidebar.locator('.sidebar-footer .logout-button')
+    await expect(mobileLogout).toBeVisible()
+    await expect(mobileLogout).toHaveAccessibleName('Выйти из системы')
+    expect((await mobileLogout.innerText()).trim()).toBe('')
+    const mobileLogoutBox = await mobileLogout.boundingBox()
+    const mobileThemeBox = await sidebar.locator('.theme-toggle').boundingBox()
+    expect(mobileLogoutBox && mobileThemeBox).toBeTruthy()
+    expect(mobileLogoutBox!.y + mobileLogoutBox!.height).toBeLessThanOrEqual(mobileThemeBox!.y)
     await screenshot(page, 'mobile-navigation', false)
 
     await sidebar.getByRole('link', { name: 'Маршруты', exact: true }).click()

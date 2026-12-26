@@ -1,18 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed } from 'vue'
 
 import AppIcon from './AppIcon.vue'
-import { errorMessage } from '../api/http'
 import { useAuthStore } from '../stores/auth'
-import { useToastStore } from '../stores/toast'
 
 defineEmits<{ 'open-menu': [] }>()
 
-const router = useRouter()
 const auth = useAuthStore()
-const toast = useToastStore()
-const loggingOut = ref(false)
 
 const initials = computed(() => {
   const name = auth.user?.full_name?.trim() ?? ''
@@ -24,18 +18,6 @@ const initials = computed(() => {
     .join('')
 })
 
-async function logout(): Promise<void> {
-  if (loggingOut.value) return
-  loggingOut.value = true
-  try {
-    await auth.logout()
-    await router.replace({ name: 'login' })
-  } catch (error) {
-    toast.error(errorMessage(error, 'Не удалось выйти из системы. Попробуйте ещё раз.'))
-  } finally {
-    loggingOut.value = false
-  }
-}
 </script>
 
 <template>
@@ -58,17 +40,8 @@ async function logout(): Promise<void> {
     </div>
 
     <div class="topbar-right">
-      <button
-        type="button"
-        class="logout-button"
-        aria-label="Выйти из системы"
-        title="Выйти из системы"
-        :disabled="loggingOut"
-        @click="logout"
-      >
-        <span v-if="loggingOut" class="spinner spinner-sm" aria-hidden="true"></span>
-        <AppIcon v-else name="logout" :size="19" />
-      </button>
+      <!-- Сюда страницы могут телепортировать свои действия для верхней панели. -->
+      <div id="topbar-actions" class="topbar-actions"></div>
     </div>
   </header>
 </template>
@@ -148,33 +121,18 @@ async function logout(): Promise<void> {
   white-space: nowrap;
 }
 
-.logout-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  flex: none;
-  border-radius: var(--radius-sm);
-  color: var(--text-3);
-  transition:
-    background-color var(--dur) var(--ease),
-    color var(--dur) var(--ease);
-}
-
-.logout-button:hover:not(:disabled) {
-  background: var(--danger-soft);
-  color: var(--danger-text);
-}
-
-.logout-button:disabled {
-  opacity: 0.6;
-}
-
 .topbar-right {
   display: flex;
   align-items: center;
   flex: none;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
 }
 
 @media (max-width: 960px) {

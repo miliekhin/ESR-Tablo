@@ -102,7 +102,7 @@ async function restoreOriginalSettings(apiContext: APIRequestContext): Promise<v
 }
 
 function saveButton(page: Page) {
-  return page.getByRole('button', { name: 'Сохранить настройки', exact: true })
+  return page.locator('header.topbar').getByRole('button', { name: 'Применить', exact: true })
 }
 
 function statusLine(page: Page) {
@@ -263,6 +263,21 @@ test.describe('Настройки роутера', () => {
     await expect(
       page.getByRole('heading', { name: 'Административная учётная запись' }),
     ).toBeVisible()
+    await expect(page.locator('.router-layout')).toHaveCSS('display', 'grid')
+    for (const selector of ['.connection-card', '.snmp-block', '.ssh-block', '.sync-block']) {
+      await expect(page.locator(`.router-layout > ${selector}`)).toBeVisible()
+    }
+    const connectionBox = await page.locator('.connection-card').boundingBox()
+    const snmpBox = await page.locator('.snmp-block').boundingBox()
+    const sshBox = await page.locator('.ssh-block').boundingBox()
+    const syncBox = await page.locator('.sync-block').boundingBox()
+    expect(connectionBox && snmpBox && sshBox && syncBox).toBeTruthy()
+    expect(Math.abs(connectionBox!.x - sshBox!.x)).toBeLessThan(2)
+    expect(Math.abs(snmpBox!.x - syncBox!.x)).toBeLessThan(2)
+    expect(snmpBox!.x).toBeGreaterThan(connectionBox!.x + 100)
+    expect(Math.abs(connectionBox!.y - snmpBox!.y)).toBeLessThan(2)
+    expect(Math.abs(sshBox!.y - syncBox!.y)).toBeLessThan(2)
+    expect(sshBox!.y).toBeGreaterThan(connectionBox!.y + 100)
     await expect(settingsButton).toHaveAttribute('aria-expanded', 'true')
     await expect(routerLink).toHaveAttribute('aria-current', 'page')
     await expect(sidebar.getByRole('link', { name: 'Пользователи', exact: true })).not.toHaveAttribute(
@@ -288,7 +303,7 @@ test.describe('Настройки роутера', () => {
     await expect(sshPassword).toHaveValue('')
     await expect(sshPassword).toHaveAttribute('type', 'password')
     await expect(sshPassword).toHaveAttribute('placeholder', 'Введите пароль')
-    await expect(saveButton(page)).toBeDisabled()
+    await expect(saveButton(page)).toHaveCount(0)
     await expect(page.locator('.card-loading')).toHaveCount(0)
     await expect(page.locator('.router-availability')).toHaveCount(0)
     await expect(page.locator('.router-art')).toHaveCount(0)
@@ -306,7 +321,7 @@ test.describe('Настройки роутера', () => {
 
     // Некорректный адрес отклоняет backend, ошибка показывается у поля.
     await input.fill('http://192.168.1.1')
-    await expect(saveButton(page)).toBeEnabled()
+    await expect(saveButton(page)).toBeVisible()
     const invalidResponse = page.waitForResponse(
       (response) =>
         response.url().endsWith(ROUTER_URL) && response.request().method() === 'PATCH',
@@ -333,7 +348,7 @@ test.describe('Настройки роутера', () => {
     )
     await expect(input).toHaveValue('192.168.10.20')
     await expect(page.locator('.change-note')).toContainText('Настройки сохранены')
-    await expect(saveButton(page)).toBeDisabled()
+    await expect(saveButton(page)).toHaveCount(0)
     expect(await readAddress(api)).toBe('192.168.10.20')
     const availabilityStatus = statusLine(page)
     await expect(availabilityStatus).toHaveAttribute('data-state', 'available')
@@ -354,7 +369,7 @@ test.describe('Настройки роутера', () => {
     await saveButton(page).click()
     expect((await hostnameResponse).status()).toBe(200)
     await expect(input).toHaveValue('esr-3250.lab.example')
-    await expect(saveButton(page)).toBeDisabled()
+    await expect(saveButton(page)).toHaveCount(0)
     expect(await readAddress(api)).toBe('esr-3250.lab.example')
     await expect(availabilityStatus).toHaveAttribute('data-state', 'available')
     await expect(availabilityStatus).toContainText(
@@ -363,7 +378,7 @@ test.describe('Настройки роутера', () => {
 
     // Пустое значение допустимо и сбрасывает настроенный адрес.
     await input.fill('')
-    await expect(saveButton(page)).toBeEnabled()
+    await expect(saveButton(page)).toBeVisible()
     const clearResponse = page.waitForResponse(
       (response) =>
         response.url().endsWith(ROUTER_URL) && response.request().method() === 'PATCH',
@@ -372,7 +387,7 @@ test.describe('Настройки роутера', () => {
     expect((await clearResponse).status()).toBe(200)
     await expect(input).toHaveValue('')
     await expect(page.locator('.change-note')).toContainText('Настройки ещё не заданы')
-    await expect(saveButton(page)).toBeDisabled()
+    await expect(saveButton(page)).toHaveCount(0)
     expect(await readAddress(api)).toBe('')
     await expect(availabilityStatus).toHaveCount(0)
     await expect(snmpStatusLine(page)).toContainText(
@@ -408,14 +423,14 @@ test.describe('Настройки роутера', () => {
     await page.waitForTimeout(700)
     expect(availabilityRequests).toHaveLength(requestsWithEmptyField)
 
-    // Проверяется именно введённый адрес, ещё до нажатия «Сохранить настройки».
+    // Проверяется именно введённый адрес, ещё до нажатия «Применить».
     availabilityMode = 'unavailable'
     await input.fill('192.168.10.20')
     await expect(availabilityStatus).toHaveAttribute('data-state', 'unavailable')
     await expect(availabilityStatus).toContainText(
       'Роутер недоступен: 192.168.10.20. Источник ping: 172.18.0.2',
     )
-    await expect(saveButton(page)).toBeEnabled()
+    await expect(saveButton(page)).toBeVisible()
     expect(await readAddress(api)).toBe(originalAddress)
 
     // Следующий автоматический опрос подхватывает смену состояния роутера.
@@ -498,7 +513,7 @@ test.describe('Настройки роутера', () => {
       'Один пароль используется для аутентификации и шифрования.',
     )
     await expect(password).toHaveAttribute('placeholder', 'Введите пароль')
-    await expect(saveButton(page)).toBeDisabled()
+    await expect(saveButton(page)).toHaveCount(0)
     expect(await readRouterSettings(api)).toMatchObject({
       address: CHECK_ADDRESS,
       snmp_username: SNMP_USER,
@@ -601,7 +616,7 @@ test.describe('Настройки роутера', () => {
       snmp_username: SNMP_USER,
       snmp_password: SNMP_PASSWORD,
     })
-    await expect(saveButton(page)).toBeEnabled()
+    await expect(saveButton(page)).toBeVisible()
     expect(await readRouterSettings(api)).toMatchObject({
       address: originalAddress,
       snmp_username: '',
@@ -683,7 +698,7 @@ test.describe('Настройки роутера', () => {
       'Пароль используется только для проверки SSH-доступа к роутеру.',
     )
     await expect(password).toHaveAttribute('placeholder', 'Введите пароль')
-    await expect(saveButton(page)).toBeDisabled()
+    await expect(saveButton(page)).toHaveCount(0)
     expect(await readRouterSettings(api)).toMatchObject({
       address: CHECK_ADDRESS,
       snmp_username: '',
@@ -791,7 +806,7 @@ test.describe('Настройки роутера', () => {
       ssh_username: SSH_USER,
       ssh_password: SSH_PASSWORD,
     })
-    await expect(saveButton(page)).toBeEnabled()
+    await expect(saveButton(page)).toBeVisible()
     expect(await readRouterSettings(api)).toMatchObject({
       address: originalAddress,
       ssh_username: '',
@@ -846,7 +861,7 @@ test.describe('Настройки роутера', () => {
     )
     await expect(snmpPassword).toHaveValue(SNMP_PASSWORD)
     await expect(sshPassword).toHaveValue(SSH_PASSWORD)
-    await expect(saveButton(page)).toBeDisabled()
+    await expect(saveButton(page)).toHaveCount(0)
 
     // Root может открыть пароли обеих учётных записей кнопками-глазами.
     await page.getByRole('button', { name: 'Показать пароль SNMP', exact: true }).click()
@@ -919,7 +934,7 @@ test.describe('Настройки роутера', () => {
     await expect(snmpPassword).toHaveValue(nextSnmpPassword)
     await expect(sshUsername).toHaveValue(nextSshUser)
     await expect(sshPassword).toHaveValue(nextSshPassword)
-    await expect(saveButton(page)).toBeDisabled()
+    await expect(saveButton(page)).toHaveCount(0)
   })
 
   test('раздел скрыт от обычного пользователя, прямой переход и API недоступны', async ({
@@ -1121,7 +1136,7 @@ test.describe('Настройки роутера', () => {
       await expect(password).toBeVisible()
       await expect(sshUsername).toBeVisible()
       await expect(sshPassword).toBeVisible()
-      await expect(saveButton(page)).toBeVisible()
+      await expect(saveButton(page)).toHaveCount(0)
       await expect(sidebar).not.toHaveClass(/is-open/)
       if (originalAddress) {
         await expect(statusLine(page)).toHaveAttribute('data-state', 'available')
@@ -1131,6 +1146,8 @@ test.describe('Настройки роутера', () => {
 
       // Заполняем SNMP-поля, чтобы проверить их вёрстку и статус на узком экране.
       await input.fill(CHECK_ADDRESS)
+      await expect(saveButton(page)).toBeVisible()
+      await expect(page.locator('header.topbar')).toContainText('Применить')
       await username.fill(SNMP_USER)
       await password.fill(SNMP_PASSWORD)
       await expect(snmpStatusLine(page)).toHaveAttribute('data-state', 'available')

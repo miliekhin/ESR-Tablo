@@ -44,6 +44,7 @@ const sshUsernameError = ref('')
 const sshPasswordError = ref('')
 const showSshPassword = ref(false)
 const autoSyncIntervalError = ref('')
+const topbarReady = ref(false)
 
 const scannerInfo = ref<HostsScannerInfo | null>(null)
 const scannerLoading = ref(false)
@@ -883,6 +884,7 @@ async function save(): Promise<void> {
 }
 
 onMounted(() => {
+  topbarReady.value = true
   void load()
   availabilityPoll = window.setInterval(() => {
     if (document.visibilityState !== 'visible' || saving.value) return
@@ -915,44 +917,64 @@ onBeforeUnmount(() => {
       description="Укажите адрес ESR-3250 и параметры доступа к устройству по SNMP и SSH."
     />
 
-    <div class="router-layout">
-      <section
-        class="router-card"
-        aria-labelledby="router-card-title"
-        :aria-busy="loading ? 'true' : 'false'"
+  <Teleport v-if="topbarReady" to="#topbar-actions">
+      <button
+        v-if="dirty"
+        type="submit"
+        form="router-settings-form"
+        class="btn btn-primary btn-sm apply-button"
+        :disabled="saving"
       >
+        <span v-if="saving" class="spinner spinner-sm" aria-hidden="true"></span>
+        <AppIcon v-else name="check" :size="17" />
+        Применить
+      </button>
+    </Teleport>
+
+    <div v-if="loading" class="router-card settings-state" role="status">
+      <div class="card-loading">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Загружаем настройки…</span>
+      </div>
+    </div>
+
+    <div v-else-if="loadError" class="router-card settings-state">
+      <div class="load-error">
+        <div class="form-alert" role="alert">
+          <AppIcon name="alert-circle" :size="18" />
+          <span>{{ loadError }}</span>
+        </div>
+        <button type="button" class="btn btn-secondary" @click="load">
+          <AppIcon name="refresh" :size="16" />
+          Повторить
+        </button>
+      </div>
+    </div>
+
+    <form
+      v-else
+      id="router-settings-form"
+      class="router-layout"
+      novalidate
+      @submit.prevent="save"
+    >
+      <div v-if="generalError" class="form-alert settings-alert" role="alert">
+        <AppIcon name="alert-circle" :size="18" />
+        <span>{{ generalError }}</span>
+      </div>
+
+      <section class="router-card connection-card" aria-labelledby="router-card-title">
         <header class="card-header">
           <span class="card-icon" aria-hidden="true">
             <AppIcon name="router" :size="23" />
           </span>
           <div class="card-heading">
             <h2 id="router-card-title">Параметры подключения</h2>
-            <p>Адрес роутера и учётные данные для доступа по SNMPv3 и SSH.</p>
+            <p>Адрес роутера для проверки доступности и сбора показателей.</p>
           </div>
         </header>
 
-        <div v-if="loading" class="card-loading" role="status">
-          <span class="spinner" aria-hidden="true"></span>
-          <span>Загружаем настройки…</span>
-        </div>
-
-        <div v-else-if="loadError" class="load-error">
-          <div class="form-alert" role="alert">
-            <AppIcon name="alert-circle" :size="18" />
-            <span>{{ loadError }}</span>
-          </div>
-          <button type="button" class="btn btn-secondary" @click="load">
-            <AppIcon name="refresh" :size="16" />
-            Повторить
-          </button>
-        </div>
-
-        <form v-else class="router-form" novalidate @submit.prevent="save">
-          <div v-if="generalError" class="form-alert" role="alert">
-            <AppIcon name="alert-circle" :size="18" />
-            <span>{{ generalError }}</span>
-          </div>
-
+        <div class="card-body">
           <div class="field">
             <label class="field-label" for="router-address">
               Имя хоста или ip-адрес
@@ -986,365 +1008,366 @@ onBeforeUnmount(() => {
               пустым, чтобы не указывать адрес.
             </p>
           </div>
+        </div>
 
-          <section class="snmp-block" aria-labelledby="router-snmp-title">
-            <header class="snmp-header">
-              <span class="snmp-icon" aria-hidden="true">
-                <AppIcon name="shield" :size="18" />
-              </span>
-              <div>
-                <h3 id="router-snmp-title">Доступ к SNMP-серверу</h3>
-                <p>SNMPv3 · аутентификация SHA-1 · шифрование AES-256</p>
-              </div>
-            </header>
+        <div
+          v-if="checkedAddress"
+          class="router-status"
+          :class="`is-${availabilityPhase}`"
+          :data-state="availabilityPhase"
+          role="status"
+          aria-live="polite"
+        >
+          <span
+            v-if="availabilityPhase === 'checking'"
+            class="spinner router-status-spinner"
+            aria-hidden="true"
+          ></span>
+          <span v-else class="router-status-dot" aria-hidden="true"></span>
+          <p>{{ availabilityText }}</p>
+        </div>
+      </section>
 
-            <div class="snmp-fields">
-              <div class="field">
-                <label class="field-label" for="router-snmp-username">Логин SNMP</label>
-                <input
-                  id="router-snmp-username"
-                  v-model="form.snmp_username"
-                  class="input"
-                  type="text"
-                  name="snmp_username"
-                  autocomplete="off"
-                  autocapitalize="off"
-                  spellcheck="false"
-                  maxlength="32"
-                  placeholder="Введите логин"
-                  :disabled="saving"
-                  :aria-invalid="snmpUsernameError ? 'true' : undefined"
-                  :aria-describedby="snmpUsernameError ? 'router-snmp-username-error' : undefined"
-                />
-                <p
-                  v-if="snmpUsernameError"
-                  id="router-snmp-username-error"
-                  class="field-error"
-                  role="alert"
-                >
-                  <AppIcon name="alert-circle" :size="15" />
-                  <span>{{ snmpUsernameError }}</span>
-                </p>
-                <p v-else class="field-hint">Пользователь с доступом read-only.</p>
-              </div>
+      <section class="router-card snmp-block" aria-labelledby="router-snmp-title">
+        <header class="card-header">
+          <span class="card-icon" aria-hidden="true">
+            <AppIcon name="shield" :size="23" />
+          </span>
+          <div class="card-heading">
+            <h2 id="router-snmp-title">Доступ к SNMP-серверу</h2>
+            <p>SNMPv3 · аутентификация SHA-1 · шифрование AES-256</p>
+          </div>
+        </header>
 
-              <div class="field">
-                <label class="field-label" for="router-snmp-password">Пароль SNMP</label>
-                <div class="password-input">
-                  <input
-                    id="router-snmp-password"
-                    v-model="form.snmp_password"
-                    class="input"
-                    :type="showSnmpPassword ? 'text' : 'password'"
-                    name="snmp_password"
-                    autocomplete="new-password"
-                    autocapitalize="off"
-                    spellcheck="false"
-                    maxlength="128"
-                    placeholder="Введите пароль"
-                    :disabled="saving"
-                    :aria-invalid="snmpPasswordError ? 'true' : undefined"
-                    :aria-describedby="
-                      snmpPasswordError ? 'router-snmp-password-error' : 'router-snmp-password-hint'
-                    "
-                  />
-                  <button
-                    type="button"
-                    class="password-toggle"
-                    :aria-label="showSnmpPassword ? 'Скрыть пароль SNMP' : 'Показать пароль SNMP'"
-                    :aria-pressed="showSnmpPassword"
-                    :disabled="saving"
-                    @click="showSnmpPassword = !showSnmpPassword"
-                  >
-                    <AppIcon :name="showSnmpPassword ? 'eye-off' : 'eye'" :size="18" />
-                  </button>
-                </div>
-                <p
-                  v-if="snmpPasswordError"
-                  id="router-snmp-password-error"
-                  class="field-error"
-                  role="alert"
-                >
-                  <AppIcon name="alert-circle" :size="15" />
-                  <span>{{ snmpPasswordError }}</span>
-                </p>
-                <p v-else id="router-snmp-password-hint" class="field-hint">
-                  {{ snmpPasswordHint }}
-                </p>
-              </div>
-            </div>
-
-            <div
-              class="snmp-status"
-              :class="`is-${snmpAvailabilityPhase}`"
-              :data-state="snmpAvailabilityPhase"
-              role="status"
-              aria-live="polite"
-            >
-              <span
-                v-if="snmpAvailabilityPhase === 'checking'"
-                class="spinner router-status-spinner"
-                aria-hidden="true"
-              ></span>
-              <span v-else class="snmp-status-dot" aria-hidden="true"></span>
-              <p>{{ snmpAvailabilityText }}</p>
-            </div>
-          </section>
-
-          <section class="ssh-block" aria-labelledby="router-ssh-title">
-            <header class="ssh-header">
-              <span class="ssh-icon" aria-hidden="true">
-                <AppIcon name="terminal" :size="18" />
-              </span>
-              <div>
-                <h3 id="router-ssh-title">Административная учётная запись</h3>
-                <p>Проверка SSH-доступа к командной строке роутера</p>
-              </div>
-            </header>
-
-            <div class="ssh-fields">
-              <div class="field">
-                <label class="field-label" for="router-ssh-username">Логин</label>
-                <input
-                  id="router-ssh-username"
-                  v-model="form.ssh_username"
-                  class="input"
-                  type="text"
-                  name="ssh_username"
-                  autocomplete="off"
-                  autocapitalize="off"
-                  spellcheck="false"
-                  maxlength="64"
-                  placeholder="Введите логин"
-                  :disabled="saving"
-                  :aria-invalid="sshUsernameError ? 'true' : undefined"
-                  :aria-describedby="
-                    sshUsernameError ? 'router-ssh-username-error' : 'router-ssh-username-hint'
-                  "
-                />
-                <p
-                  v-if="sshUsernameError"
-                  id="router-ssh-username-error"
-                  class="field-error"
-                  role="alert"
-                >
-                  <AppIcon name="alert-circle" :size="15" />
-                  <span>{{ sshUsernameError }}</span>
-                </p>
-                <p v-else id="router-ssh-username-hint" class="field-hint">
-                  Логин административной учётной записи роутера.
-                </p>
-              </div>
-
-              <div class="field">
-                <label class="field-label" for="router-ssh-password">Пароль</label>
-                <div class="password-input">
-                  <input
-                    id="router-ssh-password"
-                    v-model="form.ssh_password"
-                    class="input"
-                    :type="showSshPassword ? 'text' : 'password'"
-                    name="ssh_password"
-                    autocomplete="new-password"
-                    autocapitalize="off"
-                    spellcheck="false"
-                    maxlength="128"
-                    placeholder="Введите пароль"
-                    :disabled="saving"
-                    :aria-invalid="sshPasswordError ? 'true' : undefined"
-                    :aria-describedby="
-                      sshPasswordError ? 'router-ssh-password-error' : 'router-ssh-password-hint'
-                    "
-                  />
-                  <button
-                    type="button"
-                    class="password-toggle"
-                    :aria-label="showSshPassword ? 'Скрыть пароль SSH' : 'Показать пароль SSH'"
-                    :aria-pressed="showSshPassword"
-                    :disabled="saving"
-                    @click="showSshPassword = !showSshPassword"
-                  >
-                    <AppIcon :name="showSshPassword ? 'eye-off' : 'eye'" :size="18" />
-                  </button>
-                </div>
-                <p
-                  v-if="sshPasswordError"
-                  id="router-ssh-password-error"
-                  class="field-error"
-                  role="alert"
-                >
-                  <AppIcon name="alert-circle" :size="15" />
-                  <span>{{ sshPasswordError }}</span>
-                </p>
-                <p v-else id="router-ssh-password-hint" class="field-hint">
-                  {{ sshPasswordHint }}
-                </p>
-              </div>
-            </div>
-
-            <div
-              class="ssh-status"
-              :class="`is-${sshAvailabilityPhase}`"
-              :data-state="sshAvailabilityPhase"
-              role="status"
-              aria-live="polite"
-            >
-              <span
-                v-if="sshAvailabilityPhase === 'checking'"
-                class="spinner router-status-spinner"
-                aria-hidden="true"
-              ></span>
-              <span v-else class="ssh-status-dot" aria-hidden="true"></span>
-              <p>{{ sshAvailabilityText }}</p>
-            </div>
-          </section>
-
-          <section
-            class="sync-block"
-            aria-labelledby="router-sync-title"
-            :aria-busy="syncing ? 'true' : 'false'"
-          >
-            <header class="sync-header">
-              <span class="sync-icon" aria-hidden="true">
-                <AppIcon name="refresh" :size="18" />
-              </span>
-              <div class="sync-heading">
-                <h3 id="router-sync-title">Синхронизация с конфигурацией роутера</h3>
-                <p>
-                  Добавляет новые IP SLA-хосты и убирает из «Табло» тесты, которых больше
-                  нет в конфигурации роутера.
-                </p>
-              </div>
-            </header>
-
-            <div class="sync-schedule">
-              <label class="sync-checkbox" for="router-sync-enabled">
-                <input
-                  id="router-sync-enabled"
-                  v-model="form.auto_sync_enabled"
-                  type="checkbox"
-                  name="auto_sync_enabled"
-                />
-                <span>Выполнять автосинхронизацию каждые</span>
-              </label>
-              <div class="sync-interval" :class="{ 'has-error': !!autoSyncIntervalError }">
-                <input
-                  id="router-sync-interval"
-                  v-model.number="form.auto_sync_interval_minutes"
-                  class="input sync-interval-input"
-                  type="number"
-                  name="auto_sync_interval_minutes"
-                  min="1"
-                  max="1440"
-                  step="1"
-                  inputmode="numeric"
-                  aria-label="Интервал автосинхронизации в минутах"
-                  :aria-invalid="autoSyncIntervalError ? 'true' : 'false'"
-                  :aria-describedby="
-                    autoSyncIntervalError
-                      ? 'router-sync-interval-error'
-                      : 'router-sync-interval-hint'
-                  "
-                />
-                <span>мин.</span>
-              </div>
-            </div>
-            <p
-              v-if="autoSyncIntervalError"
-              id="router-sync-interval-error"
-              class="field-error sync-field-error"
-              role="alert"
-            >
-              <AppIcon name="alert-circle" :size="15" />
-              <span>{{ autoSyncIntervalError }}</span>
-            </p>
-            <p v-else id="router-sync-interval-hint" class="field-hint">
-              Целое число от 1 до 1440. По умолчанию — 5 минут. Синхронизация использует
-              сохранённые настройки.
-            </p>
-
-            <div class="sync-actions">
-              <div
-                class="sync-status"
-                :class="scannerStatusClass"
-                role="status"
-                aria-live="polite"
-              >
-                <span
-                  v-if="scannerStatusClass === 'is-checking'"
-                  class="spinner router-status-spinner"
-                  aria-hidden="true"
-                ></span>
-                <span v-else class="sync-status-dot" aria-hidden="true"></span>
-                <p>{{ scannerStatusText }}</p>
-              </div>
-              <button
-                type="button"
-                class="btn btn-primary sync-button"
-                :disabled="syncDisabled"
-                :title="dirty ? 'Сначала сохраните изменения настроек' : undefined"
-                @click="syncConfig"
-              >
-                <span v-if="syncing" class="spinner spinner-sm" aria-hidden="true"></span>
-                <AppIcon v-else name="refresh" :size="16" />
-                {{ syncing ? 'Синхронизируем…' : 'Синхронизировать' }}
-              </button>
-            </div>
-
-            <div v-if="scannerActionError" class="form-alert" role="alert">
-              <AppIcon name="alert-circle" :size="18" />
-              <span>{{ scannerActionError }}</span>
-            </div>
-          </section>
-
-          <div class="form-actions">
-            <p class="change-note" aria-live="polite">
-              <span
-                class="status-dot"
-                :class="{ saved: !dirty && hasSavedSettings, dirty }"
-                aria-hidden="true"
-              ></span>
-              <span v-if="dirty">Есть несохранённые изменения</span>
-              <span v-else-if="hasSavedSettings">Настройки сохранены</span>
-              <span v-else>Настройки ещё не заданы</span>
-            </p>
-            <div class="action-buttons">
-              <button
-                v-if="dirty"
-                type="button"
-                class="btn btn-secondary"
+        <div class="card-body">
+          <div class="snmp-fields">
+            <div class="field">
+              <label class="field-label" for="router-snmp-username">Логин SNMP</label>
+              <input
+                id="router-snmp-username"
+                v-model="form.snmp_username"
+                class="input"
+                type="text"
+                name="snmp_username"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                maxlength="32"
+                placeholder="Введите логин"
                 :disabled="saving"
-                @click="resetForm"
+                :aria-invalid="snmpUsernameError ? 'true' : undefined"
+                :aria-describedby="snmpUsernameError ? 'router-snmp-username-error' : undefined"
+              />
+              <p
+                v-if="snmpUsernameError"
+                id="router-snmp-username-error"
+                class="field-error"
+                role="alert"
               >
-                Отменить
-              </button>
-              <button type="submit" class="btn btn-primary" :disabled="saving || !dirty">
-                <span v-if="saving" class="spinner spinner-sm" aria-hidden="true"></span>
-                <AppIcon v-else name="check" :size="17" />
-                {{ saving ? 'Сохраняем…' : 'Сохранить настройки' }}
-              </button>
+                <AppIcon name="alert-circle" :size="15" />
+                <span>{{ snmpUsernameError }}</span>
+              </p>
+              <p v-else class="field-hint">Пользователь с доступом read-only.</p>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="router-snmp-password">Пароль SNMP</label>
+              <div class="password-input">
+                <input
+                  id="router-snmp-password"
+                  v-model="form.snmp_password"
+                  class="input"
+                  :type="showSnmpPassword ? 'text' : 'password'"
+                  name="snmp_password"
+                  autocomplete="new-password"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  maxlength="128"
+                  placeholder="Введите пароль"
+                  :disabled="saving"
+                  :aria-invalid="snmpPasswordError ? 'true' : undefined"
+                  :aria-describedby="
+                    snmpPasswordError ? 'router-snmp-password-error' : 'router-snmp-password-hint'
+                  "
+                />
+                <button
+                  type="button"
+                  class="password-toggle"
+                  :aria-label="showSnmpPassword ? 'Скрыть пароль SNMP' : 'Показать пароль SNMP'"
+                  :aria-pressed="showSnmpPassword"
+                  :disabled="saving"
+                  @click="showSnmpPassword = !showSnmpPassword"
+                >
+                  <AppIcon :name="showSnmpPassword ? 'eye-off' : 'eye'" :size="18" />
+                </button>
+              </div>
+              <p
+                v-if="snmpPasswordError"
+                id="router-snmp-password-error"
+                class="field-error"
+                role="alert"
+              >
+                <AppIcon name="alert-circle" :size="15" />
+                <span>{{ snmpPasswordError }}</span>
+              </p>
+              <p v-else id="router-snmp-password-hint" class="field-hint">
+                {{ snmpPasswordHint }}
+              </p>
             </div>
           </div>
 
           <div
-            v-if="checkedAddress"
-            class="router-status"
-            :class="`is-${availabilityPhase}`"
-            :data-state="availabilityPhase"
+            class="snmp-status"
+            :class="`is-${snmpAvailabilityPhase}`"
+            :data-state="snmpAvailabilityPhase"
             role="status"
             aria-live="polite"
           >
             <span
-              v-if="availabilityPhase === 'checking'"
+              v-if="snmpAvailabilityPhase === 'checking'"
               class="spinner router-status-spinner"
               aria-hidden="true"
             ></span>
-            <span v-else class="router-status-dot" aria-hidden="true"></span>
-            <p>{{ availabilityText }}</p>
+            <span v-else class="snmp-status-dot" aria-hidden="true"></span>
+            <p>{{ snmpAvailabilityText }}</p>
           </div>
-        </form>
+        </div>
       </section>
-    </div>
+
+      <section class="router-card ssh-block" aria-labelledby="router-ssh-title">
+        <header class="card-header">
+          <span class="card-icon" aria-hidden="true">
+            <AppIcon name="terminal" :size="23" />
+          </span>
+          <div class="card-heading">
+            <h2 id="router-ssh-title">Административная учётная запись</h2>
+            <p>Проверка SSH-доступа к командной строке роутера</p>
+          </div>
+        </header>
+
+        <div class="card-body">
+          <div class="ssh-fields">
+            <div class="field">
+              <label class="field-label" for="router-ssh-username">Логин</label>
+              <input
+                id="router-ssh-username"
+                v-model="form.ssh_username"
+                class="input"
+                type="text"
+                name="ssh_username"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                maxlength="64"
+                placeholder="Введите логин"
+                :disabled="saving"
+                :aria-invalid="sshUsernameError ? 'true' : undefined"
+                :aria-describedby="
+                  sshUsernameError ? 'router-ssh-username-error' : 'router-ssh-username-hint'
+                "
+              />
+              <p
+                v-if="sshUsernameError"
+                id="router-ssh-username-error"
+                class="field-error"
+                role="alert"
+              >
+                <AppIcon name="alert-circle" :size="15" />
+                <span>{{ sshUsernameError }}</span>
+              </p>
+              <p v-else id="router-ssh-username-hint" class="field-hint">
+                Логин административной учётной записи роутера.
+              </p>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="router-ssh-password">Пароль</label>
+              <div class="password-input">
+                <input
+                  id="router-ssh-password"
+                  v-model="form.ssh_password"
+                  class="input"
+                  :type="showSshPassword ? 'text' : 'password'"
+                  name="ssh_password"
+                  autocomplete="new-password"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  maxlength="128"
+                  placeholder="Введите пароль"
+                  :disabled="saving"
+                  :aria-invalid="sshPasswordError ? 'true' : undefined"
+                  :aria-describedby="
+                    sshPasswordError ? 'router-ssh-password-error' : 'router-ssh-password-hint'
+                  "
+                />
+                <button
+                  type="button"
+                  class="password-toggle"
+                  :aria-label="showSshPassword ? 'Скрыть пароль SSH' : 'Показать пароль SSH'"
+                  :aria-pressed="showSshPassword"
+                  :disabled="saving"
+                  @click="showSshPassword = !showSshPassword"
+                >
+                  <AppIcon :name="showSshPassword ? 'eye-off' : 'eye'" :size="18" />
+                </button>
+              </div>
+              <p
+                v-if="sshPasswordError"
+                id="router-ssh-password-error"
+                class="field-error"
+                role="alert"
+              >
+                <AppIcon name="alert-circle" :size="15" />
+                <span>{{ sshPasswordError }}</span>
+              </p>
+              <p v-else id="router-ssh-password-hint" class="field-hint">
+                {{ sshPasswordHint }}
+              </p>
+            </div>
+          </div>
+
+          <div
+            class="ssh-status"
+            :class="`is-${sshAvailabilityPhase}`"
+            :data-state="sshAvailabilityPhase"
+            role="status"
+            aria-live="polite"
+          >
+            <span
+              v-if="sshAvailabilityPhase === 'checking'"
+              class="spinner router-status-spinner"
+              aria-hidden="true"
+            ></span>
+            <span v-else class="ssh-status-dot" aria-hidden="true"></span>
+            <p>{{ sshAvailabilityText }}</p>
+          </div>
+        </div>
+      </section>
+
+      <section
+        class="router-card sync-block"
+        aria-labelledby="router-sync-title"
+        :aria-busy="syncing ? 'true' : 'false'"
+      >
+        <header class="card-header">
+          <span class="card-icon" aria-hidden="true">
+            <AppIcon name="refresh" :size="23" />
+          </span>
+          <div class="card-heading">
+            <h2 id="router-sync-title">Синхронизация с конфигурацией роутера</h2>
+            <p>
+              Добавляет новые IP SLA-хосты и убирает из «Табло» тесты, которых больше
+              нет в конфигурации роутера.
+            </p>
+          </div>
+        </header>
+
+        <div class="card-body">
+          <div class="sync-schedule">
+            <label class="sync-checkbox" for="router-sync-enabled">
+              <input
+                id="router-sync-enabled"
+                v-model="form.auto_sync_enabled"
+                type="checkbox"
+                name="auto_sync_enabled"
+                :disabled="saving"
+              />
+              <span>Выполнять автосинхронизацию каждые</span>
+            </label>
+            <div class="sync-interval" :class="{ 'has-error': !!autoSyncIntervalError }">
+              <input
+                id="router-sync-interval"
+                v-model.number="form.auto_sync_interval_minutes"
+                class="input sync-interval-input"
+                type="number"
+                name="auto_sync_interval_minutes"
+                min="1"
+                max="1440"
+                step="1"
+                inputmode="numeric"
+                aria-label="Интервал автосинхронизации в минутах"
+                :disabled="saving"
+                :aria-invalid="autoSyncIntervalError ? 'true' : 'false'"
+                :aria-describedby="
+                  autoSyncIntervalError
+                    ? 'router-sync-interval-error'
+                    : 'router-sync-interval-hint'
+                "
+              />
+              <span>мин.</span>
+            </div>
+          </div>
+          <p
+            v-if="autoSyncIntervalError"
+            id="router-sync-interval-error"
+            class="field-error sync-field-error"
+            role="alert"
+          >
+            <AppIcon name="alert-circle" :size="15" />
+            <span>{{ autoSyncIntervalError }}</span>
+          </p>
+          <p v-else id="router-sync-interval-hint" class="field-hint">
+            Целое число от 1 до 1440. По умолчанию — 5 минут. Синхронизация использует
+            сохранённые настройки.
+          </p>
+
+          <div class="sync-actions">
+            <div
+              class="sync-status"
+              :class="scannerStatusClass"
+              role="status"
+              aria-live="polite"
+            >
+              <span
+                v-if="scannerStatusClass === 'is-checking'"
+                class="spinner router-status-spinner"
+                aria-hidden="true"
+              ></span>
+              <span v-else class="sync-status-dot" aria-hidden="true"></span>
+              <p>{{ scannerStatusText }}</p>
+            </div>
+            <button
+              type="button"
+              class="btn btn-primary sync-button"
+              :disabled="syncDisabled"
+              :title="dirty ? 'Сначала сохраните изменения настроек' : undefined"
+              @click="syncConfig"
+            >
+              <span v-if="syncing" class="spinner spinner-sm" aria-hidden="true"></span>
+              <AppIcon v-else name="refresh" :size="16" />
+              {{ syncing ? 'Синхронизируем…' : 'Синхронизировать' }}
+            </button>
+          </div>
+
+          <div v-if="scannerActionError" class="form-alert" role="alert">
+            <AppIcon name="alert-circle" :size="18" />
+            <span>{{ scannerActionError }}</span>
+          </div>
+        </div>
+      </section>
+
+      <div class="form-actions">
+        <p class="change-note" aria-live="polite">
+          <span
+            class="status-dot"
+            :class="{ saved: !dirty && hasSavedSettings, dirty }"
+            aria-hidden="true"
+          ></span>
+          <span v-if="dirty">Есть несохранённые изменения</span>
+          <span v-else-if="hasSavedSettings">Настройки сохранены</span>
+          <span v-else>Настройки ещё не заданы</span>
+        </p>
+        <button
+          v-if="dirty"
+          type="button"
+          class="btn btn-secondary btn-sm"
+          :disabled="saving"
+          @click="resetForm"
+        >
+          Отменить
+        </button>
+      </div>
+    </form>
   </div>
 </template>
 
@@ -2035,6 +2058,90 @@ onBeforeUnmount(() => {
 
   .action-buttons .btn {
     flex: 1;
+  }
+}
+
+/* Карточки настроек: четыре самостоятельных блока в две колонки. */
+.router-layout {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 22px;
+  width: 100%;
+  max-width: none;
+}
+
+.settings-alert,
+.form-actions {
+  grid-column: 1 / -1;
+}
+
+.router-card.snmp-block,
+.router-card.ssh-block,
+.router-card.sync-block {
+  display: block;
+  gap: normal;
+  padding: clamp(22px, 2.2vw, 30px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background:
+    radial-gradient(420px 240px at 100% 0%, rgb(var(--accent-rgb) / 0.065), transparent 72%),
+    var(--surface);
+}
+
+.card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-top: 24px;
+}
+
+.connection-card .card-body {
+  padding-top: 24px;
+}
+
+.connection-card .router-status {
+  margin-top: 20px;
+}
+
+.sync-block .sync-actions {
+  margin-top: 2px;
+}
+
+.settings-state .load-error {
+  padding-top: 0;
+}
+
+.form-actions {
+  padding: 2px 2px 0;
+}
+
+.apply-button {
+  min-width: 118px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+}
+
+@media (max-width: 1180px) {
+  .router-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .router-card.snmp-block,
+  .router-card.ssh-block,
+  .router-card.sync-block {
+    gap: normal;
+    padding: 20px;
+    border-radius: var(--radius-lg);
+  }
+
+  .card-body {
+    gap: 16px;
+    padding-top: 20px;
   }
 }
 </style>

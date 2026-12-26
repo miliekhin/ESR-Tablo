@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import AppIcon from './AppIcon.vue'
 import BrandMark from './BrandMark.vue'
+import { errorMessage } from '../api/http'
 import { useAuthStore } from '../stores/auth'
 import { useThemeStore } from '../stores/theme'
+import { useToastStore } from '../stores/toast'
 import type { SectionKey } from '../types'
 
 const props = defineProps<{
@@ -25,8 +27,11 @@ interface NavItem {
 }
 
 const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore()
 const theme = useThemeStore()
+const toast = useToastStore()
+const loggingOut = ref(false)
 
 const sections: NavItem[] = [
   { name: 'monitoring', label: 'Мониторинг', icon: 'activity' },
@@ -60,6 +65,19 @@ function handleSettingsClick(): void {
     return
   }
   settingsOpen.value = !settingsOpen.value
+}
+
+async function logout(): Promise<void> {
+  if (loggingOut.value) return
+  loggingOut.value = true
+  try {
+    await auth.logout()
+    await router.replace({ name: 'login' })
+  } catch (error) {
+    toast.error(errorMessage(error, 'Не удалось выйти из системы. Попробуйте ещё раз.'))
+  } finally {
+    loggingOut.value = false
+  }
 }
 </script>
 
@@ -161,6 +179,19 @@ function handleSettingsClick(): void {
     </nav>
 
     <div class="sidebar-footer">
+      <button
+        type="button"
+        class="logout-button"
+        aria-label="Выйти из системы"
+        title="Выйти из системы"
+        :disabled="loggingOut"
+        @click="logout"
+      >
+        <span class="logout-icon">
+          <span v-if="loggingOut" class="spinner spinner-sm" aria-hidden="true"></span>
+          <AppIcon v-else name="logout" :size="19" />
+        </span>
+      </button>
       <button
         type="button"
         class="theme-toggle"
@@ -399,8 +430,53 @@ function handleSettingsClick(): void {
 
 .sidebar-footer {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   padding: 12px 14px 14px;
   border-top: 1px solid var(--sidebar-border);
+}
+
+.logout-button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
+  color: var(--sidebar-text);
+  transition:
+    background-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.logout-button:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.logout-button:disabled {
+  opacity: 0.6;
+}
+
+.logout-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--sidebar-hover);
+  color: var(--sidebar-text);
+  transition:
+    background-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.logout-button:hover:not(:disabled) .logout-icon {
+  background: transparent;
+  color: var(--danger-text);
 }
 
 .theme-toggle {
@@ -511,6 +587,11 @@ function handleSettingsClick(): void {
   padding: 7px;
 }
 
+.sidebar.is-collapsed .logout-button {
+  justify-content: center;
+  padding: 5px;
+}
+
 @media (max-width: 960px) {
   .sidebar,
   .sidebar.is-collapsed {
@@ -550,6 +631,11 @@ function handleSettingsClick(): void {
   .sidebar.is-collapsed .theme-toggle {
     justify-content: space-between;
     padding: 7px 10px;
+  }
+
+  .sidebar.is-collapsed .logout-button {
+    justify-content: flex-start;
+    padding: 5px 10px;
   }
 
   .collapse-button {
