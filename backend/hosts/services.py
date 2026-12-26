@@ -25,6 +25,7 @@ from .ipsla import (
     scan_ipsla_config,
 )
 from .models import (
+    HostGroup,
     HostProbeSample,
     HostsCollectorState,
     HostsCollectorStatus,
@@ -38,6 +39,12 @@ logger = logging.getLogger(__name__)
 ROUTER_NOT_CONFIGURED = "router_not_configured"
 SNMP_NOT_CONFIGURED = "snmp_not_configured"
 SNMP_ERROR = "snmp_error"
+DEFAULT_GROUP_NAME = "Общая группа"
+DEFAULT_GROUP_DESCRIPTION = "Все IP SLA-хосты, добавленные из конфигурации роутера"
+MAX_HOST_GROUP_NAME_LENGTH = 100
+MAX_HOST_GROUP_DESCRIPTION_LENGTH = 255
+MAX_HOST_GROUPS_COUNT = 50
+UNAVAILABLE_COLLECTOR_REASONS = frozenset({"timeout", "unreachable"})
 AVAILABILITY_HOURS = 24
 DEFAULT_LATENCY_RANGE = "1h"
 DEFAULT_CONFIG_SCAN_INTERVAL_SECONDS = 300
@@ -131,6 +138,50 @@ def _save_scanner_state(
     return state
 
 
+class HostGroupsValidationError(ValueError):
+    """Пользовательские данные редактора групп не прошли проверку."""
+
+
+def get_default_host_group() -> HostGroup:
+    """Возвращает группу по умолчанию, создавая «Общую группу» при необходимости."""
+
+    default = HostGroup.objects.filter(is_default=True).order_by("position", "id").first()
+    if default is not None:
+        return default
+    fallback = HostGroup.objects.order_by("position", "id").first()
+    if fallback is not None:
+        HostGroup.objects.filter(pk=fallback.pk).update(is_default=True)
+        fallback.is_default = True
+        return fallback
+    return HostGroup.objects.create(
+        name=DEFAULT_GROUP_NAME,
+        description=DEFAULT_GROUP_DESCRIPTION,
+        position=0,
+        is_default=True,
+    )
+
+
+def _next_host_position(group: HostGroup) -> int:
+    last = (
+        IpslaHost.objects.filter(group=group)
+        .order_by("-position", "-test_id")
+        .values_list("position", flat=True)
+        .first()
+    )
+    return 0 if last is None else int(last) + 1
+
+
+def _collector_is_unavailable(
+    state: HostsCollectorState | None, state_matches: bool
+) -> bool:
+    return bool(
+        state_matches
+        and state is not None
+        and state.status == HostsCollectorStatus.ERROR
+        and state.last_error_code in UNAVAILABLE_COLLECTOR_REASONS
+    )
+
+
 def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
     """Синхронизирует настроенные на роутере IP SLA тесты с инвентарём Табло.
 
@@ -202,6 +253,8 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
     added_count = 0
     removed_count = 0
     with transaction.atomic():
+        default_group = get_default_host_group()
+        next_position = _next_host_position(default_group)
         existing = list(
             IpslaHost.objects.select_for_update().filter(router_address=address)
         )
@@ -213,7 +266,11 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
             seen.add(config.test_id)
             host = by_id.get(config.test_id)
             if host is None:
+                host_position = next_position
+                next_position += 1
                 IpslaHost.objects.create(
+                    group=default_group,
+                    position=host_position,
                     router_address=address,
                     test_id=config.test_id,
                     name=config.name,
@@ -234,6 +291,10 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
             host.destination = config.destination
             host.source_interface_index = config.source_interface_index
             host.source_interface = config.source_interface
+            if host.group_id is None:
+                host.group = default_group
+                host.position = next_position
+                next_position += 1
             host.is_active = True
             host.last_seen_at = attempted_at
             host.removed_at = None
@@ -651,6 +712,9 @@ def build_host_latency_payload(
     else:
         host_status = HostStatus.UNKNOWN
         host_response_ms = None
+    if _collector_is_unavailable(state, state_matches):
+        host_status = HostStatus.DOWN
+        host_response_ms = None
     return {
         "range": range_key,
         "step_seconds": step_seconds,
@@ -686,6 +750,39 @@ def build_host_latency_payload(
     }
 
 
+def _build_host_groups(
+    hosts: list[dict],
+    host_group_ids: dict[int, int | None],
+    host_order: dict[int, tuple[int, int]],
+) -> list[dict]:
+    groups = list(HostGroup.objects.order_by("position", "id"))
+    if not groups:
+        groups = [get_default_host_group()]
+    default_group = next((group for group in groups if group.is_default), groups[0])
+    result = [
+        {
+            "id": group.id,
+            "name": group.name,
+            "description": group.description,
+            "position": group.position,
+            "is_default": group.id == default_group.id,
+            "hosts": [],
+        }
+        for group in groups
+    ]
+    by_id = {group["id"]: group for group in result}
+    for host in hosts:
+        group_id = host_group_ids.get(host["id"])
+        if group_id not in by_id:
+            group_id = default_group.id
+        by_id[group_id]["hosts"].append(host)
+    for group in result:
+        group["hosts"].sort(
+            key=lambda host: (host_order.get(host["id"], (0, host["id"])), host["id"])
+        )
+    return result
+
+
 def build_hosts_payload(now: datetime | None = None) -> dict:
     """Формирует ответ API раздела «Хосты» из инвентаря и последних снимков IP SLA."""
 
@@ -717,6 +814,8 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
     hosts: list[dict] = []
     test_ids: list[int] = []
     latest_samples: list[HostProbeSample] = []
+    host_group_ids: dict[int, int | None] = {}
+    host_order: dict[int, tuple[int, int]] = {}
     if address and scanner_ready:
         inventory = list(
             IpslaHost.objects.filter(router_address=address, is_active=True).order_by(
@@ -725,6 +824,8 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
         )
         test_ids = [host.test_id for host in inventory]
         for host in inventory:
+            host_group_ids[host.test_id] = host.group_id
+            host_order[host.test_id] = (host.position, host.test_id)
             latest_sample, availability = samples_for(host.test_id)
             if latest_sample is not None:
                 latest_samples.append(latest_sample)
@@ -753,6 +854,20 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
         # оставляем совместимый режим с одним тестом 101.
         test_ids = [DEFAULT_TEST_ID]
         latest_sample, availability = samples_for(DEFAULT_TEST_ID)
+        legacy_host = (
+            IpslaHost.objects.filter(
+                router_address=address, test_id=DEFAULT_TEST_ID
+            )
+            .only("group_id", "position")
+            .first()
+        )
+        host_group_ids[DEFAULT_TEST_ID] = (
+            legacy_host.group_id if legacy_host is not None else None
+        )
+        host_order[DEFAULT_TEST_ID] = (
+            legacy_host.position if legacy_host is not None else 0,
+            DEFAULT_TEST_ID,
+        )
         if latest_sample is not None:
             latest_samples.append(latest_sample)
             hosts.append(
@@ -770,6 +885,13 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
                     "availability_24h": availability,
                 }
             )
+
+    timed_out = _collector_is_unavailable(state, state_matches)
+    if timed_out:
+        for row in hosts:
+            row["status"] = HostStatus.DOWN
+            row["status_code"] = None
+            row["response_ms"] = None
 
     if state_matches and state and state.last_success_at:
         latest_at = state.last_success_at
@@ -790,6 +912,7 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
         "test_id": test_ids[0] if test_ids else DEFAULT_TEST_ID,
         "test_ids": test_ids,
         "hosts": hosts,
+        "groups": _build_host_groups(hosts, host_group_ids, host_order),
         "collector": collector,
         "scanner": _scanner_info(scanner, address, scanner_matches, now_utc),
     }
@@ -842,3 +965,170 @@ def get_scanner_status(now: datetime | None = None) -> dict:
     scanner = RouterConfigScannerState.objects.filter(pk=1).first()
     matches = scanner is not None and bool(address) and scanner.last_address == address
     return _scanner_info(scanner, address, matches, now_utc)
+
+
+def save_host_groups(raw_groups: object) -> list[dict]:
+    """Атомарно применяет порядок, названия и состав групп из редактора."""
+
+    if not isinstance(raw_groups, list) or not raw_groups:
+        raise HostGroupsValidationError("Нужна хотя бы одна группа хостов.")
+    if len(raw_groups) > MAX_HOST_GROUPS_COUNT:
+        raise HostGroupsValidationError(
+            f"Слишком много групп: допустимо не более {MAX_HOST_GROUPS_COUNT}."
+        )
+
+    address = _current_router_address()
+    active_hosts = {
+        host.test_id: host
+        for host in IpslaHost.objects.filter(
+            router_address=address, is_active=True
+        )
+    }
+    existing_groups = {group.id: group for group in HostGroup.objects.all()}
+    normalized: list[dict] = []
+    seen_group_ids: set[int] = set()
+    seen_names: set[str] = set()
+    assigned_host_ids: set[int] = set()
+
+    for index, raw_group in enumerate(raw_groups):
+        if not isinstance(raw_group, dict):
+            raise HostGroupsValidationError(f"Группа №{index + 1} заполнена неверно.")
+        raw_id = raw_group.get("id")
+        group_id: int | None = None
+        if raw_id is not None:
+            if isinstance(raw_id, bool) or not isinstance(raw_id, int):
+                raise HostGroupsValidationError("Некорректный идентификатор группы.")
+            if raw_id not in existing_groups:
+                raise HostGroupsValidationError("Группа не найдена.")
+            if raw_id in seen_group_ids:
+                raise HostGroupsValidationError("Группа указана более одного раза.")
+            seen_group_ids.add(raw_id)
+            group_id = raw_id
+
+        raw_name = raw_group.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        if not name:
+            raise HostGroupsValidationError(
+                f"Укажите название группы №{index + 1}."
+            )
+        if len(name) > MAX_HOST_GROUP_NAME_LENGTH:
+            raise HostGroupsValidationError(
+                f"Название группы должно быть не длиннее "
+                f"{MAX_HOST_GROUP_NAME_LENGTH} символов."
+            )
+        normalized_name = name.casefold()
+        if normalized_name in seen_names:
+            raise HostGroupsValidationError("Названия групп не должны повторяться.")
+        seen_names.add(normalized_name)
+
+        raw_description = raw_group.get("description", "")
+        if raw_description is None:
+            description = ""
+        elif isinstance(raw_description, str):
+            description = raw_description.strip()
+        else:
+            raise HostGroupsValidationError("Описание группы должно быть строкой.")
+        if len(description) > MAX_HOST_GROUP_DESCRIPTION_LENGTH:
+            raise HostGroupsValidationError(
+                f"Описание группы должно быть не длиннее "
+                f"{MAX_HOST_GROUP_DESCRIPTION_LENGTH} символов."
+            )
+
+        raw_host_ids = raw_group.get("hosts", [])
+        if not isinstance(raw_host_ids, list):
+            raise HostGroupsValidationError("Список хостов группы заполнен неверно.")
+        host_ids: list[int] = []
+        for raw_test_id in raw_host_ids:
+            if isinstance(raw_test_id, bool) or not isinstance(raw_test_id, int):
+                raise HostGroupsValidationError("Некорректный идентификатор хоста.")
+            if raw_test_id not in active_hosts:
+                raise HostGroupsValidationError(
+                    f"Хост {raw_test_id} не найден среди активных хостов."
+                )
+            if raw_test_id in assigned_host_ids:
+                raise HostGroupsValidationError(
+                    f"Хост {raw_test_id} указан более одного раза."
+                )
+            assigned_host_ids.add(raw_test_id)
+            host_ids.append(raw_test_id)
+        normalized.append(
+            {
+                "id": group_id,
+                "name": name,
+                "description": description,
+                "hosts": host_ids,
+            }
+        )
+
+    with transaction.atomic():
+        existing_locked = {
+            group.id: group for group in HostGroup.objects.select_for_update().all()
+        }
+        old_default = next(
+            (group for group in existing_locked.values() if group.is_default), None
+        )
+        saved: list[HostGroup] = []
+        for index, item in enumerate(normalized):
+            group = existing_locked.get(item["id"]) if item["id"] is not None else None
+            if group is None:
+                group = HostGroup.objects.create(
+                    name=item["name"],
+                    description=item["description"],
+                    position=index,
+                    is_default=False,
+                )
+            else:
+                group.name = item["name"]
+                group.description = item["description"]
+                group.position = index
+                group.save(update_fields=("name", "description", "position", "updated_at"))
+            saved.append(group)
+
+        default_group = (
+            next((group for group in saved if old_default and group.id == old_default.id), None)
+            or saved[0]
+        )
+        for group in saved:
+            desired_default = group.id == default_group.id
+            if group.is_default != desired_default:
+                HostGroup.objects.filter(pk=group.pk).update(is_default=desired_default)
+                group.is_default = desired_default
+
+        saved_ids = {group.id for group in saved}
+        obsolete_ids = [group_id for group_id in existing_locked if group_id not in saved_ids]
+        if obsolete_ids:
+            HostGroup.objects.filter(pk__in=obsolete_ids).delete()
+
+        locked_hosts = {
+            host.test_id: host
+            for host in IpslaHost.objects.select_for_update().filter(
+                router_address=address, is_active=True
+            )
+        }
+        for index, item in enumerate(normalized):
+            for position, test_id in enumerate(item["hosts"]):
+                host = locked_hosts.get(test_id)
+                if host is None:
+                    continue
+                host.group = saved[index]
+                host.position = position
+                host.save(update_fields=("group", "position"))
+
+        next_position = max(
+            (
+                len(item["hosts"])
+                for index, item in enumerate(normalized)
+                if saved[index].id == default_group.id
+            ),
+            default=0,
+        )
+        for test_id in sorted(locked_hosts):
+            if test_id in assigned_host_ids:
+                continue
+            host = locked_hosts[test_id]
+            host.group = default_group
+            host.position = next_position
+            next_position += 1
+            host.save(update_fields=("group", "position"))
+
+    return build_hosts_payload()["groups"]

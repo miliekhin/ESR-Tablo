@@ -35,6 +35,7 @@ from .ipsla import (
     format_interface_name,
 )
 from .models import (
+    HostGroup,
     HostProbeSample,
     HostsCollectorState,
     HostsCollectorStatus,
@@ -44,14 +45,18 @@ from .models import (
 )
 from .services import (
     AVAILABILITY_HOURS,
+    DEFAULT_GROUP_DESCRIPTION,
+    HostGroupsValidationError,
     LATENCY_RANGE_OPTIONS,
     build_availability_24h,
     build_host_latency_payload,
     build_hosts_payload,
+    get_default_host_group,
     get_config_scan_interval_seconds,
     prune_old_host_samples,
     run_config_scan,
     run_hosts_cycle,
+    save_host_groups,
 )
 
 
@@ -92,6 +97,374 @@ class HostIntelligenceTests(SimpleTestCase):
         with self.assertRaises(IpslaError) as error:
             decode_destination(OctetText(b"not-an-ip"))
         self.assertEqual(error.exception.reason, "invalid_response")
+
+
+class HostGroupsTests(TestCase):
+    def setUp(self):
+        RouterSettings.objects.update_or_create(
+            pk=1, defaults={"address": "10.7.33.254"}
+        )
+        self.now = datetime(2026, 12, 26, 9, 0, tzinfo=UTC)
+        self.default = get_default_host_group()
+
+    def add_host(self, test_id: int, name: str) -> IpslaHost:
+        return IpslaHost.objects.create(
+            router_address="10.7.33.254",
+            test_id=test_id,
+            name=name,
+            description=f"Monitoring {name} availability",
+            destination=f"10.0.0.{test_id - 100}",
+            source_interface_index=1,
+            source_interface="GE1/0/1",
+            is_active=True,
+        )
+
+    def add_scanner(self):
+        RouterConfigScannerState.objects.create(
+            pk=1,
+            status=HostsCollectorStatus.OK,
+            last_address="10.7.33.254",
+            last_attempt_at=self.now,
+            last_success_at=self.now,
+            hosts_found=3,
+        )
+
+    def test_default_group_is_seeded_once_with_description(self):
+        same = get_default_host_group()
+
+        self.assertEqual(same.id, self.default.id)
+        self.assertEqual(HostGroup.objects.count(), 1)
+        self.assertEqual(self.default.name, "Общая группа")
+        self.assertTrue(self.default.is_default)
+        self.assertEqual(self.default.description, DEFAULT_GROUP_DESCRIPTION)
+
+    def test_new_and_legacy_hosts_are_shown_in_default_group(self):
+        self.add_scanner()
+        self.add_host(102, "Omsk")
+        self.add_host(101, "Rostov")
+
+        payload = build_hosts_payload(self.now)
+
+        self.assertEqual(len(payload["groups"]), 1)
+        group = payload["groups"][0]
+        self.assertEqual(group["name"], "Общая группа")
+        self.assertTrue(group["is_default"])
+        self.assertEqual([host["id"] for host in group["hosts"]], [101, 102])
+        self.assertEqual([host["id"] for host in payload["hosts"]], [101, 102])
+
+    def test_payload_orders_groups_and_hosts_independently_from_config_order(self):
+        self.add_scanner()
+        first = self.add_host(101, "Rostov")
+        second = self.add_host(102, "Omsk")
+        third = self.add_host(103, "Kazan")
+        branch = HostGroup.objects.create(name="Филиал", position=0)
+        self.default.name = "Основная"
+        self.default.position = 1
+        self.default.save()
+        second.position = 0
+        third.position = 1
+        second.group = branch
+        third.group = branch
+        second.save(update_fields=("group", "position"))
+        third.save(update_fields=("group", "position"))
+        first.position = 0
+        first.group = self.default
+        first.save(update_fields=("group", "position"))
+
+        payload = build_hosts_payload(self.now)
+
+        self.assertEqual([group["name"] for group in payload["groups"]], ["Филиал", "Основная"])
+        self.assertEqual(
+            [host["id"] for host in payload["groups"][0]["hosts"]], [102, 103]
+        )
+        self.assertEqual(
+            [host["id"] for host in payload["groups"][1]["hosts"]], [101]
+        )
+        # Плоский список для API-совместимости возвращает порядок из конфигурации.
+        self.assertEqual([host["id"] for host in payload["hosts"]], [101, 102, 103])
+
+    def test_save_creates_groups_and_reassigns_hosts_with_custom_order(self):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+        self.add_host(102, "Omsk")
+        self.add_host(103, "Kazan")
+
+        groups = save_host_groups(
+            [
+                {
+                    "id": None,
+                    "name": "  Филиал  ",
+                    "description": "  Резервный канал  ",
+                    "hosts": [102],
+                },
+                {
+                    "id": self.default.id,
+                    "name": "Основные",
+                    "description": "",
+                    "hosts": [103, 101],
+                },
+            ]
+        )
+
+        self.assertEqual([group["name"] for group in groups], ["Филиал", "Основные"])
+        self.assertEqual([host["id"] for host in groups[0]["hosts"]], [102])
+        self.assertEqual([host["id"] for host in groups[1]["hosts"]], [103, 101])
+        self.assertEqual(groups[0]["description"], "Резервный канал")
+        self.assertEqual(HostGroup.objects.get(pk=self.default.id).name, "Основные")
+        self.assertTrue(HostGroup.objects.get(pk=self.default.id).is_default)
+        self.assertEqual(IpslaHost.objects.get(test_id=102).position, 0)
+        self.assertEqual(IpslaHost.objects.get(test_id=101).position, 1)
+
+    def test_save_can_create_empty_group_and_keep_other_group_empty(self):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+
+        groups = save_host_groups(
+            [
+                {"id": self.default.id, "name": "Общая группа", "description": "", "hosts": []},
+                {"id": None, "name": "Пустая группа", "description": "Позже", "hosts": []},
+            ]
+        )
+
+        self.assertEqual([group["name"] for group in groups], ["Общая группа", "Пустая группа"])
+        # Существующий активный хост, не переданный редактором, остаётся в default.
+        self.assertEqual([host["id"] for host in groups[0]["hosts"]], [101])
+        self.assertEqual(groups[1]["hosts"], [])
+        self.assertEqual(HostGroup.objects.count(), 2)
+
+    def test_save_deletes_group_moves_hosts_to_default_and_promotes_new_default(self):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+        self.add_host(102, "Omsk")
+        branch = HostGroup.objects.create(name="Филиал", position=1)
+        IpslaHost.objects.filter(test_id=102).update(group=branch, position=0)
+
+        groups = save_host_groups(
+            [
+                {"id": self.default.id, "name": "Основная", "description": "", "hosts": [102]},
+            ]
+        )
+
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["id"], self.default.id)
+        self.assertEqual(
+            HostGroup.objects.filter(pk=branch.pk).exists(), False
+        )
+        omks = IpslaHost.objects.get(test_id=102)
+        self.assertEqual(omks.group_id, self.default.id)
+        self.assertEqual(omks.position, 0)
+        self.assertEqual(
+            [host["id"] for host in groups[0]["hosts"]], [102, 101]
+        )
+
+    def test_save_keeps_existing_default_when_groups_are_reordered(self):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+        old_default_id = self.default.id
+
+        groups = save_host_groups(
+            [
+                {"id": None, "name": "Новая общая", "description": "", "hosts": []},
+                {"id": old_default_id, "name": "Старая", "description": "", "hosts": [101]},
+            ]
+        )
+
+        self.assertEqual([g["name"] for g in groups], ["Новая общая", "Старая"])
+        self.assertFalse(groups[0]["is_default"])
+        self.assertTrue(groups[1]["is_default"])
+        self.assertEqual(groups[0]["hosts"], [])
+        self.assertEqual(groups[1]["hosts"][0]["id"], 101)
+
+    def test_save_rejects_invalid_payload_without_partial_changes(self):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+        self.add_host(102, "Omsk")
+        invalid_payloads = [
+            [],
+            [{"id": None, "name": " ", "hosts": []}],
+            [{"id": None, "name": "А", "hosts": []}, {"id": None, "name": " а ", "hosts": []}],
+            [{"id": None, "name": "А", "hosts": [101]}, {"id": None, "name": "Б", "hosts": [101]}],
+            [{"id": None, "name": "А", "hosts": [999]}],
+            [{"id": 999999, "name": "А", "hosts": []}],
+            [{"id": None, "name": "x" * 101, "hosts": []}],
+            [{"id": None, "name": "А", "description": "x" * 256, "hosts": []}],
+        ]
+
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                with self.assertRaises(HostGroupsValidationError):
+                    save_host_groups(payload)
+                self.assertEqual(HostGroup.objects.count(), 1)
+                self.assertEqual(list(IpslaHost.objects.values_list("group_id", flat=True)), [None, None])
+
+    def test_collector_timeout_or_unreachable_sets_all_host_statuses_down(self):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+        self.add_host(102, "Omsk")
+        HostProbeSample.objects.create(
+            router_address="10.7.33.254",
+            test_id=101,
+            recorded_at=self.now - timedelta(seconds=30),
+            name="Rostov",
+            description="Monitoring Rostov availability",
+            destination="31.47.144.196",
+            source_interface="GE1/0/1",
+            status=HostStatus.UP,
+            status_code=2,
+            response_ms="45.5",
+        )
+        for reason, status in (("timeout", HostsCollectorStatus.ERROR), ("unreachable", HostsCollectorStatus.ERROR)):
+            with self.subTest(reason=reason):
+                HostsCollectorState.objects.update_or_create(
+                    pk=1,
+                    defaults={
+                        "status": status,
+                        "last_address": "10.7.33.254",
+                        "last_test_id": 101,
+                        "last_attempt_at": self.now,
+                        "last_success_at": self.now - timedelta(seconds=30),
+                        "last_error_code": reason,
+                        "last_error_detail": "SNMP timeout",
+                    },
+                )
+
+                payload = build_hosts_payload(self.now)
+
+                self.assertEqual(
+                    [(host["status"], host["status_code"], host["response_ms"]) for host in payload["hosts"]],
+                    [("down", None, None), ("down", None, None)],
+                )
+                latency = build_host_latency_payload(101, "1h", self.now)
+                self.assertEqual(latency["host"]["status"], "down")
+                self.assertIsNone(latency["host"]["response_ms"])
+
+    def test_non_timeout_collector_error_keeps_last_statuses(self):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+        HostProbeSample.objects.create(
+            router_address="10.7.33.254",
+            test_id=101,
+            recorded_at=self.now - timedelta(seconds=30),
+            name="Rostov",
+            description="Monitoring Rostov availability",
+            destination="31.47.144.196",
+            source_interface="GE1/0/1",
+            status=HostStatus.UP,
+            status_code=2,
+            response_ms="45.5",
+        )
+        HostsCollectorState.objects.create(
+            pk=1,
+            status=HostsCollectorStatus.ERROR,
+            last_address="10.7.33.254",
+            last_test_id=101,
+            last_attempt_at=self.now,
+            last_success_at=self.now - timedelta(seconds=30),
+            last_error_code="snmp_error",
+        )
+
+        payload = build_hosts_payload(self.now)
+
+        self.assertEqual(payload["hosts"][0]["status"], "up")
+        self.assertEqual(payload["hosts"][0]["response_ms"], 45.5)
+
+
+class HostGroupsApiTests(ApiTestMixin, TestCase):
+    url = "/api/hosts/groups/"
+
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.admin = self.make_user(
+            "groups-admin@example.test", "Анна Администратор", role=User.Role.ADMIN
+        )
+        self.viewer = self.make_user(
+            "groups-viewer@example.test", "Иван Наблюдатель", sections=["hosts"]
+        )
+        RouterSettings.objects.update_or_create(
+            pk=1, defaults={"address": "10.7.33.254"}
+        )
+        self.default = get_default_host_group()
+        now = timezone.now()
+        RouterConfigScannerState.objects.create(
+            pk=1,
+            status=HostsCollectorStatus.OK,
+            last_address="10.7.33.254",
+            last_attempt_at=now,
+            last_success_at=now,
+            hosts_found=1,
+        )
+        IpslaHost.objects.create(
+            router_address="10.7.33.254",
+            test_id=101,
+            name="Rostov",
+            description="Monitoring Rostov availability",
+            destination="31.47.144.196",
+            source_interface="GE1/0/1",
+            is_active=True,
+        )
+
+    def test_groups_are_available_only_to_admin_or_root(self):
+        self.assertEqual(self.client.get(self.url).status_code, 401)
+        self.login(self.viewer.email, PASSWORD)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertEqual(self.request("put", self.url, {"groups": []}).status_code, 403)
+
+        self.login(self.admin.email, PASSWORD)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(response.json()["groups"][0]["name"], "Общая группа")
+        self.assertEqual(response.json()["groups"][0]["hosts"][0]["id"], 101)
+
+    def test_admin_applies_groups_and_invalid_payload_keeps_previous_state(self):
+        self.login(self.admin.email, PASSWORD)
+        without_csrf = self.request("put", self.url, {"groups": []}, csrf=False)
+        self.assertEqual(without_csrf.status_code, 403)
+
+        response = self.request(
+            "put",
+            self.url,
+            {
+                "groups": [
+                    {
+                        "id": self.default.id,
+                        "name": "Общая группа",
+                        "description": "Все хосты",
+                        "hosts": [101],
+                    },
+                    {"id": None, "name": "Филиал", "description": "Новый", "hosts": []},
+                ]
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        body = response.json()
+        self.assertEqual([group["name"] for group in body["groups"]], ["Общая группа", "Филиал"])
+        self.assertEqual(body["groups"][0]["description"], "Все хосты")
+        self.assertEqual(HostGroup.objects.count(), 2)
+
+        invalid = self.request(
+            "put",
+            self.url,
+            {
+                "groups": [
+                    {"id": self.default.id, "name": "Общая группа", "hosts": [101]},
+                    {"id": None, "name": "Общая группа", "hosts": []},
+                ]
+            },
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("detail", invalid.json())
+        self.assertEqual(HostGroup.objects.count(), 2)
+
+        malformed = self.request("put", self.url, {"groups": "not-a-list"})
+        self.assertEqual(malformed.status_code, 400)
+
+    def test_overview_returns_groups_for_viewer(self):
+        self.login(self.viewer.email, PASSWORD)
+        response = self.client.get("/api/hosts/overview/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["groups"][0]["name"], "Общая группа")
+        self.assertEqual(response.json()["groups"][0]["hosts"][0]["id"], 101)
 
 
 @mock.patch("hosts.services.scan_ipsla_config")

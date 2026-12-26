@@ -169,6 +169,15 @@ export interface HostRow {
   availability_24h: HostAvailabilityBucket[]
 }
 
+export interface HostGroup {
+  id: number
+  name: string
+  description: string
+  position: number
+  is_default: boolean
+  hosts: HostRow[]
+}
+
 export interface HostsScannerInfo {
   status: CollectorInfo['status']
   reason: string | null
@@ -193,6 +202,7 @@ export interface HostsOverview {
   test_id: number
   test_ids: number[]
   hosts: HostRow[]
+  groups: HostGroup[]
   collector: CollectorInfo
   scanner: HostsScannerInfo
 }

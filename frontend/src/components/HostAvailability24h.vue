@@ -37,7 +37,7 @@ function bucketTitle(bucket: HostAvailabilityBucket): string {
     bucket.state === 'unknown'
       ? 'опросов не было'
       : `успешных: ${bucket.successful_checks}, неуспешных: ${bucket.failed_checks}`
-  return `${shortTime.format(start)}–${shortTime.format(end)} · ${stateLabels[bucket.state]} · ${counts}`
+  return `Каждый столбец — один час за последние 24 часа. ${shortTime.format(start)}–${shortTime.format(end)} · ${stateLabels[bucket.state]} · ${counts}`
 }
 </script>
 

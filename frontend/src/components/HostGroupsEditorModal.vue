@@ -1,0 +1,880 @@
+<script setup lang="ts">
+import { nextTick, reactive, ref } from 'vue'
+
+import { apiRequest, errorMessage } from '../api/http'
+import type { HostGroup, HostRow } from '../types'
+import AppIcon from './AppIcon.vue'
+import BaseModal from './BaseModal.vue'
+
+interface DraftGroup {
+  uid: string
+  id: number | null
+  name: string
+  description: string
+  is_default: boolean
+  hosts: HostRow[]
+}
+
+type DragState =
+  | { kind: 'group'; uid: string }
+  | { kind: 'host'; fromUid: string; hostId: number }
+  | null
+
+const props = defineProps<{
+  groups: HostGroup[]
+}>()
+
+const emit = defineEmits<{
+  close: []
+  saved: [groups: HostGroup[]]
+}>()
+
+let uidCounter = 0
+
+function makeUid(): string {
+  uidCounter += 1
+  return `group-draft-${uidCounter}`
+}
+
+const draft = reactive<{ groups: DraftGroup[] }>({
+  groups: props.groups.map((group) => ({
+    uid: makeUid(),
+    id: group.id,
+    name: group.name,
+    description: group.description,
+    is_default: group.is_default,
+    hosts: group.hosts.map((host) => host),
+  })),
+})
+
+const busy = ref(false)
+const error = ref('')
+const dragState = ref<DragState>(null)
+const dragOverGroupUid = ref<string | null>(null)
+const dragOverHostId = ref<number | null>(null)
+
+function clearDrag(): void {
+  dragState.value = null
+  dragOverGroupUid.value = null
+  dragOverHostId.value = null
+}
+
+function addGroup(): void {
+  error.value = ''
+  const names = new Set(draft.groups.map((group) => group.name.trim().toLocaleLowerCase()))
+  let name = 'Новая группа'
+  let suffix = 2
+  while (names.has(name.toLocaleLowerCase())) {
+    name = `Новая группа ${suffix}`
+    suffix += 1
+  }
+  draft.groups.push({
+    uid: makeUid(),
+    id: null,
+    name,
+    description: '',
+    is_default: false,
+    hosts: [],
+  })
+  const index = draft.groups.length - 1
+  void nextTick(() => {
+    document.querySelector<HTMLInputElement>(`[data-group-uid="${draft.groups[index].uid}"] .group-name-input`)?.focus()
+  })
+}
+
+function removeGroup(index: number): void {
+  if (draft.groups.length <= 1) return
+  error.value = ''
+  const [removed] = draft.groups.splice(index, 1)
+  if (removed.is_default) {
+    const nextDefault = draft.groups[0] ?? draft.groups.find((group) => group.is_default)
+    if (nextDefault) nextDefault.is_default = true
+  }
+  const target =
+    draft.groups.find((group) => group.is_default) ?? draft.groups[0]
+  target.hosts.push(...removed.hosts)
+  dragState.value = null
+}
+
+function reorderGroup(fromIndex: number, toIndex: number): void {
+  if (fromIndex === toIndex) return
+  if (fromIndex < 0 || toIndex < 0 || fromIndex >= draft.groups.length || toIndex >= draft.groups.length) return
+  const [moved] = draft.groups.splice(fromIndex, 1)
+  if (!moved) return
+  draft.groups.splice(toIndex, 0, moved)
+}
+
+function groupIndex(uid: string): number {
+  return draft.groups.findIndex((group) => group.uid === uid)
+}
+
+function moveHostToGroupEnd(fromUid: string, hostId: number, targetUid: string): void {
+  if (fromUid === targetUid) return
+  const source = draft.groups[groupIndex(fromUid)]
+  const target = draft.groups[groupIndex(targetUid)]
+  if (!source || !target) return
+  const index = source.hosts.findIndex((host) => host.id === hostId)
+  if (index < 0) return
+  const [host] = source.hosts.splice(index, 1)
+  if (host) target.hosts.push(host)
+}
+
+function moveHostWithin(group: DraftGroup, index: number, direction: -1 | 1): void {
+  const next = index + direction
+  if (next < 0 || next >= group.hosts.length) return
+  const [host] = group.hosts.splice(index, 1)
+  if (!host) return
+  group.hosts.splice(next, 0, host)
+}
+
+function moveGroupByButton(index: number, direction: -1 | 1): void {
+  reorderGroup(index, index + direction)
+}
+
+function moveHostBySelect(uid: string, hostId: number, event: Event): void {
+  const targetUid = (event.target as HTMLSelectElement).value
+  moveHostToGroupEnd(uid, hostId, targetUid)
+}
+
+function startGroupDrag(event: DragEvent, uid: string): void {
+  if (busy.value) {
+    event.preventDefault()
+    return
+  }
+  dragState.value = { kind: 'group', uid }
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', `group:${uid}`)
+  }
+}
+
+function startHostDrag(event: DragEvent, fromUid: string, hostId: number): void {
+  if (busy.value) {
+    event.preventDefault()
+    return
+  }
+  dragState.value = { kind: 'host', fromUid, hostId }
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', `host:${hostId}`)
+  }
+}
+
+function dragOverGroup(event: DragEvent, uid: string): void {
+  if (!dragState.value) return
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dragOverGroupUid.value = uid
+  dragOverHostId.value = null
+}
+
+function dragOverHost(event: DragEvent, hostId: number): void {
+  if (dragState.value?.kind !== 'host') return
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dragOverHostId.value = hostId
+}
+
+function dropOnGroup(uid: string): void {
+  const state = dragState.value
+  if (!state) return
+  if (state.kind === 'group') {
+    const fromIndex = groupIndex(state.uid)
+    const targetIndex = groupIndex(uid)
+    reorderGroup(fromIndex, targetIndex)
+  } else {
+    moveHostToGroupEnd(state.fromUid, state.hostId, uid)
+  }
+  clearDrag()
+}
+
+function dropOnHost(targetUid: string, targetHostId: number): void {
+  const state = dragState.value
+  if (!state || state.kind !== 'host') return
+  if (state.fromUid === targetUid && state.hostId === targetHostId) {
+    clearDrag()
+    return
+  }
+  const source = draft.groups[groupIndex(state.fromUid)]
+  const target = draft.groups[groupIndex(targetUid)]
+  if (!source || !target) {
+    clearDrag()
+    return
+  }
+  const fromIndex = source.hosts.findIndex((host) => host.id === state.hostId)
+  const targetIndex = target.hosts.findIndex((host) => host.id === targetHostId)
+  if (fromIndex < 0 || targetIndex < 0) {
+    clearDrag()
+    return
+  }
+  const [host] = source.hosts.splice(fromIndex, 1)
+  if (!host) {
+    clearDrag()
+    return
+  }
+  const insertAt = state.fromUid === targetUid && fromIndex < targetIndex ? targetIndex - 1 : targetIndex
+  target.hosts.splice(insertAt, 0, host)
+  clearDrag()
+}
+
+function validateDraft(): string | null {
+  if (!draft.groups.length) return 'Нужна хотя бы одна группа хостов.'
+  const names = new Set<string>()
+  for (const [index, group] of draft.groups.entries()) {
+    const name = group.name.trim()
+    if (!name) return `Укажите название группы №${index + 1}.`
+    if (name.length > 100) return 'Название группы должно быть не длиннее 100 символов.'
+    if (group.description.trim().length > 255) return 'Описание группы должно быть не длиннее 255 символов.'
+    const normalized = name.toLocaleLowerCase()
+    if (names.has(normalized)) return 'Названия групп не должны повторяться.'
+    names.add(normalized)
+  }
+  return null
+}
+
+async function applyChanges(): Promise<void> {
+  if (busy.value) return
+  const validationError = validateDraft()
+  if (validationError) {
+    error.value = validationError
+    return
+  }
+  error.value = ''
+  busy.value = true
+  try {
+    const response = await apiRequest<{ groups: HostGroup[] }>('/hosts/groups/', {
+      method: 'PUT',
+      body: {
+        groups: draft.groups.map((group) => ({
+          id: group.id,
+          name: group.name.trim(),
+          description: group.description.trim(),
+          hosts: group.hosts.map((host) => host.id),
+        })),
+      },
+    })
+    emit('saved', response.groups)
+  } catch (caught) {
+    error.value = errorMessage(caught, 'Не удалось сохранить группы хостов. Попробуйте ещё раз.')
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <BaseModal title="Редактор групп" kicker="ХОСТЫ · ГРУППЫ" size="xl" :busy="busy" @close="emit('close')">
+    <form class="groups-editor" novalidate @submit.prevent="applyChanges">
+      <div class="groups-editor-body">
+        <p class="groups-editor-intro">
+          Перетаскивайте группы и хосты за маркер слева, чтобы изменить порядок. Чтобы перенести хост
+          в другую группу, перетащите его на блок группы или выберите группу в списке.
+        </p>
+
+        <div v-if="error" class="groups-editor-error" role="alert">
+          <AppIcon name="alert-circle" :size="18" />
+          <span>{{ error }}</span>
+        </div>
+
+        <div class="groups-editor-toolbar">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="addGroup">
+            <AppIcon name="plus" :size="16" />
+            Добавить группу
+          </button>
+          <span class="groups-editor-hint">Пустые группы сохраняются</span>
+        </div>
+
+        <div class="groups-editor-list">
+          <article
+            v-for="(group, groupIdx) in draft.groups"
+            :key="group.uid"
+            class="group-editor-card"
+            :class="{
+              'is-drag-over': dragOverGroupUid === group.uid,
+              'is-group-dragging': dragState?.kind === 'group' && dragState.uid === group.uid,
+            }"
+            :data-group-uid="group.uid"
+            :aria-label="`Группа ${group.name || 'без названия'}`"
+            @dragover.prevent="dragOverGroup($event, group.uid)"
+            @drop.prevent="dropOnGroup(group.uid)"
+          >
+            <header class="group-editor-head">
+              <button
+                type="button"
+                class="drag-handle"
+                draggable="true"
+                :disabled="busy"
+                :aria-label="`Перетащить группу ${group.name || 'без названия'}`"
+                title="Перетащить группу"
+                @dragstart="startGroupDrag($event, group.uid)"
+                @dragend="clearDrag"
+              >
+                <span class="grip-dots" aria-hidden="true"><i v-for="n in 6" :key="n"></i></span>
+              </button>
+
+              <div class="group-editor-fields">
+                <label class="field group-name-field">
+                  <span class="field-label">Название</span>
+                  <input
+                    v-model="group.name"
+                    class="field-input group-name-input"
+                    type="text"
+                    maxlength="100"
+                    :disabled="busy"
+                    :aria-label="`Название группы ${groupIdx + 1}`"
+                  />
+                </label>
+                <label class="field group-description-field">
+                  <span class="field-label">Описание</span>
+                  <input
+                    v-model="group.description"
+                    class="field-input group-description-input"
+                    type="text"
+                    maxlength="255"
+                    placeholder="Необязательно"
+                    :disabled="busy"
+                    :aria-label="`Описание группы ${groupIdx + 1}`"
+                  />
+                </label>
+              </div>
+
+              <div class="group-editor-actions">
+                <button
+                  type="button"
+                  class="icon-button group-move-button"
+                  :disabled="busy || groupIdx === 0"
+                  :aria-label="`Поднять группу ${group.name || 'без названия'}`"
+                  title="Выше"
+                  @click="moveGroupByButton(groupIdx, -1)"
+                >
+                  <AppIcon name="chevron-up" :size="17" />
+                </button>
+                <button
+                  type="button"
+                  class="icon-button group-move-button"
+                  :disabled="busy || groupIdx === draft.groups.length - 1"
+                  :aria-label="`Опустить группу ${group.name || 'без названия'}`"
+                  title="Ниже"
+                  @click="moveGroupByButton(groupIdx, 1)"
+                >
+                  <AppIcon name="chevron-down" :size="17" />
+                </button>
+                <button
+                  type="button"
+                  class="icon-button is-danger group-delete-button"
+                  :disabled="busy || draft.groups.length <= 1"
+                  :aria-label="`Удалить группу ${group.name || 'без названия'}`"
+                  :title="draft.groups.length <= 1 ? 'Нельзя удалить последнюю группу' : 'Удалить группу'"
+                  @click="removeGroup(groupIdx)"
+                >
+                  <AppIcon name="trash" :size="17" />
+                </button>
+              </div>
+            </header>
+
+            <div class="group-editor-meta">
+              <span v-if="group.is_default" class="group-default-badge">Основная</span>
+              <span>Хостов: {{ group.hosts.length }}</span>
+            </div>
+
+            <div class="group-editor-hosts">
+              <p v-if="!group.hosts.length" class="group-editor-empty">
+                Группа пуста. Перетащите сюда хост, чтобы добавить его в группу.
+              </p>
+              <div
+                v-for="(host, hostIdx) in group.hosts"
+                :key="host.id"
+                class="group-host-item"
+                :class="{
+                  'is-host-dragging': dragState?.kind === 'host' && dragState.hostId === host.id,
+                  'is-host-over': dragOverHostId === host.id,
+                }"
+                :data-host-id="host.id"
+                @dragover.prevent.stop="dragOverHost($event, host.id)"
+                @drop.prevent.stop="dropOnHost(group.uid, host.id)"
+              >
+                <button
+                  type="button"
+                  class="drag-handle host-drag-handle"
+                  draggable="true"
+                  :disabled="busy"
+                  :aria-label="`Перетащить хост ${host.name}`"
+                  title="Перетащить хост"
+                  @dragstart.stop="startHostDrag($event, group.uid, host.id)"
+                  @dragend="clearDrag"
+                >
+                  <span class="grip-dots" aria-hidden="true"><i v-for="n in 6" :key="n"></i></span>
+                </button>
+                <div class="group-host-copy">
+                  <span class="group-host-name">{{ host.name }}</span>
+                  <span class="group-host-secondary">
+                    <span>{{ host.ip || '—' }}</span>
+                    <span class="host-id-chip">ID {{ host.id }}</span>
+                  </span>
+                </div>
+                <label class="group-host-select">
+                  <span class="sr-only">Группа для хоста {{ host.name }}</span>
+                  <select
+                    class="field-input"
+                    :value="group.uid"
+                    :disabled="busy"
+                    :aria-label="`Группа для хоста ${host.name}`"
+                    @change="moveHostBySelect(group.uid, host.id, $event)"
+                  >
+                    <option v-for="option in draft.groups" :key="option.uid" :value="option.uid">
+                      {{ option.name || 'Без названия' }}
+                    </option>
+                  </select>
+                </label>
+                <div class="host-order-actions">
+                  <button
+                    type="button"
+                    class="icon-button host-move-button"
+                    :disabled="busy || hostIdx === 0"
+                    :aria-label="`Переместить хост ${host.name} выше`"
+                    title="Выше"
+                    @click="moveHostWithin(group, hostIdx, -1)"
+                  >
+                    <AppIcon name="chevron-up" :size="15" />
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-button host-move-button"
+                    :disabled="busy || hostIdx === group.hosts.length - 1"
+                    :aria-label="`Переместить хост ${host.name} ниже`"
+                    title="Ниже"
+                    @click="moveHostWithin(group, hostIdx, 1)"
+                  >
+                    <AppIcon name="chevron-down" :size="15" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <footer class="groups-editor-footer">
+        <p class="groups-editor-footer-note">
+          Изменения групп не влияют на список IP SLA и сбор показателей.
+        </p>
+        <div class="groups-editor-buttons">
+          <button type="button" class="btn btn-secondary" :disabled="busy" @click="emit('close')">
+            Отмена
+          </button>
+          <button type="submit" class="btn btn-primary" :disabled="busy">
+            <span v-if="busy" class="spinner spinner-sm" aria-hidden="true"></span>
+            <AppIcon v-else name="check" :size="17" />
+            {{ busy ? 'Применяем…' : 'Применить' }}
+          </button>
+        </div>
+      </footer>
+    </form>
+  </BaseModal>
+</template>
+
+<style scoped>
+.groups-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+}
+
+.groups-editor-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 26px 20px;
+}
+
+.groups-editor-intro {
+  max-width: 690px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.groups-editor-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.groups-editor-error svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.groups-editor-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 16px;
+}
+
+.groups-editor-hint {
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.groups-editor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.group-editor-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  transition:
+    border-color 150ms var(--ease),
+    box-shadow 150ms var(--ease),
+    opacity 150ms var(--ease);
+}
+
+.group-editor-card.is-drag-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / 0.12);
+}
+
+.group-editor-card.is-group-dragging,
+.group-host-item.is-host-dragging {
+  opacity: 0.45;
+}
+
+.group-editor-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 12px 0;
+}
+
+.drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 36px;
+  flex: none;
+  margin-top: 18px;
+  border-radius: 6px;
+  color: var(--text-3);
+  cursor: grab;
+  transition:
+    background-color 150ms var(--ease),
+    color 150ms var(--ease);
+}
+
+.drag-handle:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.drag-handle:active:not(:disabled) {
+  cursor: grabbing;
+}
+
+.drag-handle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.host-drag-handle {
+  height: 30px;
+  margin-top: 0;
+}
+
+.grip-dots {
+  display: grid;
+  grid-template-columns: repeat(2, 4px);
+  gap: 3px 4px;
+}
+
+.grip-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.group-editor-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.group-editor-fields .field {
+  gap: 4px;
+}
+
+.group-editor-fields .field-label {
+  font-size: 11px;
+}
+
+.group-editor-fields .field-input {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.group-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding-top: 17px;
+}
+
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-3);
+  transition:
+    background-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.icon-button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.icon-button.is-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.icon-button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.group-editor-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px 0 46px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.group-default-badge {
+  padding: 2px 7px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.group-editor-hosts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 12px 12px 46px;
+}
+
+.group-editor-empty {
+  padding: 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.group-host-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 5px 6px 5px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  transition:
+    border-color 150ms var(--ease),
+    background-color 150ms var(--ease),
+    opacity 150ms var(--ease);
+}
+
+.group-host-item.is-host-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.group-host-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.group-host-name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-host-secondary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.host-id-chip {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.group-host-select {
+  flex: none;
+  width: 150px;
+}
+
+.group-host-select .field-input {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+.host-order-actions {
+  display: flex;
+  gap: 1px;
+  flex: none;
+}
+
+.host-order-actions .icon-button {
+  width: 26px;
+  height: 30px;
+}
+
+.groups-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  flex: none;
+  padding: 14px 26px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.groups-editor-footer-note {
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.groups-editor-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+@media (max-width: 700px) {
+  .groups-editor-body {
+    padding: 14px 16px 16px;
+  }
+
+  .groups-editor-footer {
+    padding: 12px 16px;
+  }
+
+  .group-editor-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .group-editor-head {
+    flex-wrap: wrap;
+    padding: 10px 10px 0;
+  }
+
+  .group-editor-fields {
+    order: 3;
+    flex-basis: calc(100% - 34px);
+    margin-left: 34px;
+  }
+
+  .group-editor-actions {
+    order: 2;
+    margin-left: auto;
+    padding-top: 17px;
+  }
+
+  .group-editor-head > .drag-handle {
+    position: absolute;
+    margin-top: 25px;
+  }
+
+  .group-editor-head {
+    position: relative;
+  }
+
+  .group-editor-fields {
+    margin-left: 0;
+    padding-top: 2px;
+  }
+
+  .group-editor-meta {
+    padding-left: 12px;
+  }
+
+  .group-editor-hosts {
+    margin-left: 12px;
+  }
+
+  .group-host-item {
+    flex-wrap: wrap;
+  }
+
+  .group-host-copy {
+    flex-basis: calc(100% - 70px);
+  }
+
+  .group-host-select {
+    order: 4;
+    width: 100%;
+    margin-left: 32px;
+  }
+
+  .host-order-actions {
+    order: 3;
+    margin-left: auto;
+  }
+}
+</style>

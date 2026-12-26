@@ -10,11 +10,13 @@ from accounts.sections import SECTION_HOSTS
 
 from .services import (
     DEFAULT_LATENCY_RANGE,
+    HostGroupsValidationError,
     LATENCY_RANGE_OPTIONS,
     build_host_latency_payload,
     build_hosts_payload,
     get_scanner_status,
     run_config_scan,
+    save_host_groups,
 )
 
 
@@ -79,3 +81,23 @@ class HostsConfigSyncView(APIView):
     def post(self, request):
         run_config_scan()
         return self._response()
+
+
+class HostsGroupsView(APIView):
+    """Чтение и сохранение пользовательских групп хостов (только администратор)."""
+
+    permission_classes = [IsAdminPrincipal]
+
+    def get(self, request):
+        response = Response({"groups": build_hosts_payload()["groups"]})
+        response["Cache-Control"] = "no-store"
+        return response
+
+    def put(self, request):
+        try:
+            groups = save_host_groups(request.data.get("groups"))
+        except HostGroupsValidationError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        response = Response({"groups": groups})
+        response["Cache-Control"] = "no-store"
+        return response

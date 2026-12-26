@@ -19,9 +19,36 @@ class HostsCollectorStatus(models.TextChoices):
     NOT_CONFIGURED = "not_configured", "Не настроено"
 
 
+class HostGroup(models.Model):
+    """Группа хостов для отображения в разделе «Хосты»."""
+
+    name = models.CharField(max_length=100)
+    description = models.CharField(max_length=255, blank=True, default="")
+    position = models.PositiveIntegerField(default=0, db_index=True)
+    is_default = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("position", "id")
+        verbose_name = "Группа хостов"
+        verbose_name_plural = "Группы хостов"
+
+    def __str__(self) -> str:
+        return f"HostGroup<{self.name}>"
+
+
 class IpslaHost(models.Model):
     """Настроенный на роутере IP SLA тест, синхронизированный сканером."""
 
+    group = models.ForeignKey(
+        HostGroup,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="hosts",
+    )
+    position = models.PositiveIntegerField(default=0)
     router_address = models.CharField(max_length=253)
     test_id = models.PositiveSmallIntegerField()
     name = models.CharField(max_length=128)

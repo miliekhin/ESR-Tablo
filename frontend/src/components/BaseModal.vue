@@ -7,7 +7,7 @@ const props = withDefaults(
   defineProps<{
     title: string
     kicker?: string
-    size?: 'sm' | 'md' | 'lg'
+    size?: 'sm' | 'md' | 'lg' | 'xl'
     busy?: boolean
   }>(),
   { size: 'md', busy: false },
@@ -155,6 +155,10 @@ onBeforeUnmount(() => {
   max-width: 620px;
 }
 
+.modal-xl {
+  max-width: 860px;
+}
+
 .modal-header {
   display: flex;
   align-items: flex-start;
@@ -248,7 +252,8 @@ onBeforeUnmount(() => {
   .modal-panel,
   .modal-sm,
   .modal-md,
-  .modal-lg {
+  .modal-lg,
+  .modal-xl {
     max-width: none;
     max-height: 92vh;
     max-height: 92dvh;

@@ -29,6 +29,20 @@ let intervalSeconds = 30
 let autoSyncEnabledMock = true
 let autoSyncIntervalMockSeconds = 300
 const latencyRequests: string[] = []
+type GroupMock = {
+  id: number
+  name: string
+  description: string
+  is_default: boolean
+  hosts: number[]
+}
+let groupsState: GroupMock[] | null = null
+let nextGroupId = 2
+let groupSaveRequests: Array<{
+  groups: Array<{ id: number | null; name: string; description: string; hosts: number[] }>
+}> = []
+let groupSaveError = ''
+let groupSaveDelayMs = 0
 
 function iso(ms: number): string {
   return new Date(ms).toISOString()
@@ -218,6 +232,27 @@ function buildPayload() {
         ...(mode === 'multi' ? [DOWN_HOST] : []),
       ]
     : []
+  const groups = groupsState
+    ? groupsState.map((group, index) => ({
+        id: group.id,
+        name: group.name,
+        description: group.description,
+        position: index,
+        is_default: group.is_default,
+        hosts: group.hosts
+          .map((hostId) => hosts.find((host) => host.id === hostId))
+          .filter((host): host is (typeof hosts)[number] => Boolean(host)),
+      }))
+    : [
+        {
+          id: 1,
+          name: 'Общая группа',
+          description: 'Все активные хосты IP SLA, добавленные в Табло автоматически.',
+          position: 0,
+          is_default: true,
+          hosts,
+        },
+      ]
   const isError = ['stale', 'auth-failed', 'test-missing', 'http-error'].includes(mode)
   const scannerError = ['scanner-error', 'scanner-empty-error'].includes(mode)
   const scannerStatus =
@@ -256,6 +291,7 @@ function buildPayload() {
     test_id: 101,
     test_ids: testIds,
     hosts,
+    groups,
     collector: {
       status,
       reason,
@@ -325,6 +361,55 @@ async function installLatencyRoute(page: Page): Promise<void> {
   })
 }
 
+async function installGroupsRoute(page: Page): Promise<void> {
+  await page.route('**/api/hosts/groups/', async (route) => {
+    if (route.request().method() !== 'PUT') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ groups: buildPayload().groups }),
+      })
+      return
+    }
+    const body = route.request().postDataJSON() as {
+      groups: Array<{ id: number | null; name: string; description: string; hosts: number[] }>
+    }
+    groupSaveRequests.push(body)
+    if (groupSaveDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, groupSaveDelayMs))
+    }
+    if (groupSaveError) {
+      await route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: groupSaveError }),
+      })
+      return
+    }
+    let nextId = nextGroupId
+    const oldDefaultId = groupsState?.find((group) => group.is_default)?.id ?? 1
+    const saved = body.groups.map((group, index) => ({
+      id: group.id ?? nextId++,
+      name: group.name,
+      description: group.description,
+      hosts: [...group.hosts],
+      position: index,
+      is_default: false,
+    }))
+    const defaultGroup = saved.find((group) => group.id === oldDefaultId) ?? saved[0]
+    if (defaultGroup) {
+      for (const group of saved) group.is_default = group.id === defaultGroup.id
+    }
+    nextGroupId = nextId
+    groupsState = saved.map(({ position: _discard, ...group }) => group)
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ groups: buildPayload().groups }),
+    })
+  })
+}
+
 async function goToHosts(page: Page): Promise<void> {
   await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
   if ((page.viewportSize()?.width ?? 1440) <= 960) {
@@ -354,8 +439,14 @@ test.describe('Хосты — доступность по IP SLA', () => {
     autoSyncEnabledMock = true
     autoSyncIntervalMockSeconds = 300
     latencyRequests.length = 0
+    groupsState = null
+    nextGroupId = 2
+    groupSaveRequests = []
+    groupSaveError = ''
+    groupSaveDelayMs = 0
     await installHostsRoute(page)
     await installLatencyRoute(page)
+    await installGroupsRoute(page)
   })
 
   test('root видит таблицу доступности, 24-часовую шкалу и обновляет показания', async ({
@@ -408,7 +499,12 @@ test.describe('Хосты — доступность по IP SLA', () => {
       'Доступность за 24 часа: 8 ч без сбоев, 1 ч со сбоями, 15 ч без данных',
     )
     await expect(bars.nth(16)).toHaveAttribute('title', /недоступен/)
-    await expect(page.locator('.hosts-legend')).toContainText('Каждый столбец — один час за последние 24 часа')
+    await expect(bars.nth(16)).toHaveAttribute(
+      'title',
+      /^Каждый столбец — один час за последние 24 часа\./,
+    )
+    await expect(page.locator('.hosts-legend')).toHaveCount(0)
+    await expect(page.locator('.hosts-card').first()).not.toContainText('Каждый столбец — один час')
 
     const expandButton = row.locator('.expand-button')
     await expect(expandButton).toHaveCount(1)
@@ -739,12 +835,163 @@ test.describe('Хосты — доступность по IP SLA', () => {
     )
   })
 
+  test('показывает группы, сворачивает их и переносит подсказку в ячейки доступности', async ({
+    page,
+  }) => {
+    mode = 'multi'
+    groupsState = [
+      { id: 1, name: 'Офис', description: 'Основные узлы', is_default: true, hosts: [101] },
+      { id: 2, name: 'Резерв', description: 'Узлы филиала', is_default: false, hosts: [102] },
+      { id: 3, name: 'Архив', description: 'Пустая резервная группа', is_default: false, hosts: [] },
+    ]
+    await goToHosts(page)
+
+    const cards = page.locator('.host-group-card')
+    await expect(cards).toHaveCount(3)
+    await expect(cards.nth(0).getByRole('heading', { level: 2, name: 'Офис' })).toBeVisible()
+    await expect(cards.nth(0)).toContainText('Основные узлы')
+    await expect(cards.nth(1).getByRole('heading', { level: 2, name: 'Резерв' })).toBeVisible()
+    await expect(cards.nth(1)).toContainText('Узлы филиала')
+    await expect(cards.nth(2).getByRole('heading', { level: 2, name: 'Архив' })).toBeVisible()
+    await expect(cards.nth(0).locator('.host-row[data-host-id="101"]')).toHaveCount(1)
+    await expect(cards.nth(0).locator('.host-row[data-host-id="102"]')).toHaveCount(0)
+    await expect(cards.nth(1).locator('.host-row[data-host-id="102"]')).toHaveCount(1)
+    await expect(cards.nth(2).locator('.host-group-empty')).toContainText(
+      'В этой группе пока нет хостов',
+    )
+    await expect(page.locator('.hosts-legend')).toHaveCount(0)
+    await expect(cards.first()).not.toContainText('Каждый столбец — один час')
+
+    const bar = cards.nth(0).locator('.availability-hour').first()
+    await expect(bar).toHaveAttribute(
+      'title',
+      /^Каждый столбец — один час за последние 24 часа\./,
+    )
+    await expect(cards.nth(1).locator('.availability-hour').first()).toHaveAttribute(
+      'title',
+      /^Каждый столбец — один час за последние 24 часа\./,
+    )
+
+    const officeToggle = cards.nth(0).locator('.group-toggle-button')
+    await expect(officeToggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(officeToggle).toHaveAccessibleName('Свернуть группу Офис')
+    await screenshot(page, 'hosts-groups')
+
+    await officeToggle.click()
+    await expect(officeToggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(officeToggle).toHaveAccessibleName('Развернуть группу Офис')
+    const collapsedOffice = cards.nth(0).locator('.host-group-collapsed')
+    await expect(collapsedOffice).toBeVisible()
+    await expect(collapsedOffice).toContainText('Доступны: 1')
+    await expect(collapsedOffice).toContainText('Недоступны: 0')
+    await expect(collapsedOffice).toContainText('Нет данных: 0')
+    await expect(cards.nth(0).locator('.hosts-table-wrap')).toHaveCount(0)
+    await expect(cards.nth(1).locator('.host-row[data-host-id="102"]')).toBeVisible()
+
+    const reserveToggle = cards.nth(1).locator('.group-toggle-button')
+    await reserveToggle.click()
+    const collapsedReserve = cards.nth(1).locator('.host-group-collapsed')
+    await expect(collapsedReserve).toContainText('Доступны: 0')
+    await expect(collapsedReserve).toContainText('Недоступны: 1')
+    await expect(collapsedReserve).toContainText('Нет данных: 0')
+
+    await officeToggle.click()
+    await expect(cards.nth(0).locator('.host-row[data-host-id="101"]')).toBeVisible()
+    await expect(cards.nth(0).locator('.host-group-collapsed')).toHaveCount(0)
+    await expect(cards.nth(1).locator('.host-group-collapsed')).toBeVisible()
+  })
+
+  test('редактор групп: порядок, перенос, пустая группа, применение и отмена', async ({ page }) => {
+    mode = 'multi'
+    await goToHosts(page)
+
+    const editButton = page.getByRole('button', { name: 'Изменить', exact: true })
+    await expect(editButton).toBeVisible()
+    await editButton.click()
+    const dialog = page.getByRole('dialog', { name: 'Редактор групп' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.locator('.group-editor-card')).toHaveCount(1)
+    await expect(dialog.locator('.group-name-input')).toHaveValue('Общая группа')
+
+    const firstCard = dialog.locator('.group-editor-card').first()
+    await expect(firstCard.locator('.group-host-name')).toHaveText(['Ростов', 'Филиал Москва'])
+    await dialog
+      .getByRole('button', { name: 'Перетащить хост Филиал Москва' })
+      .dragTo(firstCard.locator('.group-host-item[data-host-id="101"]'))
+    await expect(firstCard.locator('.group-host-name')).toHaveText(['Филиал Москва', 'Ростов'])
+
+    await dialog.getByLabel('Название группы 1').fill('Основные')
+    await dialog.getByLabel('Описание группы 1').fill('Главные площадки')
+    await dialog.getByRole('button', { name: 'Добавить группу' }).click()
+    await expect(dialog.locator('.group-editor-card')).toHaveCount(2)
+    await dialog.getByLabel('Название группы 2').fill('Резерв')
+    await dialog.getByLabel('Описание группы 2').fill('Узлы филиала')
+    await dialog
+      .getByLabel('Группа для хоста Филиал Москва')
+      .selectOption({ label: 'Резерв' })
+    await expect(
+      dialog.locator('.group-editor-card').nth(1).locator('.group-host-name'),
+    ).toHaveText(['Филиал Москва'])
+    await expect(
+      dialog.locator('.group-editor-card').nth(0).locator('.group-host-name'),
+    ).toHaveText(['Ростов'])
+
+    await dialog.getByRole('button', { name: 'Добавить группу' }).click()
+    await expect(dialog.locator('.group-editor-card')).toHaveCount(3)
+    await dialog.getByLabel('Название группы 3').fill('Архив')
+    await dialog.getByLabel('Описание группы 3').fill('Пустая группа')
+    await dialog
+      .getByRole('button', { name: 'Перетащить группу Резерв' })
+      .dragTo(dialog.locator('.group-editor-card').nth(0).locator('.group-editor-meta'))
+    expect(
+      await dialog.locator('.group-name-input').evaluateAll((inputs) =>
+        inputs.map((input) => (input as HTMLInputElement).value),
+      ),
+    ).toEqual(['Резерв', 'Основные', 'Архив'])
+
+    await dialog.getByRole('button', { name: 'Добавить группу' }).click()
+    await dialog.getByLabel('Название группы 4').fill('Временная')
+    await dialog.getByRole('button', { name: 'Удалить группу Временная' }).click()
+    await expect(dialog.locator('.group-editor-card')).toHaveCount(3)
+    await screenshot(page, 'hosts-groups-editor')
+    await dialog.getByRole('button', { name: 'Применить', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect.poll(() => groupSaveRequests.length).toBe(1)
+    expect(groupSaveRequests[0]).toEqual({
+      groups: [
+        { id: null, name: 'Резерв', description: 'Узлы филиала', hosts: [102] },
+        { id: 1, name: 'Основные', description: 'Главные площадки', hosts: [101] },
+        { id: null, name: 'Архив', description: 'Пустая группа', hosts: [] },
+      ],
+    })
+
+    const cards = page.locator('.host-group-card')
+    await expect(cards).toHaveCount(3)
+    await expect(cards.locator('h2')).toHaveText(['Резерв', 'Основные', 'Архив'])
+    await expect(cards.nth(0).locator('.host-row[data-host-id="102"]')).toHaveCount(1)
+    await expect(cards.nth(1).locator('.host-row[data-host-id="101"]')).toHaveCount(1)
+    await expect(cards.nth(2).locator('.host-group-empty')).toBeVisible()
+
+    await page.reload()
+    await expect(page.locator('.host-group-card h2')).toHaveText(['Резерв', 'Основные', 'Архив'])
+    await expect(page.locator('.host-group-card').nth(0).locator('.host-row[data-host-id="102"]')).toBeVisible()
+    await expect(page.locator('.host-group-card').nth(1).locator('.host-row[data-host-id="101"]')).toBeVisible()
+
+    await page.getByRole('button', { name: 'Изменить', exact: true }).click()
+    const reopened = page.getByRole('dialog', { name: 'Редактор групп' })
+    await expect(reopened).toBeVisible()
+    await reopened.getByLabel('Название группы 1').fill('Не применять')
+    await reopened.getByRole('button', { name: 'Отмена', exact: true }).click()
+    await expect(reopened).toHaveCount(0)
+    await expect(page.locator('.host-group-card h2')).toHaveText(['Резерв', 'Основные', 'Архив'])
+  })
+
   test('мобильная версия показывает карточки без горизонтальной прокрутки', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await goToHosts(page)
 
     await expect(page.locator('.hosts-table-wrap')).toBeHidden()
-    await expect(page.locator('.hosts-legend')).toBeHidden()
+    await expect(page.locator('.hosts-legend')).toHaveCount(0)
     const card = page.locator('.host-card[data-host-id="101"]')
     await expect(card).toBeVisible()
     await expect(card).toHaveAttribute('data-host-status', 'up')
