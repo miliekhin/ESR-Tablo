@@ -16,6 +16,7 @@ from accounts.tests import PASSWORD, ApiTestMixin
 from .ipsla import (
     COL_CONFIG_DESCRIPTION,
     COL_CONFIG_DESTINATION,
+    COL_CONFIG_ENABLE,
     COL_CONFIG_SOURCE_IF_INDEX,
     COL_STAT_STATUS,
     COL_STAT_TWO_WAY_DELAY_AVG,
@@ -82,6 +83,7 @@ class HostIntelligenceTests(SimpleTestCase):
         self.assertEqual(COL_CONFIG_DESTINATION, 7)
         self.assertEqual(COL_CONFIG_SOURCE_IF_INDEX, 12)
         self.assertEqual(COL_CONFIG_DESCRIPTION, 28)
+        self.assertEqual(COL_CONFIG_ENABLE, 3)
         self.assertEqual(COL_STAT_TWO_WAY_DELAY_AVG, 20)
         self.assertEqual(COL_STAT_STATUS, 29)
         self.assertEqual(IF_NAME_OID, "1.3.6.1.2.1.31.1.1.1.1")
@@ -97,6 +99,48 @@ class HostIntelligenceTests(SimpleTestCase):
         with self.assertRaises(IpslaError) as error:
             decode_destination(OctetText(b"not-an-ip"))
         self.assertEqual(error.exception.reason, "invalid_response")
+
+    def test_scan_skips_tests_without_enable_line_or_with_enable_false(self):
+        enable = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_ENABLE}"
+        destination = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_DESTINATION}"
+        description = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_DESCRIPTION}"
+        if_index = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_SOURCE_IF_INDEX}"
+        columns = {
+            enable: [(f"{enable}.101", 1), (f"{enable}.102", 2)],
+            destination: [
+                (f"{destination}.101", OctetText(bytes([31, 47, 144, 196]))),
+                (f"{destination}.102", OctetText(bytes([10, 0, 0, 2]))),
+                (f"{destination}.103", OctetText(bytes([10, 0, 0, 3]))),
+            ],
+            description: [
+                (f"{description}.101", OctetText(b"Monitoring Rostov availability")),
+                (f"{description}.102", OctetText(b"Monitoring Omsk availability")),
+                (f"{description}.103", OctetText(b"Monitoring Kazan availability")),
+            ],
+            if_index: [
+                (f"{if_index}.101", 1),
+                (f"{if_index}.102", 1),
+                (f"{if_index}.103", 1),
+            ],
+        }
+
+        async def fake_walk(_engine, _credentials, _target, _context, var_bind, **options):
+            for name, value in columns[str(var_bind)]:
+                yield None, 0, 0, ((_FakeOid(name), value),)
+
+        with mock.patch(
+            "hosts.ipsla._create_target", new=mock.AsyncMock(return_value=object())
+        ), mock.patch("hosts.ipsla.walk_cmd", new=fake_walk), mock.patch(
+            "hosts.ipsla.ObjectIdentity", side_effect=lambda oid: oid
+        ), mock.patch("hosts.ipsla.ObjectType", side_effect=lambda oid: oid), mock.patch(
+            "hosts.ipsla._read_interface_name",
+            new=mock.AsyncMock(return_value="GE1/0/1"),
+        ):
+            configs = asyncio.run(
+                _scan_ipsla_config("10.7.33.254", "zabbix", "snmp-pass", {})
+            )
+
+        self.assertEqual([item.test_id for item in configs], [101])
 
 
 class HostGroupsTests(TestCase):
@@ -1698,10 +1742,12 @@ class _FakeOid:
 
 class IpslaConfigScanTests(SimpleTestCase):
     def test_scan_walks_columns_reads_all_tests_and_reuses_interface_name(self):
+        enable = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_ENABLE}"
         destination = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_DESTINATION}"
         description = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_DESCRIPTION}"
         if_index = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_SOURCE_IF_INDEX}"
         columns = {
+            enable: [(f"{enable}.101", 1), (f"{enable}.102", 1)],
             destination: [
                 (f"{destination}.101", OctetText(bytes([31, 47, 144, 196]))),
                 (f"{destination}.102", OctetText(bytes([10, 0, 0, 2]))),
@@ -1738,9 +1784,11 @@ class IpslaConfigScanTests(SimpleTestCase):
         self.assertEqual(read_interface.await_count, 1)
 
     def test_scan_rejects_incomplete_configuration_instead_of_deleting_a_host(self):
+        enable = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_ENABLE}"
         destination = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_DESTINATION}"
         description = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_DESCRIPTION}"
         columns = {
+            enable: [(f"{enable}.101", 1), (f"{enable}.102", 1)],
             destination: [(f"{destination}.101", OctetText(bytes([31, 47, 144, 196])))],
             description: [
                 (f"{description}.101", OctetText(b"Monitoring Rostov availability")),

@@ -39,6 +39,7 @@ IPSLA_STATS_ENTRY_OID = f"{IPSLA_ROOT_OID}.3.1.1"
 COL_CONFIG_DESTINATION = 7
 COL_CONFIG_SOURCE_IF_INDEX = 12
 COL_CONFIG_DESCRIPTION = 28
+COL_CONFIG_ENABLE = 3
 COL_STAT_TWO_WAY_DELAY_AVG = 20
 COL_STAT_STATUS = 29
 
@@ -331,6 +332,24 @@ def _optional_if_index(value) -> int | None:
     return parsed if parsed > 0 else None
 
 
+def _is_config_enabled(value) -> bool:
+    """eltEsrIpSlaRunConfTestEnable: 1 — true, 2 — false.
+
+    Отсутствующая или нераспознанная колонка считается выключенной: хост
+    добавляется в «Табло» только при явно заданной строке enable.
+    """
+
+    if value is None or _binding_missing(value):
+        return False
+    try:
+        return int(value) == 1
+    except (TypeError, ValueError):
+        try:
+            return str(value.prettyPrint()).strip() == "1"
+        except Exception:
+            return False
+
+
 async def _scan_ipsla_config(
     address: str,
     username: str,
@@ -371,7 +390,14 @@ async def _scan_ipsla_config(
             f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_SOURCE_IF_INDEX}",
             stage=STAGE_CONFIG,
         )
-        other_ids = set(descriptions) | set(if_indices)
+        enables = await _walk_column(
+            engine,
+            credentials,
+            target,
+            f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_ENABLE}",
+            stage=STAGE_CONFIG,
+        )
+        other_ids = set(descriptions) | set(if_indices) | set(enables)
         if other_ids - set(destinations):
             raise IpslaError(
                 "invalid_response",
@@ -382,6 +408,8 @@ async def _scan_ipsla_config(
         interface_names: dict[int, str] = {}
         configs: list[IpslaConfig] = []
         for test_id in sorted(destinations):
+            if not _is_config_enabled(enables.get(test_id)):
+                continue
             try:
                 destination = decode_destination(destinations[test_id])
             except IpslaError as exc:
