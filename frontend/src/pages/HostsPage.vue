@@ -739,6 +739,7 @@ onBeforeUnmount(() => {
                           <td class="host-id">{{ host.id }}</td>
                           <td class="host-expand-cell">
                             <button
+                              v-if="host.status !== 'disabled'"
                               type="button"
                               class="expand-button"
                               :aria-label="`${expandedHostId === host.id ? 'Скрыть' : 'Показать'} график задержки для ${host.name}`"
@@ -802,6 +803,7 @@ onBeforeUnmount(() => {
                         <div class="host-card-tools">
                           <span class="host-card-id">Id {{ host.id }}</span>
                           <button
+                            v-if="host.status !== 'disabled'"
                             type="button"
                             class="expand-button"
                             :aria-label="`${expandedHostId === host.id ? 'Скрыть' : 'Показать'} график задержки для ${host.name}`"

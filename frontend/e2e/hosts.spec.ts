@@ -41,9 +41,20 @@ let groupsState: GroupMock[] | null = null
 let nextGroupId = 2
 let groupSaveRequests: Array<{
   groups: Array<{ id: number | null; name: string; description: string; hosts: number[] }>
+  monitoring: Record<string, boolean>
 }> = []
 let groupSaveError = ''
+let groupMonitoringError: {
+  status: number
+  body: {
+    detail: string
+    error_code: string
+    config_lines: string[]
+    rollback_succeeded: boolean | null
+  }
+} | null = null
 let groupSaveDelayMs = 0
+let monitoringState: Record<number, boolean> = {}
 
 function iso(ms: number): string {
   return new Date(ms).toISOString()
@@ -236,7 +247,7 @@ function buildPayload() {
       : hasHosts
         ? [101]
         : []
-  const hosts = hasHosts
+  const rawHosts = hasHosts
     ? mode === 'new-host'
       ? [
           { ...UP_HOST, response_ms: Number((UP_HOST.response_ms + tick * 1.1).toFixed(2)) },
@@ -248,6 +259,11 @@ function buildPayload() {
         ...(mode === 'disabled-monitoring' ? [DISABLED_HOST] : []),
       ]
     : []
+  const hosts = rawHosts.map((host) =>
+    monitoringState[host.id] === false
+      ? { ...host, status: 'disabled', status_code: null, response_ms: null }
+      : host,
+  )
   const groups = groupsState
     ? groupsState.map((group, index) => ({
         id: group.id,
@@ -389,6 +405,7 @@ async function installGroupsRoute(page: Page): Promise<void> {
     }
     const body = route.request().postDataJSON() as {
       groups: Array<{ id: number | null; name: string; description: string; hosts: number[] }>
+      monitoring?: Record<string, boolean>
     }
     groupSaveRequests.push(body)
     if (groupSaveDelayMs > 0) {
@@ -399,6 +416,14 @@ async function installGroupsRoute(page: Page): Promise<void> {
         status: 400,
         contentType: 'application/json',
         body: JSON.stringify({ detail: groupSaveError }),
+      })
+      return
+    }
+    if (groupMonitoringError) {
+      await route.fulfill({
+        status: groupMonitoringError.status,
+        contentType: 'application/json',
+        body: JSON.stringify(groupMonitoringError.body),
       })
       return
     }
@@ -418,6 +443,9 @@ async function installGroupsRoute(page: Page): Promise<void> {
     }
     nextGroupId = nextId
     groupsState = saved.map(({ position: _discard, ...group }) => group)
+    for (const [hostId, enabled] of Object.entries(body.monitoring ?? {})) {
+      monitoringState[Number(hostId)] = enabled
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -459,7 +487,9 @@ test.describe('Хосты — доступность по IP SLA', () => {
     nextGroupId = 2
     groupSaveRequests = []
     groupSaveError = ''
+    groupMonitoringError = null
     groupSaveDelayMs = 0
+    monitoringState = {}
     await installHostsRoute(page)
     await installLatencyRoute(page)
     await installGroupsRoute(page)
@@ -1094,6 +1124,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
         { id: 1, name: 'Основные', description: 'Главные площадки', hosts: [101] },
         { id: null, name: 'Архив', description: 'Пустая группа', hosts: [] },
       ],
+      monitoring: { '101': true, '102': true },
     })
 
     const cards = page.locator('.host-group-card')
@@ -1269,6 +1300,85 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(page.locator('.host-drag-ghost')).toHaveCount(0)
     await expect(dialog.locator('.host-drop-line')).toHaveCount(0)
     await expect.poll(() => page.evaluate(() => document.body.classList.contains('host-group-drag-active'))).toBe(false)
+  })
+
+  test('редактор групп: меняет мониторинг хоста и показывает строки конфигурации при ошибке роутера', async ({
+    page,
+  }) => {
+    mode = 'multi'
+    await goToHosts(page)
+    await page.getByRole('button', { name: 'Изменить', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Редактор групп' })
+    const moscowMonitoring = dialog.getByRole('checkbox', {
+      name: 'Мониторинг хоста Филиал Москва',
+    })
+    const rostovMonitoring = dialog.getByRole('checkbox', {
+      name: 'Мониторинг хоста Ростов',
+    })
+    await expect(rostovMonitoring).toBeChecked()
+    await expect(moscowMonitoring).toBeChecked()
+    await moscowMonitoring.uncheck()
+
+    const sentLines = [
+      'configure',
+      'ip sla test 102',
+      'no enable',
+      'exit',
+      'exit',
+      'rollback',
+    ]
+    groupMonitoringError = {
+      status: 502,
+      body: {
+        detail:
+          'Команда «no enable» отклонена роутером. Изменения отменены командой rollback.',
+        error_code: 'command_rejected',
+        config_lines: sentLines,
+        rollback_succeeded: true,
+      },
+    }
+    await dialog.getByRole('button', { name: 'Применить', exact: true }).click()
+    await expect.poll(() => groupSaveRequests.length).toBe(1)
+    expect(groupSaveRequests[0].monitoring).toEqual({ '101': true, '102': false })
+
+    const errorBox = dialog.locator('.groups-editor-error')
+    await expect(errorBox).toBeVisible()
+    await expect(errorBox).toContainText('Изменения отменены командой rollback.')
+    await expect(errorBox).toContainText('Отправленные на роутер строки конфигурации')
+    await expect(errorBox.locator('pre code')).toHaveText(sentLines.join('\n'))
+    await expect(dialog).toBeVisible()
+    await screenshot(page, 'hosts-group-monitoring-error')
+
+    groupMonitoringError = null
+    await dialog.getByRole('button', { name: 'Применить', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect.poll(() => groupSaveRequests.length).toBe(2)
+    const disabledRow = page.locator('.host-row[data-host-id="102"]')
+    await expect(disabledRow).toHaveAttribute('data-host-status', 'disabled')
+    await expect(disabledRow).toContainText('Мониторинг отключен')
+    await expect(disabledRow.locator('.availability-hour')).toHaveCount(24)
+    await expect(disabledRow.locator('.expand-button')).toHaveCount(0)
+    await expect(page.locator('.hosts-summary')).toContainText('отключено: 1')
+
+    await page.getByRole('button', { name: 'Изменить', exact: true }).click()
+    const reopened = page.getByRole('dialog', { name: 'Редактор групп' })
+    await expect(
+      reopened.getByRole('checkbox', { name: 'Мониторинг хоста Филиал Москва' }),
+    ).not.toBeChecked()
+    await expect(
+      reopened.getByRole('checkbox', { name: 'Мониторинг хоста Ростов' }),
+    ).toBeChecked()
+    await reopened
+      .getByRole('checkbox', { name: 'Мониторинг хоста Филиал Москва' })
+      .check()
+    await reopened.getByRole('button', { name: 'Применить', exact: true }).click()
+    await expect(reopened).toHaveCount(0)
+    await expect.poll(() => groupSaveRequests.length).toBe(3)
+    expect(groupSaveRequests[2].monitoring).toEqual({ '101': true, '102': true })
+    await expect(page.locator('.host-row[data-host-id="102"]')).toHaveAttribute(
+      'data-host-status',
+      'down',
+    )
   })
 
   test('мобильная версия показывает карточки без горизонтальной прокрутки', async ({ page }) => {

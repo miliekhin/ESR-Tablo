@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 
-import { apiRequest, errorMessage } from '../api/http'
+import { ApiError, apiRequest, errorMessage } from '../api/http'
 import type { HostGroup, HostRow } from '../types'
 import AppIcon from './AppIcon.vue'
 import BaseModal from './BaseModal.vue'
@@ -71,8 +71,16 @@ const draft = reactive<{ groups: DraftGroup[] }>({
   })),
 })
 
+const monitoringDraft = reactive<Record<number, boolean>>({})
+for (const group of props.groups) {
+  for (const host of group.hosts) {
+    monitoringDraft[host.id] = host.status !== 'disabled'
+  }
+}
+
 const busy = ref(false)
 const error = ref('')
+const errorLines = ref<string[]>([])
 const editorRoot = ref<HTMLElement | null>(null)
 const dragState = ref<GroupDragState | null>(null)
 const groupDrop = ref<number | null>(null)
@@ -109,6 +117,7 @@ function clearGroupDrag(): void {
 
 function addGroup(): void {
   error.value = ''
+  errorLines.value = []
   const names = new Set(draft.groups.map((group) => group.name.trim().toLocaleLowerCase()))
   let name = 'Новая группа'
   let suffix = 2
@@ -551,10 +560,16 @@ async function applyChanges(): Promise<void> {
   const validationError = validateDraft()
   if (validationError) {
     error.value = validationError
+    errorLines.value = []
     return
   }
   error.value = ''
+  errorLines.value = []
   busy.value = true
+  const monitoring: Record<number, boolean> = {}
+  for (const group of draft.groups) {
+    for (const host of group.hosts) monitoring[host.id] = monitoringDraft[host.id] ?? true
+  }
   try {
     const response = await apiRequest<{ groups: HostGroup[] }>('/hosts/groups/', {
       method: 'PUT',
@@ -565,11 +580,23 @@ async function applyChanges(): Promise<void> {
           description: group.description.trim(),
           hosts: group.hosts.map((host) => host.id),
         })),
+        monitoring,
       },
     })
     emit('saved', response.groups)
   } catch (caught) {
     error.value = errorMessage(caught, 'Не удалось сохранить группы хостов. Попробуйте ещё раз.')
+    errorLines.value = []
+    if (caught instanceof ApiError && caught.data && typeof caught.data === 'object') {
+      const lines = (caught.data as { config_lines?: unknown }).config_lines
+      if (Array.isArray(lines)) {
+        errorLines.value = lines.filter((line): line is string => typeof line === 'string')
+      }
+    }
+    await nextTick()
+    editorRoot.value
+      ?.querySelector<HTMLElement>('.groups-editor-error')
+      ?.scrollIntoView({ block: 'nearest' })
   } finally {
     busy.value = false
   }
@@ -593,11 +620,20 @@ async function applyChanges(): Promise<void> {
           Перетаскивайте группы и хосты за маркер слева. Карточка группы и строка хоста
           перемещаются только по вертикали, а линия показывает место вставки. Чтобы перенести
           хост в другую группу, перетащите его на блок нужной группы или выберите группу в списке.
+          Флажок «Мониторинг» включает или отключает IP SLA-тест на роутере при применении.
         </p>
 
         <div v-if="error" class="groups-editor-error" role="alert">
           <AppIcon name="alert-circle" :size="18" />
-          <span>{{ error }}</span>
+          <div class="groups-editor-error-copy">
+            <span>{{ error }}</span>
+            <div v-if="errorLines.length" class="groups-editor-config-lines">
+              <span class="groups-editor-config-title">
+                Отправленные на роутер строки конфигурации
+              </span>
+              <pre><code>{{ errorLines.join('\n') }}</code></pre>
+            </div>
+          </div>
         </div>
 
         <div class="groups-editor-toolbar">
@@ -752,6 +788,18 @@ async function applyChanges(): Promise<void> {
                       <span class="host-id-chip">ID {{ host.id }}</span>
                     </span>
                   </div>
+                  <label
+                    class="host-monitor-toggle"
+                    :class="{ 'is-off': !monitoringDraft[host.id] }"
+                  >
+                    <input
+                      v-model="monitoringDraft[host.id]"
+                      type="checkbox"
+                      :disabled="busy"
+                      :aria-label="`Мониторинг хоста ${host.name}`"
+                    />
+                    <span>Мониторинг</span>
+                  </label>
                   <label class="group-host-select">
                     <span class="sr-only">Группа для хоста {{ host.name }}</span>
                   <select
@@ -807,7 +855,8 @@ async function applyChanges(): Promise<void> {
 
       <footer class="groups-editor-footer">
         <p class="groups-editor-footer-note">
-          Изменения групп не влияют на список IP SLA и сбор показателей.
+          Группы меняют только отображение. Флажок мониторинга изменит конфигурацию IP SLA
+          на роутере после нажатия «Применить».
         </p>
         <div class="groups-editor-buttons">
           <button type="button" class="btn btn-secondary" :disabled="busy" @click="emit('close')">
@@ -864,6 +913,36 @@ async function applyChanges(): Promise<void> {
 .groups-editor-error svg {
   flex: none;
   margin-top: 1px;
+}
+
+.groups-editor-error-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.groups-editor-config-lines {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--danger-border);
+}
+
+.groups-editor-config-title {
+  display: block;
+  font-weight: 700;
+}
+
+.groups-editor-config-lines pre {
+  margin: 5px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .groups-editor-toolbar {
@@ -1224,6 +1303,42 @@ async function applyChanges(): Promise<void> {
   font-size: 10px;
 }
 
+.host-monitor-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.host-monitor-toggle.is-off {
+  color: var(--text-3);
+}
+
+.host-monitor-toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.host-monitor-toggle input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.host-monitor-toggle input:disabled {
+  cursor: not-allowed;
+}
+
 .group-host-select {
   flex: none;
   width: 150px;
@@ -1339,8 +1454,13 @@ async function applyChanges(): Promise<void> {
   }
 
   .host-order-actions {
-    order: 3;
+    order: 2;
     margin-left: auto;
+  }
+
+  .host-monitor-toggle {
+    order: 3;
+    margin-left: 32px;
   }
 }
 

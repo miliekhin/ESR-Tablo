@@ -18,6 +18,7 @@ from .services import (
     run_config_scan,
     save_host_groups,
 )
+from .router_config import RouterConfigApplyError
 
 
 class CanViewHosts(BasePermission):
@@ -95,9 +96,22 @@ class HostsGroupsView(APIView):
 
     def put(self, request):
         try:
-            groups = save_host_groups(request.data.get("groups"))
+            groups = save_host_groups(
+                request.data.get("groups"),
+                request.data.get("monitoring"),
+            )
         except HostGroupsValidationError as exc:
             return Response({"detail": str(exc)}, status=400)
+        except RouterConfigApplyError as exc:
+            return Response(
+                {
+                    "detail": exc.detail,
+                    "error_code": exc.error_code,
+                    "config_lines": exc.config_lines,
+                    "rollback_succeeded": exc.rollback_succeeded,
+                },
+                status=502,
+            )
         response = Response({"groups": groups})
         response["Cache-Control"] = "no-store"
         return response

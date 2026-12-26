@@ -33,6 +33,11 @@ from .models import (
     IpslaHost,
     RouterConfigScannerState,
 )
+from .router_config import (
+    MonitoringChange,
+    RouterConfigApplyError,
+    apply_monitoring_changes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1009,7 +1014,37 @@ def get_scanner_status(now: datetime | None = None) -> dict:
     return _scanner_info(scanner, address, matches, now_utc)
 
 
-def save_host_groups(raw_groups: object) -> list[dict]:
+def _normalize_monitoring_states(
+    raw_monitoring: object,
+    active_hosts: dict[int, IpslaHost],
+) -> dict[int, bool]:
+    if raw_monitoring is None:
+        return {}
+    if not isinstance(raw_monitoring, dict):
+        raise HostGroupsValidationError(
+            "Состояние мониторинга хостов должно быть объектом."
+        )
+    states: dict[int, bool] = {}
+    for raw_id, enabled in raw_monitoring.items():
+        if isinstance(raw_id, bool):
+            raise HostGroupsValidationError("Некорректный идентификатор хоста.")
+        try:
+            test_id = int(raw_id)
+        except (TypeError, ValueError) as exc:
+            raise HostGroupsValidationError("Некорректный идентификатор хоста.") from exc
+        if test_id not in active_hosts:
+            raise HostGroupsValidationError(
+                f"Хост {test_id} не найден среди активных хостов."
+            )
+        if not isinstance(enabled, bool):
+            raise HostGroupsValidationError(
+                f"Состояние мониторинга хоста {test_id} должно быть логическим значением."
+            )
+        states[test_id] = enabled
+    return states
+
+
+def save_host_groups(raw_groups: object, monitoring: object = None) -> list[dict]:
     """Атомарно применяет порядок, названия и состав групп из редактора."""
 
     if not isinstance(raw_groups, list) or not raw_groups:
@@ -1102,6 +1137,35 @@ def save_host_groups(raw_groups: object) -> list[dict]:
             }
         )
 
+    monitoring_states = _normalize_monitoring_states(monitoring, active_hosts)
+    monitoring_changes = [
+        MonitoringChange(test_id=test_id, enabled=monitoring_states[test_id])
+        for test_id, host in active_hosts.items()
+        if test_id in monitoring_states
+        and host.monitoring_enabled != monitoring_states[test_id]
+    ]
+    if monitoring_changes:
+        router = RouterSettings.objects.filter(pk=1).first()
+        if (
+            router is None
+            or not address
+            or not router.ssh_username
+            or not router.ssh_password
+        ):
+            raise RouterConfigApplyError(
+                "Не удалось изменить конфигурацию IP SLA на роутере: в настройках "
+                "роутера не заполнены адрес, логин или пароль SSH.",
+                error_code="ssh_not_configured",
+                config_lines=[],
+                rollback_succeeded=None,
+            )
+        apply_monitoring_changes(
+            monitoring_changes,
+            address=address,
+            username=router.ssh_username,
+            password=router.ssh_password,
+        )
+
     with transaction.atomic():
         existing_locked = {
             group.id: group for group in HostGroup.objects.select_for_update().all()
@@ -1172,5 +1236,12 @@ def save_host_groups(raw_groups: object) -> list[dict]:
             host.position = next_position
             next_position += 1
             host.save(update_fields=("group", "position"))
+
+        for change in monitoring_changes:
+            host = locked_hosts.get(change.test_id)
+            if host is None or host.monitoring_enabled == change.enabled:
+                continue
+            host.monitoring_enabled = change.enabled
+            host.save(update_fields=("monitoring_enabled",))
 
     return build_hosts_payload()["groups"]

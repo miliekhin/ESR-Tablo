@@ -44,6 +44,13 @@ from .models import (
     IpslaHost,
     RouterConfigScannerState,
 )
+from .router_config import (
+    MonitoringChange,
+    RouterCliError,
+    RouterConfigApplyError,
+    apply_monitoring_changes,
+    apply_monitoring_changes_with_session,
+)
 from .services import (
     AVAILABILITY_HOURS,
     DEFAULT_GROUP_DESCRIPTION,
@@ -142,6 +149,116 @@ class HostIntelligenceTests(SimpleTestCase):
 
         self.assertEqual([item.test_id for item in configs], [101, 102, 103])
         self.assertEqual([item.enabled for item in configs], [True, False, False])
+
+
+class FakeCliSession:
+    def __init__(self, failures=None):
+        self.commands: list[str] = []
+        self.failures = dict(failures or {})
+
+    def run(self, command: str, *, timeout: float = 8.0) -> str:
+        self.commands.append(command)
+        if self.failures.get(command, 0) > 0:
+            self.failures[command] -= 1
+            raise RouterCliError(
+                f"Команда «{command}» отклонена роутером.",
+                error_code="command_rejected",
+            )
+        return ""
+
+
+class RouterConfigCommandTests(SimpleTestCase):
+    def test_changes_are_applied_in_one_session_with_commit_and_confirm(self):
+        session = FakeCliSession()
+        changes = [
+            MonitoringChange(test_id=101, enabled=False),
+            MonitoringChange(test_id=102, enabled=True),
+        ]
+
+        lines = apply_monitoring_changes_with_session(session, changes)
+
+        self.assertEqual(
+            session.commands,
+            [
+                "configure",
+                "ip sla test 101",
+                "no enable",
+                "exit",
+                "ip sla test 102",
+                "enable",
+                "exit",
+                "exit",
+                "commit",
+                "confirm",
+            ],
+        )
+        self.assertEqual(lines, session.commands)
+
+    def test_command_error_before_commit_rolls_back_and_returns_sent_lines(self):
+        session = FakeCliSession(failures={"no enable": 1})
+
+        with self.assertRaises(RouterConfigApplyError) as caught:
+            apply_monitoring_changes_with_session(
+                session, [MonitoringChange(test_id=101, enabled=False)]
+            )
+
+        error = caught.exception
+        self.assertEqual(error.error_code, "command_rejected")
+        self.assertTrue(error.rollback_succeeded)
+        self.assertIn("Изменения отменены командой rollback.", error.detail)
+        self.assertEqual(
+            error.config_lines,
+            ["configure", "ip sla test 101", "no enable", "exit", "exit", "rollback"],
+        )
+        self.assertEqual(session.commands[-3:], ["exit", "exit", "rollback"])
+
+    def test_confirm_error_uses_restore_for_unconfirmed_commit(self):
+        session = FakeCliSession(failures={"confirm": 1})
+
+        with self.assertRaises(RouterConfigApplyError) as caught:
+            apply_monitoring_changes_with_session(
+                session, [MonitoringChange(test_id=102, enabled=True)]
+            )
+
+        error = caught.exception
+        self.assertTrue(error.rollback_succeeded)
+        self.assertIn("Неподтверждённые изменения отменены командой restore.", error.detail)
+        self.assertEqual(session.commands[-2:], ["confirm", "restore"])
+        self.assertEqual(error.config_lines, session.commands)
+
+    def test_failed_recovery_is_reported_but_original_error_is_kept(self):
+        session = FakeCliSession(failures={"commit": 1, "rollback": 1})
+
+        with self.assertRaises(RouterConfigApplyError) as caught:
+            apply_monitoring_changes_with_session(
+                session, [MonitoringChange(test_id=102, enabled=True)]
+            )
+
+        error = caught.exception
+        self.assertEqual(error.error_code, "command_rejected")
+        self.assertFalse(error.rollback_succeeded)
+        self.assertIn("Не удалось выполнить rollback:", error.detail)
+        self.assertEqual(error.config_lines, session.commands)
+
+    @mock.patch("hosts.router_config.RouterCliSession")
+    def test_connection_error_returns_empty_sent_lines(self, session_class):
+        session_class.return_value.connect.side_effect = RouterCliError(
+            "Роутер не ответил по SSH за отведённое время.", error_code="ssh_timeout"
+        )
+
+        with self.assertRaises(RouterConfigApplyError) as caught:
+            apply_monitoring_changes(
+                [MonitoringChange(test_id=101, enabled=False)],
+                address="10.7.33.254",
+                username="admin",
+                password="secret",
+            )
+
+        error = caught.exception
+        self.assertEqual(error.error_code, "ssh_timeout")
+        self.assertEqual(error.config_lines, [])
+        self.assertIsNone(error.rollback_succeeded)
+        self.assertIn("SSH", error.detail)
 
 
 class HostGroupsTests(TestCase):
@@ -342,6 +459,110 @@ class HostGroupsTests(TestCase):
                 self.assertEqual(HostGroup.objects.count(), 1)
                 self.assertEqual(list(IpslaHost.objects.values_list("group_id", flat=True)), [None, None])
 
+    def configure_ssh(self):
+        router = RouterSettings.objects.get(pk=1)
+        router.ssh_username = "admin"
+        router.ssh_password = "secret"
+        router.save()
+
+    @mock.patch("hosts.services.apply_monitoring_changes")
+    def test_save_applies_monitoring_change_on_router_then_updates_db(self, apply):
+        self.configure_ssh()
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+        apply.return_value = ["configure", "ip sla test 101", "no enable", "exit", "exit", "commit", "confirm"]
+
+        groups = save_host_groups(
+            [
+                {
+                    "id": self.default.id,
+                    "name": "Основная",
+                    "description": "",
+                    "hosts": [101],
+                }
+            ],
+            {"101": False},
+        )
+
+        apply.assert_called_once_with(
+            [MonitoringChange(test_id=101, enabled=False)],
+            address="10.7.33.254",
+            username="admin",
+            password="secret",
+        )
+        self.assertEqual(groups[0]["name"], "Основная")
+        self.assertFalse(IpslaHost.objects.get(test_id=101).monitoring_enabled)
+
+    @mock.patch("hosts.services.apply_monitoring_changes")
+    def test_same_monitoring_state_does_not_open_ssh(self, apply):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+
+        save_host_groups(
+            [{"id": self.default.id, "name": "Общая группа", "hosts": [101]}],
+            {"101": True},
+        )
+
+        apply.assert_not_called()
+        self.assertTrue(IpslaHost.objects.get(test_id=101).monitoring_enabled)
+
+    @mock.patch("hosts.services.apply_monitoring_changes")
+    def test_monitoring_change_requires_ssh_settings_before_db_changes(self, apply):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+
+        with self.assertRaises(RouterConfigApplyError) as caught:
+            save_host_groups(
+                [{"id": self.default.id, "name": "Основная", "hosts": [101]}],
+                {"101": False},
+            )
+
+        self.assertEqual(caught.exception.error_code, "ssh_not_configured")
+        self.assertEqual(caught.exception.config_lines, [])
+        apply.assert_not_called()
+        self.assertTrue(IpslaHost.objects.get(test_id=101).monitoring_enabled)
+        self.assertEqual(HostGroup.objects.get(pk=self.default.id).name, "Общая группа")
+
+    @mock.patch("hosts.services.apply_monitoring_changes")
+    def test_router_error_leaves_groups_and_monitoring_unchanged(self, apply):
+        self.configure_ssh()
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+        apply.side_effect = RouterConfigApplyError(
+            "Команда отклонена.",
+            error_code="command_rejected",
+            config_lines=["configure", "ip sla test 101", "no enable"],
+            rollback_succeeded=True,
+        )
+
+        with self.assertRaises(RouterConfigApplyError):
+            save_host_groups(
+                [{"id": self.default.id, "name": "Основная", "hosts": [101]}],
+                {"101": False},
+            )
+
+        self.assertTrue(IpslaHost.objects.get(test_id=101).monitoring_enabled)
+        self.assertEqual(HostGroup.objects.get(pk=self.default.id).name, "Общая группа")
+        self.assertEqual(HostGroup.objects.count(), 1)
+
+    @mock.patch("hosts.services.apply_monitoring_changes")
+    def test_invalid_monitoring_map_is_rejected_before_ssh(self, apply):
+        self.configure_ssh()
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+
+        for invalid in ([], "no", {"101": "false"}, {"999": False}, {"abc": False}):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(HostGroupsValidationError):
+                    save_host_groups(
+                        [{"id": self.default.id, "name": "Основная", "hosts": [101]}],
+                        invalid,
+                    )
+
+        apply.assert_not_called()
+        self.assertTrue(IpslaHost.objects.get(test_id=101).monitoring_enabled)
+        self.assertEqual(HostGroup.objects.get(pk=self.default.id).name, "Общая группа")
+
     def test_collector_timeout_or_unreachable_sets_all_host_statuses_down(self):
         self.add_scanner()
         self.add_host(101, "Rostov")
@@ -503,6 +724,97 @@ class HostGroupsApiTests(ApiTestMixin, TestCase):
 
         malformed = self.request("put", self.url, {"groups": "not-a-list"})
         self.assertEqual(malformed.status_code, 400)
+
+    @mock.patch("hosts.services.apply_monitoring_changes")
+    def test_admin_disables_host_monitoring_on_router_via_groups_api(self, apply):
+        router = RouterSettings.objects.get(pk=1)
+        router.ssh_username = "admin"
+        router.ssh_password = "secret"
+        router.save()
+        self.login(self.admin.email, PASSWORD)
+
+        response = self.request(
+            "put",
+            self.url,
+            {
+                "groups": [
+                    {
+                        "id": self.default.id,
+                        "name": "Основная",
+                        "description": "После переименования",
+                        "hosts": [101],
+                    }
+                ],
+                "monitoring": {"101": False},
+            },
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        apply.assert_called_once_with(
+            [MonitoringChange(test_id=101, enabled=False)],
+            address="10.7.33.254",
+            username="admin",
+            password="secret",
+        )
+        self.assertEqual(response.json()["groups"][0]["name"], "Основная")
+        self.assertFalse(IpslaHost.objects.get(test_id=101).monitoring_enabled)
+
+    @mock.patch("hosts.services.apply_monitoring_changes")
+    def test_groups_api_returns_router_error_and_sent_config_lines(self, apply):
+        router = RouterSettings.objects.get(pk=1)
+        router.ssh_username = "admin"
+        router.ssh_password = "secret"
+        router.save()
+        apply.side_effect = RouterConfigApplyError(
+            "Команда «no enable» отклонена роутером. Изменения отменены командой rollback.",
+            error_code="command_rejected",
+            config_lines=["configure", "ip sla test 101", "no enable", "rollback"],
+            rollback_succeeded=True,
+        )
+        self.login(self.admin.email, PASSWORD)
+
+        response = self.request(
+            "put",
+            self.url,
+            {
+                "groups": [
+                    {"id": self.default.id, "name": "Основная", "hosts": [101]}
+                ],
+                "monitoring": {"101": False},
+            },
+        )
+
+        self.assertEqual(response.status_code, 502)
+        body = response.json()
+        self.assertEqual(body["error_code"], "command_rejected")
+        self.assertEqual(
+            body["config_lines"], ["configure", "ip sla test 101", "no enable", "rollback"]
+        )
+        self.assertTrue(body["rollback_succeeded"])
+        self.assertIn("rollback", body["detail"])
+        self.assertTrue(IpslaHost.objects.get(test_id=101).monitoring_enabled)
+        self.assertEqual(HostGroup.objects.get(pk=self.default.id).name, "Общая группа")
+
+    @mock.patch("hosts.services.apply_monitoring_changes")
+    def test_groups_api_rejects_malformed_monitoring_without_ssh(self, apply):
+        self.login(self.admin.email, PASSWORD)
+
+        response = self.request(
+            "put",
+            self.url,
+            {
+                "groups": [
+                    {"id": self.default.id, "name": "Основная", "hosts": [101]}
+                ],
+                "monitoring": {"101": "no"},
+            },
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("логическим", response.json()["detail"])
+        apply.assert_not_called()
+        self.assertTrue(IpslaHost.objects.get(test_id=101).monitoring_enabled)
+        self.assertEqual(HostGroup.objects.get(pk=self.default.id).name, "Общая группа")
 
     def test_overview_returns_groups_for_viewer(self):
         self.login(self.viewer.email, PASSWORD)
