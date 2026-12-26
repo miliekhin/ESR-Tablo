@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, reactive, ref } from 'vue'
+import { nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 
 import { apiRequest, errorMessage } from '../api/http'
 import type { HostGroup, HostRow } from '../types'
@@ -15,10 +15,25 @@ interface DraftGroup {
   hosts: HostRow[]
 }
 
-type DragState =
-  | { kind: 'group'; uid: string }
-  | { kind: 'host'; fromUid: string; hostId: number }
-  | null
+type GroupDragState = { uid: string }
+
+interface HostDragState {
+  fromUid: string
+  hostId: number
+  host: HostRow
+  pointerId: number
+  startY: number
+  rowTop: number
+  rowLeft: number
+  rowWidth: number
+  rowHeight: number
+  moved: boolean
+}
+
+interface HostDropTarget {
+  groupUid: string
+  index: number
+}
 
 const props = defineProps<{
   groups: HostGroup[]
@@ -49,14 +64,18 @@ const draft = reactive<{ groups: DraftGroup[] }>({
 
 const busy = ref(false)
 const error = ref('')
-const dragState = ref<DragState>(null)
+const editorRoot = ref<HTMLElement | null>(null)
+const dragState = ref<GroupDragState | null>(null)
 const dragOverGroupUid = ref<string | null>(null)
-const dragOverHostId = ref<number | null>(null)
+const hostDrag = ref<HostDragState | null>(null)
+const hostDrop = ref<HostDropTarget | null>(null)
+let hostGhost: HTMLElement | null = null
+let hostDragHandle: HTMLElement | null = null
+let hostGhostOffsetY = 0
 
-function clearDrag(): void {
+function clearGroupDrag(): void {
   dragState.value = null
   dragOverGroupUid.value = null
-  dragOverHostId.value = null
 }
 
 function addGroup(): void {
@@ -93,7 +112,7 @@ function removeGroup(index: number): void {
   const target =
     draft.groups.find((group) => group.is_default) ?? draft.groups[0]
   target.hosts.push(...removed.hosts)
-  dragState.value = null
+  clearGroupDrag()
 }
 
 function reorderGroup(fromIndex: number, toIndex: number): void {
@@ -141,22 +160,10 @@ function startGroupDrag(event: DragEvent, uid: string): void {
     event.preventDefault()
     return
   }
-  dragState.value = { kind: 'group', uid }
+  dragState.value = { uid }
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('text/plain', `group:${uid}`)
-  }
-}
-
-function startHostDrag(event: DragEvent, fromUid: string, hostId: number): void {
-  if (busy.value) {
-    event.preventDefault()
-    return
-  }
-  dragState.value = { kind: 'host', fromUid, hostId }
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', `host:${hostId}`)
   }
 }
 
@@ -164,56 +171,222 @@ function dragOverGroup(event: DragEvent, uid: string): void {
   if (!dragState.value) return
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
   dragOverGroupUid.value = uid
-  dragOverHostId.value = null
-}
-
-function dragOverHost(event: DragEvent, hostId: number): void {
-  if (dragState.value?.kind !== 'host') return
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  dragOverHostId.value = hostId
 }
 
 function dropOnGroup(uid: string): void {
   const state = dragState.value
   if (!state) return
-  if (state.kind === 'group') {
-    const fromIndex = groupIndex(state.uid)
-    const targetIndex = groupIndex(uid)
-    reorderGroup(fromIndex, targetIndex)
-  } else {
-    moveHostToGroupEnd(state.fromUid, state.hostId, uid)
-  }
-  clearDrag()
+  const fromIndex = groupIndex(state.uid)
+  const targetIndex = groupIndex(uid)
+  reorderGroup(fromIndex, targetIndex)
+  clearGroupDrag()
 }
 
-function dropOnHost(targetUid: string, targetHostId: number): void {
-  const state = dragState.value
-  if (!state || state.kind !== 'host') return
-  if (state.fromUid === targetUid && state.hostId === targetHostId) {
-    clearDrag()
-    return
+function startHostDrag(event: PointerEvent, fromUid: string, host: HostRow): void {
+  if (busy.value || event.button !== 0) return
+  const handle = event.currentTarget
+  if (!(handle instanceof HTMLElement)) return
+  const row = handle.closest<HTMLElement>('.group-host-item')
+  if (!row) return
+  event.preventDefault()
+  const rect = row.getBoundingClientRect()
+  hostDrag.value = {
+    fromUid,
+    hostId: host.id,
+    host,
+    pointerId: event.pointerId,
+    startY: event.clientY,
+    rowTop: rect.top,
+    rowLeft: rect.left,
+    rowWidth: rect.width,
+    rowHeight: rect.height,
+    moved: false,
   }
-  const source = draft.groups[groupIndex(state.fromUid)]
-  const target = draft.groups[groupIndex(targetUid)]
-  if (!source || !target) {
-    clearDrag()
-    return
+  hostDragHandle = handle
+  hostGhostOffsetY = 0
+  try {
+    handle.setPointerCapture(event.pointerId)
+  } catch {
+    // Синтетические события могут не поддерживать pointer capture.
   }
-  const fromIndex = source.hosts.findIndex((host) => host.id === state.hostId)
-  const targetIndex = target.hosts.findIndex((host) => host.id === targetHostId)
-  if (fromIndex < 0 || targetIndex < 0) {
-    clearDrag()
-    return
+  resetHostGhost()
+  document.body.classList.add('host-group-drag-active')
+  window.addEventListener('pointermove', onHostPointerMove, { passive: false })
+  window.addEventListener('pointerup', onHostPointerUp)
+  window.addEventListener('pointercancel', onHostPointerCancel)
+  window.addEventListener('keydown', onHostDragKeydown)
+}
+
+function resetHostGhost(): void {
+  hostGhost?.remove()
+  hostGhost = null
+}
+
+function clearHostDrag(): void {
+  if (hostDrag.value) {
+    try {
+      if (hostDragHandle?.hasPointerCapture(hostDrag.value.pointerId)) {
+        hostDragHandle.releasePointerCapture(hostDrag.value.pointerId)
+      }
+    } catch {
+      // capture уже мог быть потерян браузером.
+    }
+  }
+  window.removeEventListener('pointermove', onHostPointerMove)
+  window.removeEventListener('pointerup', onHostPointerUp)
+  window.removeEventListener('pointercancel', onHostPointerCancel)
+  window.removeEventListener('keydown', onHostDragKeydown)
+  document.body.classList.remove('host-group-drag-active')
+  resetHostGhost()
+  hostDragHandle = null
+  hostGhostOffsetY = 0
+  hostDrag.value = null
+  hostDrop.value = null
+}
+
+function findHostDrop(clientY: number): HostDropTarget | null {
+  if (!editorRoot.value) return null
+  const list = editorRoot.value.querySelector<HTMLElement>('.groups-editor-list')
+  if (!list) return null
+  const listRect = list.getBoundingClientRect()
+  if (clientY < listRect.top || clientY > listRect.bottom) return null
+  const cards = Array.from(
+    editorRoot.value.querySelectorAll<HTMLElement>('.group-editor-card'),
+  )
+  if (!cards.length) return null
+
+  let targetCard: HTMLElement | null = null
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (const card of cards) {
+    const rect = card.getBoundingClientRect()
+    if (clientY >= rect.top && clientY <= rect.bottom) {
+      targetCard = card
+      break
+    }
+    const distance = clientY < rect.top ? rect.top - clientY : clientY - rect.bottom
+    if (distance < bestDistance) {
+      bestDistance = distance
+      targetCard = card
+    }
+  }
+  if (!targetCard) return null
+  const groupUid = targetCard.dataset.groupUid
+  if (!groupUid) return null
+
+  const rows = Array.from(
+    targetCard.querySelectorAll<HTMLElement>('.group-host-item'),
+  )
+  let index = rows.length
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const rect = rows[rowIndex].getBoundingClientRect()
+    if (clientY < rect.top + rect.height / 2) {
+      index = rowIndex
+      break
+    }
+  }
+  return { groupUid, index }
+}
+
+function applyHostDrop(): void {
+  const drag = hostDrag.value
+  const drop = hostDrop.value
+  if (!drag || !drag.moved || !drop || dragState.value) return
+  const source = draft.groups[groupIndex(drag.fromUid)]
+  const target = draft.groups[groupIndex(drop.groupUid)]
+  if (!source || !target) return
+  const fromIndex = source.hosts.findIndex((host) => host.id === drag.hostId)
+  if (fromIndex < 0) return
+  let insertAt = drop.index
+  if (source === target) {
+    if (fromIndex < insertAt) insertAt -= 1
+    if (insertAt === fromIndex) return
   }
   const [host] = source.hosts.splice(fromIndex, 1)
-  if (!host) {
-    clearDrag()
-    return
-  }
-  const insertAt = state.fromUid === targetUid && fromIndex < targetIndex ? targetIndex - 1 : targetIndex
-  target.hosts.splice(insertAt, 0, host)
-  clearDrag()
+  if (!host) return
+  target.hosts.splice(Math.min(Math.max(insertAt, 0), target.hosts.length), 0, host)
 }
+
+function onHostPointerMove(event: PointerEvent): void {
+  const state = hostDrag.value
+  if (!state || event.pointerId !== state.pointerId) return
+  if (!state.moved) {
+    const distance = Math.abs(event.clientY - state.startY)
+    if (distance < 4) return
+    state.moved = true
+    const row = hostDragHandle?.closest<HTMLElement>('.group-host-item')
+    if (row) {
+      const ghost = row.cloneNode(true) as HTMLElement
+      ghost.classList.add('host-drag-ghost')
+      ghost.removeAttribute('data-host-id')
+      ghost.setAttribute('aria-hidden', 'true')
+      ghost.setAttribute('inert', '')
+      ghost.style.position = 'fixed'
+      ghost.style.left = `${state.rowLeft}px`
+      ghost.style.top = `${state.rowTop}px`
+      ghost.style.width = `${state.rowWidth}px`
+      ghost.style.height = `${state.rowHeight}px`
+      ghost.style.margin = '0'
+      ghost.style.zIndex = '3'
+      ghost.style.pointerEvents = 'none'
+      const overlay = row.closest<HTMLElement>('.modal-overlay') ?? document.body
+      overlay.appendChild(ghost)
+      hostGhost = ghost
+    }
+  }
+  event.preventDefault()
+  hostGhostOffsetY = event.clientY - state.startY
+  if (hostGhost) {
+    hostGhost.style.transform = `translateY(${hostGhostOffsetY}px)`
+  }
+  hostDrop.value = findHostDrop(event.clientY)
+}
+
+function onHostPointerUp(event: PointerEvent): void {
+  const state = hostDrag.value
+  if (!state || event.pointerId !== state.pointerId) return
+  if (state.moved) applyHostDrop()
+  clearHostDrag()
+}
+
+function onHostPointerCancel(event: PointerEvent): void {
+  if (hostDrag.value && event.pointerId === hostDrag.value.pointerId) clearHostDrag()
+}
+
+function onHostDragKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && hostDrag.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    clearHostDrag()
+  }
+}
+
+function isHostDropBefore(groupUid: string, index: number): boolean {
+  const drop = hostDrop.value
+  const state = hostDrag.value
+  return Boolean(
+    state?.moved && drop && drop.groupUid === groupUid && drop.index === index,
+  )
+}
+
+function isHostDropAfterLast(groupUid: string, index: number, length: number): boolean {
+  const drop = hostDrop.value
+  const state = hostDrag.value
+  return Boolean(
+    state?.moved &&
+      drop &&
+      drop.groupUid === groupUid &&
+      drop.index === length &&
+      index === length - 1,
+  )
+}
+
+function isHostDropIntoEmpty(groupUid: string): boolean {
+  const drop = hostDrop.value
+  const state = hostDrag.value
+  return Boolean(state?.moved && drop && drop.groupUid === groupUid && drop.index === 0)
+}
+
+onBeforeUnmount(clearHostDrag)
 
 function validateDraft(): string | null {
   if (!draft.groups.length) return 'Нужна хотя бы одна группа хостов.'
@@ -262,11 +435,18 @@ async function applyChanges(): Promise<void> {
 
 <template>
   <BaseModal title="Редактор групп" kicker="ХОСТЫ · ГРУППЫ" size="xl" :busy="busy" @close="emit('close')">
-    <form class="groups-editor" novalidate @submit.prevent="applyChanges">
+    <form
+      ref="editorRoot"
+      class="groups-editor"
+      :class="{ 'is-host-dragging': Boolean(hostDrag?.moved) }"
+      novalidate
+      @submit.prevent="applyChanges"
+    >
       <div class="groups-editor-body">
         <p class="groups-editor-intro">
-          Перетаскивайте группы и хосты за маркер слева, чтобы изменить порядок. Чтобы перенести хост
-          в другую группу, перетащите его на блок группы или выберите группу в списке.
+          Перетаскивайте группы и хосты за маркер слева. Строка хоста перемещается только по
+          вертикали, а линия показывает место вставки. Чтобы перенести хост в другую группу,
+          перетащите его на блок нужной группы или выберите группу в списке.
         </p>
 
         <div v-if="error" class="groups-editor-error" role="alert">
@@ -289,7 +469,7 @@ async function applyChanges(): Promise<void> {
             class="group-editor-card"
             :class="{
               'is-drag-over': dragOverGroupUid === group.uid,
-              'is-group-dragging': dragState?.kind === 'group' && dragState.uid === group.uid,
+              'is-group-dragging': dragState?.uid === group.uid,
             }"
             :data-group-uid="group.uid"
             :aria-label="`Группа ${group.name || 'без названия'}`"
@@ -305,7 +485,7 @@ async function applyChanges(): Promise<void> {
                 :aria-label="`Перетащить группу ${group.name || 'без названия'}`"
                 title="Перетащить группу"
                 @dragstart="startGroupDrag($event, group.uid)"
-                @dragend="clearDrag"
+                @dragend="clearGroupDrag"
               >
                 <span class="grip-dots" aria-hidden="true"><i v-for="n in 6" :key="n"></i></span>
               </button>
@@ -376,42 +556,56 @@ async function applyChanges(): Promise<void> {
             </div>
 
             <div class="group-editor-hosts">
-              <p v-if="!group.hosts.length" class="group-editor-empty">
+              <p
+                v-if="!group.hosts.length"
+                class="group-editor-empty"
+                :class="{ 'is-drop-target': isHostDropIntoEmpty(group.uid) }"
+              >
+                <span
+                  v-if="isHostDropIntoEmpty(group.uid)"
+                  class="host-drop-line host-drop-line--empty"
+                  aria-hidden="true"
+                ></span>
                 Группа пуста. Перетащите сюда хост, чтобы добавить его в группу.
               </p>
               <div
                 v-for="(host, hostIdx) in group.hosts"
                 :key="host.id"
-                class="group-host-item"
-                :class="{
-                  'is-host-dragging': dragState?.kind === 'host' && dragState.hostId === host.id,
-                  'is-host-over': dragOverHostId === host.id,
-                }"
-                :data-host-id="host.id"
-                @dragover.prevent.stop="dragOverHost($event, host.id)"
-                @drop.prevent.stop="dropOnHost(group.uid, host.id)"
+                class="group-host-row"
               >
-                <button
-                  type="button"
-                  class="drag-handle host-drag-handle"
-                  draggable="true"
-                  :disabled="busy"
-                  :aria-label="`Перетащить хост ${host.name}`"
-                  title="Перетащить хост"
-                  @dragstart.stop="startHostDrag($event, group.uid, host.id)"
-                  @dragend="clearDrag"
+                <span
+                  v-if="isHostDropBefore(group.uid, hostIdx)"
+                  class="host-drop-line"
+                  aria-hidden="true"
+                ></span>
+                <div
+                  class="group-host-item"
+                :class="{
+                  'is-host-dragging':
+                    Boolean(hostDrag?.moved) && hostDrag?.hostId === host.id,
+                }"
+                  :data-host-id="host.id"
                 >
-                  <span class="grip-dots" aria-hidden="true"><i v-for="n in 6" :key="n"></i></span>
-                </button>
-                <div class="group-host-copy">
-                  <span class="group-host-name">{{ host.name }}</span>
-                  <span class="group-host-secondary">
-                    <span>{{ host.ip || '—' }}</span>
-                    <span class="host-id-chip">ID {{ host.id }}</span>
-                  </span>
-                </div>
-                <label class="group-host-select">
-                  <span class="sr-only">Группа для хоста {{ host.name }}</span>
+                  <button
+                    type="button"
+                    class="drag-handle host-drag-handle"
+                    :disabled="busy"
+                    :aria-label="`Перетащить хост ${host.name}`"
+                    title="Перетащить хост"
+                    @pointerdown="startHostDrag($event, group.uid, host)"
+                    @dragstart.prevent
+                  >
+                    <span class="grip-dots" aria-hidden="true"><i v-for="n in 6" :key="n"></i></span>
+                  </button>
+                  <div class="group-host-copy">
+                    <span class="group-host-name">{{ host.name }}</span>
+                    <span class="group-host-secondary">
+                      <span>{{ host.ip || '—' }}</span>
+                      <span class="host-id-chip">ID {{ host.id }}</span>
+                    </span>
+                  </div>
+                  <label class="group-host-select">
+                    <span class="sr-only">Группа для хоста {{ host.name }}</span>
                   <select
                     class="field-input"
                     :value="group.uid"
@@ -423,29 +617,35 @@ async function applyChanges(): Promise<void> {
                       {{ option.name || 'Без названия' }}
                     </option>
                   </select>
-                </label>
-                <div class="host-order-actions">
-                  <button
-                    type="button"
-                    class="icon-button host-move-button"
-                    :disabled="busy || hostIdx === 0"
-                    :aria-label="`Переместить хост ${host.name} выше`"
-                    title="Выше"
-                    @click="moveHostWithin(group, hostIdx, -1)"
-                  >
-                    <AppIcon name="chevron-up" :size="15" />
-                  </button>
-                  <button
-                    type="button"
-                    class="icon-button host-move-button"
-                    :disabled="busy || hostIdx === group.hosts.length - 1"
-                    :aria-label="`Переместить хост ${host.name} ниже`"
-                    title="Ниже"
-                    @click="moveHostWithin(group, hostIdx, 1)"
-                  >
-                    <AppIcon name="chevron-down" :size="15" />
-                  </button>
+                  </label>
+                  <div class="host-order-actions">
+                    <button
+                      type="button"
+                      class="icon-button host-move-button"
+                      :disabled="busy || hostIdx === 0"
+                      :aria-label="`Переместить хост ${host.name} выше`"
+                      title="Выше"
+                      @click="moveHostWithin(group, hostIdx, -1)"
+                    >
+                      <AppIcon name="chevron-up" :size="15" />
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-button host-move-button"
+                      :disabled="busy || hostIdx === group.hosts.length - 1"
+                      :aria-label="`Переместить хост ${host.name} ниже`"
+                      title="Ниже"
+                      @click="moveHostWithin(group, hostIdx, 1)"
+                    >
+                      <AppIcon name="chevron-down" :size="15" />
+                    </button>
+                  </div>
                 </div>
+                <span
+                  v-if="isHostDropAfterLast(group.uid, hostIdx, group.hosts.length)"
+                  class="host-drop-line host-drop-line--after"
+                  aria-hidden="true"
+                ></span>
               </div>
             </div>
           </article>
@@ -593,6 +793,9 @@ async function applyChanges(): Promise<void> {
 .host-drag-handle {
   height: 30px;
   margin-top: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .grip-dots {
@@ -694,6 +897,7 @@ async function applyChanges(): Promise<void> {
 }
 
 .group-editor-empty {
+  position: relative;
   padding: 12px;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-md);
@@ -701,6 +905,16 @@ async function applyChanges(): Promise<void> {
   font-size: 12px;
   line-height: 1.45;
   text-align: center;
+}
+
+.group-editor-empty.is-drop-target {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.group-host-row {
+  position: relative;
 }
 
 .group-host-item {
@@ -718,9 +932,58 @@ async function applyChanges(): Promise<void> {
     opacity 150ms var(--ease);
 }
 
-.group-host-item.is-host-over {
+.host-drop-line {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  left: 0;
+  z-index: 4;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-solid);
+  box-shadow:
+    0 0 0 1px var(--surface),
+    0 0 8px rgb(var(--accent-rgb) / 0.5);
+  pointer-events: none;
+}
+
+.host-drop-line::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-solid);
+  transform: translateY(-50%);
+}
+
+.host-drop-line--after {
+  top: auto;
+  bottom: -4px;
+}
+
+.host-drop-line--empty {
+  top: -9px;
+  right: 12px;
+  left: 12px;
+}
+
+.host-drag-ghost {
   border-color: var(--accent);
-  background: var(--accent-soft);
+  background: var(--surface);
+  box-shadow:
+    0 12px 28px rgb(15 30 55 / 0.2),
+    0 0 0 1px var(--accent-border);
+  opacity: 0.96;
+  cursor: grabbing;
+  transition: none;
+  will-change: transform;
+}
+
+.host-drag-ghost .host-drag-handle {
+  cursor: grabbing;
 }
 
 .group-host-copy {
@@ -876,5 +1139,14 @@ async function applyChanges(): Promise<void> {
     order: 3;
     margin-left: auto;
   }
+}
+</style>
+
+<style>
+body.host-group-drag-active,
+body.host-group-drag-active * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
 </style>

@@ -986,6 +986,88 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(page.locator('.host-group-card h2')).toHaveText(['Резерв', 'Основные', 'Архив'])
   })
 
+  test('редактор групп: при перетаскивании хоста видны линия вставки и вся строка', async ({
+    page,
+  }) => {
+    mode = 'multi'
+    await goToHosts(page)
+    await page.getByRole('button', { name: 'Изменить', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Редактор групп' })
+    await expect(dialog).toBeVisible()
+    await expect.poll(() => dialog.evaluate((node) => getComputedStyle(node).transform)).toBe('none')
+
+    const handle = dialog.getByRole('button', { name: 'Перетащить хост Филиал Москва' })
+    const sourceRow = dialog.locator('.group-host-item[data-host-id="102"]')
+    const targetRow = dialog.locator('.group-host-item[data-host-id="101"]')
+    const sourceText = (await sourceRow.innerText()).replace(/\s+/g, ' ').trim()
+    const sourceBox = await sourceRow.boundingBox()
+    const targetBox = await targetRow.boundingBox()
+    const handleBox = await handle.boundingBox()
+    if (!sourceBox || !targetBox || !handleBox) throw new Error('Нет геометрии строк для drag')
+
+    await page.evaluate(() => {
+      const state = window as unknown as { __hostDragStartCount: number }
+      state.__hostDragStartCount = 0
+      document.addEventListener('dragstart', () => {
+        state.__hostDragStartCount += 1
+      })
+    })
+
+    const startX = handleBox.x + handleBox.width / 2
+    const startY = handleBox.y + handleBox.height / 2
+    const pointerX = startX + 80
+    const pointerY = targetBox.y + 4
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    await page.mouse.move(pointerX, pointerY, { steps: 8 })
+    await expect(page.locator('.host-drag-ghost')).toHaveCount(1)
+
+    const ghost = page.locator('.host-drag-ghost')
+    await expect(ghost).toBeVisible()
+    await expect(ghost).toContainText('Филиал Москва')
+    await expect(ghost).toContainText('ID 102')
+    await expect(ghost.locator('.group-host-select select')).toHaveCount(1)
+    await expect(ghost.locator('.host-drag-handle .grip-dots')).toHaveCount(1)
+    await expect(ghost.locator('.host-order-actions .icon-button')).toHaveCount(2)
+    expect((await ghost.innerText()).replace(/\s+/g, ' ').trim()).toBe(sourceText)
+
+    const ghostBox = await ghost.boundingBox()
+    if (!ghostBox) throw new Error('Нет геометрии перетаскиваемой строки')
+    expect(Math.abs(ghostBox.x - sourceBox.x)).toBeLessThan(1)
+    expect(Math.abs(ghostBox.width - sourceBox.width)).toBeLessThan(1)
+    expect(Math.abs(ghostBox.height - sourceBox.height)).toBeLessThan(1)
+    expect(Math.abs(ghostBox.y - (sourceBox.y + pointerY - startY))).toBeLessThan(1.5)
+
+    const line = dialog.locator('.host-drop-line')
+    await expect(line).toHaveCount(1)
+    await expect(line).toBeVisible()
+    const lineBox = await line.boundingBox()
+    if (!lineBox) throw new Error('Нет геометрии линии вставки')
+    expect(Math.abs(lineBox.x - targetBox.x)).toBeLessThan(1)
+    expect(Math.abs(lineBox.y + 4 - targetBox.y)).toBeLessThan(2)
+    expect(lineBox.width).toBeGreaterThan(0)
+
+    await expect.poll(() => page.evaluate(() => document.body.classList.contains('host-group-drag-active'))).toBe(true)
+    const cursor = await page.evaluate(
+      ([x, y]) => {
+        const element = document.elementFromPoint(x, y)
+        return element ? getComputedStyle(element).cursor : ''
+      },
+      [pointerX, pointerY],
+    )
+    expect(cursor).toBe('grabbing')
+    expect(await page.evaluate(() => (window as unknown as { __hostDragStartCount: number }).__hostDragStartCount)).toBe(0)
+
+    await screenshot(page, 'hosts-group-drag')
+    await page.mouse.up()
+    await expect(dialog.locator('.group-editor-card').first().locator('.group-host-name')).toHaveText(
+      ['Филиал Москва', 'Ростов'],
+    )
+    await expect(page.locator('.host-drag-ghost')).toHaveCount(0)
+    await expect(dialog.locator('.host-drop-line')).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() => document.body.classList.contains('host-group-drag-active'))).toBe(false)
+  })
+
   test('мобильная версия показывает карточки без горизонтальной прокрутки', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await goToHosts(page)

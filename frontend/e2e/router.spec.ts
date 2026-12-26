@@ -1057,6 +1057,25 @@ test.describe('Настройки роутера', () => {
       block.getByRole('heading', { name: 'Синхронизация с конфигурацией роутера' }),
     ).toBeVisible()
     await expect.poll(() => syncRequests).toContain('GET')
+    if (!(await checkbox.isChecked()) || (await interval.inputValue()) !== '5') {
+      // Приведём исходные настройки к базовому состоянию теста; afterAll восстановит их.
+      await checkbox.check()
+      await interval.fill('5')
+      const normalizeResponse = page.waitForResponse(
+        (response) =>
+          response.url().endsWith(ROUTER_URL) && response.request().method() === 'PATCH',
+      )
+      await saveButton(page).click()
+      expect((await normalizeResponse).status()).toBe(200)
+      await expect.poll(async () => (await readRouterSettings(api)).auto_sync_enabled).toBe(true)
+      await expect
+        .poll(async () => (await readRouterSettings(api)).auto_sync_interval_minutes)
+        .toBe(5)
+      await page.reload()
+      await expect(
+        block.getByRole('heading', { name: 'Синхронизация с конфигурацией роутера' }),
+      ).toBeVisible()
+    }
     await expect(checkbox).toBeChecked()
     await expect(interval).toHaveValue('5')
     await expect(syncStatus).toContainText('Синхронизировано')
