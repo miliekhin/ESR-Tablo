@@ -943,6 +943,27 @@ class HostsInventoryPayloadTests(TestCase):
         self.assertEqual(payload["scanner"]["interval_seconds"], 900)
         self.assertEqual([host["id"] for host in payload["hosts"]], [101])
 
+    def test_payload_does_not_show_stale_not_configured_after_credentials_saved(self):
+        router = RouterSettings.objects.get(pk=1)
+        router.snmp_username = "zabbix"
+        router.snmp_password = "Snmp!Password-27"
+        router.auto_sync_enabled = False
+        router.save()
+        self.add_scanner(
+            status=HostsCollectorStatus.NOT_CONFIGURED,
+            success=True,
+            errors="snmp_not_configured",
+        )
+
+        payload = build_hosts_payload(self.now)
+
+        scanner = payload["scanner"]
+        self.assertEqual(scanner["status"], "unknown")
+        self.assertIsNone(scanner["reason"])
+        self.assertIsNotNone(scanner["last_success_at"])
+        self.assertEqual(scanner["hosts_found"], 2)
+        self.assertFalse(scanner["auto_sync_enabled"])
+
     def test_payload_hides_host_removed_from_config_even_if_history_remains(self):
         self.add_scanner()
         self.add_host(101, name="Rostov")

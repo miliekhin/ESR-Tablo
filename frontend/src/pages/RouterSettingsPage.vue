@@ -252,6 +252,11 @@ const scannerStatusText = computed(() => {
   if (info.status === 'not_configured') {
     return 'Синхронизация не настроена: укажите адрес роутера и данные SNMP, затем сохраните настройки.'
   }
+  if (info.status === 'unknown' && info.last_success_at) {
+    let text = `Синхронизация ожидает запуска. Последний успешный список — ${formatSyncTime(info.last_success_at)}.`
+    if (!info.auto_sync_enabled) text += ' Автосинхронизация отключена.'
+    return text
+  }
   return 'Синхронизация ещё не выполнялась.'
 })
 

@@ -932,14 +932,28 @@ def _scanner_info(
         last_success_at is None
         or (now_utc - _utc(last_success_at)).total_seconds() > interval_seconds * 2
     )
-    return {
-        "status": scanner.status if matches and scanner is not None else HostsCollectorStatus.UNKNOWN,
-        "reason": scanner.last_error_code
+    status = (
+        scanner.status
+        if matches and scanner is not None
+        else HostsCollectorStatus.UNKNOWN
+    )
+    reason = (
+        scanner.last_error_code
         if matches
         and scanner is not None
-        and scanner.status != HostsCollectorStatus.OK
+        and status != HostsCollectorStatus.OK
         and scanner.last_error_code
-        else None,
+        else None
+    )
+    if status == HostsCollectorStatus.NOT_CONFIGURED and _router_has_sync_access():
+        # Последняя попытка могла произойти до сохранения адреса/данных SNMP.
+        # Текущие настройки заполнены, поэтому устаревшее «не настроено» не
+        # показываем: для следующей попытки состояние ожидает запуска.
+        status = HostsCollectorStatus.UNKNOWN
+        reason = None
+    return {
+        "status": status,
+        "reason": reason,
         "last_attempt_at": iso_utc(scanner.last_attempt_at)
         if matches and scanner is not None and scanner.last_attempt_at
         else None,
@@ -957,6 +971,17 @@ def _scanner_info(
         if matches and scanner is not None and last_success_at is not None
         else 0,
     }
+
+
+def _router_has_sync_access() -> bool:
+    router = RouterSettings.objects.filter(pk=1).first()
+    if router is None:
+        return False
+    return bool(
+        (router.address or "").strip()
+        and (router.snmp_username or "").strip()
+        and router.snmp_password
+    )
 
 
 def get_scanner_status(now: datetime | None = None) -> dict:

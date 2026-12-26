@@ -1139,6 +1139,40 @@ test.describe('Настройки роутера', () => {
     expect(patchCalls).toHaveLength(0)
   })
 
+  test('блок синхронизации не называет настроенными данными отсутствующие, а устаревший статус ждёт запуска', async ({
+    page,
+  }) => {
+    const lastSuccessAt = '2026-12-26T13:11:11Z'
+    await page.route('**/api/hosts/sync/', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          scanner: {
+            status: 'unknown',
+            reason: null,
+            last_attempt_at: '2026-12-26T14:11:34Z',
+            last_success_at: lastSuccessAt,
+            interval_seconds: 300,
+            stale: false,
+            hosts_found: 2,
+            added_count: 0,
+            removed_count: 1,
+            auto_sync_enabled: false,
+          },
+        }),
+      })
+    })
+
+    await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
+    await page.goto('/settings/router')
+    const syncStatus = page.locator('.sync-block .sync-status')
+    await expect(syncStatus).toContainText('Синхронизация ожидает запуска')
+    await expect(syncStatus).toContainText('Последний успешный список')
+    await expect(syncStatus).toContainText('Автосинхронизация отключена')
+    await expect(syncStatus).not.toContainText('Синхронизация не настроена')
+  })
+
   test.describe('Настройки роутера на мобильном', () => {
     test.use({ viewport: { width: 390, height: 844 } })
 
