@@ -397,7 +397,8 @@ watch(
 
 .metric-chart {
   position: relative;
-  height: clamp(195px, 20vw, 245px);
+  /* Карточки мониторинга стали ниже на 50px: график забирает всю разницу. */
+  height: calc(clamp(195px, 20vw, 245px) - 50px);
   margin-top: 19px;
   padding-top: 4px;
 }
@@ -463,7 +464,7 @@ watch(
 
 @media (max-width: 1080px) {
   .metric-chart {
-    height: 220px;
+    height: 170px;
   }
 }
 
@@ -500,7 +501,7 @@ watch(
   }
 
   .metric-chart {
-    height: 205px;
+    height: 155px;
     margin-top: 14px;
   }
 

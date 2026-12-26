@@ -233,6 +233,14 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     expect(Math.abs(temperatureBox!.width - fansBox!.width)).toBeLessThanOrEqual(2)
     expect(fansBox!.x).toBeGreaterThanOrEqual(temperatureBox!.x + temperatureBox!.width + 8)
     expect(temperatureBox!.y).toBeGreaterThan(cpuBox!.y + cpuBox!.height)
+    const desktopChartHeight = await cpu
+      .locator('.metric-chart')
+      .evaluate((element) => element.getBoundingClientRect().height)
+    expect(desktopChartHeight).toBeCloseTo(195, 1)
+    expect(Math.abs(cpuBox!.height - 364)).toBeLessThanOrEqual(1)
+    for (const box of [ramBox!, temperatureBox!, fansBox!]) {
+      expect(Math.abs(box.height - cpuBox!.height)).toBeLessThanOrEqual(1)
+    }
     await page.setViewportSize({ width: 1920, height: 1000 })
     const [mainBox, containerBox] = await Promise.all([
       page.locator('#main-content').boundingBox(),
@@ -425,6 +433,11 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
       for (let index = 0; index < 3; index += 1) {
         await expect(cards.nth(index).locator('canvas')).toBeVisible()
       }
+      const mobileChartHeight = await cards
+        .first()
+        .locator('.metric-chart')
+        .evaluate((element) => element.getBoundingClientRect().height)
+      expect(mobileChartHeight).toBeCloseTo(155, 1)
 
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth,

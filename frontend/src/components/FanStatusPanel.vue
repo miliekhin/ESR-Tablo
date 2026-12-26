@@ -59,8 +59,8 @@ const rows = computed(() =>
 .fans-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 20px;
+  gap: 6px;
+  margin-top: 12px;
 }
 
 .fan-row {
@@ -73,7 +73,7 @@ const rows = computed(() =>
   align-items: center;
   column-gap: 12px;
   row-gap: 8px;
-  padding: 13px 16px 13px 13px;
+  padding: 6px 16px 6px 13px;
   border: 1px solid var(--border);
   border-left: 3px solid var(--fan-tone);
   border-radius: 12px;
@@ -149,9 +149,14 @@ const rows = computed(() =>
 }
 
 @media (max-width: 560px) {
+  .fans-panel {
+    gap: 10px;
+    margin-top: 20px;
+  }
+
   .fan-row {
     grid-template-columns: 34px minmax(0, 1fr);
-    padding: 14px 16px 14px 13px;
+    padding: 8px 16px 8px 13px;
     column-gap: 10px;
   }
 
