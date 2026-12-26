@@ -181,19 +181,6 @@ async function logout(): Promise<void> {
     <div class="sidebar-footer">
       <button
         type="button"
-        class="logout-button"
-        aria-label="Выйти из системы"
-        title="Выйти из системы"
-        :disabled="loggingOut"
-        @click="logout"
-      >
-        <span class="logout-icon">
-          <span v-if="loggingOut" class="spinner spinner-sm" aria-hidden="true"></span>
-          <AppIcon v-else name="logout" :size="19" />
-        </span>
-      </button>
-      <button
-        type="button"
         class="theme-toggle"
         :aria-label="themeAriaLabel"
         :title="themeAriaLabel"
@@ -204,6 +191,20 @@ async function logout(): Promise<void> {
         <span class="theme-switch" :class="{ on: isDark }" aria-hidden="true">
           <span class="theme-thumb"></span>
         </span>
+      </button>
+      <button
+        type="button"
+        class="logout-button"
+        aria-label="Выйти из системы"
+        title="Выйти из системы"
+        :disabled="loggingOut"
+        @click="logout"
+      >
+        <span class="logout-icon">
+          <span v-if="loggingOut" class="spinner spinner-sm" aria-hidden="true"></span>
+          <AppIcon v-else name="logout" :size="19" />
+        </span>
+        <span class="logout-label">Выйти</span>
       </button>
     </div>
   </aside>
@@ -440,11 +441,14 @@ async function logout(): Promise<void> {
 .logout-button {
   display: flex;
   align-items: center;
+  gap: 10px;
   width: 100%;
   min-height: 44px;
   padding: 5px 10px;
   border-radius: var(--radius-md);
   color: var(--sidebar-text);
+  font-size: 14px;
+  font-weight: 500;
   transition:
     background-color var(--dur) var(--ease),
     color var(--dur) var(--ease);
@@ -472,6 +476,11 @@ async function logout(): Promise<void> {
   transition:
     background-color var(--dur) var(--ease),
     color var(--dur) var(--ease);
+}
+
+.logout-label {
+  min-width: 0;
+  white-space: nowrap;
 }
 
 .logout-button:hover:not(:disabled) .logout-icon {
@@ -558,7 +567,8 @@ async function logout(): Promise<void> {
 .sidebar.is-collapsed .nav-label,
 .sidebar.is-collapsed .nav-chevron,
 .sidebar.is-collapsed .submenu,
-.sidebar.is-collapsed .theme-switch {
+.sidebar.is-collapsed .theme-switch,
+.sidebar.is-collapsed .logout-label {
   display: none;
 }
 
@@ -589,6 +599,7 @@ async function logout(): Promise<void> {
 
 .sidebar.is-collapsed .logout-button {
   justify-content: center;
+  gap: 0;
   padding: 5px;
 }
 
@@ -612,7 +623,8 @@ async function logout(): Promise<void> {
   .sidebar.is-collapsed .brand-copy,
   .sidebar.is-collapsed .nav-label,
   .sidebar.is-collapsed .nav-chevron,
-  .sidebar.is-collapsed .theme-switch {
+  .sidebar.is-collapsed .theme-switch,
+  .sidebar.is-collapsed .logout-label {
     display: initial;
   }
 
@@ -635,6 +647,7 @@ async function logout(): Promise<void> {
 
   .sidebar.is-collapsed .logout-button {
     justify-content: flex-start;
+    gap: 10px;
     padding: 5px 10px;
   }
 

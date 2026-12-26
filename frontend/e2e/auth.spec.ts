@@ -316,10 +316,11 @@ test.describe('Аутентификация, макет и темы', () => {
       page.getByRole('heading', { name: 'Находится в разработке', exact: true }),
     ).toHaveCount(0)
 
-    // Кнопка выхода — только иконка, без видимой подписи, над переключателем темы.
+    // Кнопка выхода — с видимой подписью «Выйти» под переключателем темы.
     const logoutButton = sidebar.getByRole('button', { name: 'Выйти из системы' })
     await expect(sidebar.locator('.sidebar-footer .logout-button')).toBeVisible()
-    expect((await logoutButton.innerText()).trim()).toBe('')
+    await expect(logoutButton.locator('.logout-label')).toHaveText('Выйти')
+    await expect(logoutButton.locator('.logout-label')).toBeVisible()
 
     // Настройки — раскрывающийся подраздел с «Пользователями».
     const settingsButton = sidebar.getByRole('button', { name: 'Настройки', exact: true })
@@ -345,7 +346,7 @@ test.describe('Аутентификация, макет и темы', () => {
     const logoutBox = await logoutButton.boundingBox()
     const themeBox = await themeToggle.boundingBox()
     expect(logoutBox && themeBox).toBeTruthy()
-    expect(logoutBox!.y + logoutBox!.height).toBeLessThanOrEqual(themeBox!.y)
+    expect(themeBox!.y + themeBox!.height).toBeLessThanOrEqual(logoutBox!.y)
     expect(themeBox!.y).toBeGreaterThan(
       (await usersLink.boundingBox())!.y + 100,
     )
@@ -364,6 +365,7 @@ test.describe('Аутентификация, макет и темы', () => {
     // Сворачивание сайдбара сохраняется после перезагрузки и восстанавливается.
     await sidebar.getByRole('button', { name: 'Свернуть боковую панель' }).click()
     await expect(sidebar).toHaveClass(/is-collapsed/)
+    await expect(logoutButton.locator('.logout-label')).toBeHidden()
     await expect(sidebar.getByRole('button', { name: 'Развернуть боковую панель' })).toHaveAttribute(
       'aria-expanded',
       'false',
@@ -374,6 +376,7 @@ test.describe('Аутентификация, макет и темы', () => {
     await expect(sidebar.getByRole('button', { name: 'Развернуть боковую панель' })).toBeVisible()
     await sidebar.getByRole('button', { name: 'Развернуть боковую панель' }).click()
     await expect(sidebar).not.toHaveClass(/is-collapsed/)
+    await expect(logoutButton.locator('.logout-label')).toBeVisible()
     expect(await page.evaluate(() => localStorage.getItem('tablo-sidebar-collapsed'))).toBe('0')
 
     await logoutButton.click()
@@ -415,11 +418,12 @@ test.describe('Мобильная версия', () => {
     const mobileLogout = sidebar.locator('.sidebar-footer .logout-button')
     await expect(mobileLogout).toBeVisible()
     await expect(mobileLogout).toHaveAccessibleName('Выйти из системы')
-    expect((await mobileLogout.innerText()).trim()).toBe('')
+    await expect(mobileLogout.locator('.logout-label')).toHaveText('Выйти')
+    await expect(mobileLogout.locator('.logout-label')).toBeVisible()
     const mobileLogoutBox = await mobileLogout.boundingBox()
     const mobileThemeBox = await sidebar.locator('.theme-toggle').boundingBox()
     expect(mobileLogoutBox && mobileThemeBox).toBeTruthy()
-    expect(mobileLogoutBox!.y + mobileLogoutBox!.height).toBeLessThanOrEqual(mobileThemeBox!.y)
+    expect(mobileThemeBox!.y + mobileThemeBox!.height).toBeLessThanOrEqual(mobileLogoutBox!.y)
     await screenshot(page, 'mobile-navigation', false)
 
     await sidebar.getByRole('link', { name: 'Маршруты', exact: true }).click()
