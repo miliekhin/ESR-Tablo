@@ -940,14 +940,85 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(dialog.locator('.group-editor-card')).toHaveCount(3)
     await dialog.getByLabel('Название группы 3').fill('Архив')
     await dialog.getByLabel('Описание группы 3').fill('Пустая группа')
-    await dialog
-      .getByRole('button', { name: 'Перетащить группу Резерв' })
-      .dragTo(dialog.locator('.group-editor-card').nth(0).locator('.group-editor-meta'))
+    await expect.poll(() => dialog.evaluate((node) => getComputedStyle(node).transform)).toBe('none')
+
+    const groupHandle = dialog.getByRole('button', { name: 'Перетащить группу Резерв' })
+    const sourceCard = dialog.locator('.group-editor-card').nth(1)
+    const targetCard = dialog.locator('.group-editor-card').nth(0)
+    const sourceCardText = (await sourceCard.innerText()).replace(/\s+/g, ' ').trim()
+    const groupHandleBox = await groupHandle.boundingBox()
+    const sourceCardBox = await sourceCard.boundingBox()
+    const targetCardBox = await targetCard.boundingBox()
+    if (!groupHandleBox || !sourceCardBox || !targetCardBox) {
+      throw new Error('Нет геометрии карточек групп для drag')
+    }
+    await page.evaluate(() => {
+      const state = window as unknown as { __groupDragStartCount: number }
+      state.__groupDragStartCount = 0
+      document.addEventListener('dragstart', () => {
+        state.__groupDragStartCount += 1
+      })
+    })
+
+    const groupStartX = groupHandleBox.x + groupHandleBox.width / 2
+    const groupStartY = groupHandleBox.y + groupHandleBox.height / 2
+    const groupPointerX = groupStartX + 40
+    const groupPointerY = targetCardBox.y + 2
+    await page.mouse.move(groupStartX, groupStartY)
+    await page.mouse.down()
+    await page.mouse.move(groupPointerX, groupPointerY, { steps: 8 })
+
+    const groupGhost = page.locator('.group-drag-ghost')
+    await expect(groupGhost).toHaveCount(1)
+    await expect(groupGhost).toBeVisible()
+    expect((await groupGhost.innerText()).replace(/\s+/g, ' ').trim()).toBe(sourceCardText)
+    await expect(groupGhost.locator('.group-name-input')).toHaveValue('Резерв')
+    await expect(groupGhost.locator('.group-host-name')).toHaveText(['Филиал Москва'])
+    await expect(groupGhost.locator('.group-editor-head')).toHaveCount(1)
+    await expect(groupGhost.locator('.drag-handle .grip-dots')).toHaveCount(2)
+
+    const groupGhostBox = await groupGhost.boundingBox()
+    if (!groupGhostBox) throw new Error('Нет геометрии перетаскиваемой карточки группы')
+    expect(Math.abs(groupGhostBox.x - sourceCardBox.x)).toBeLessThan(1)
+    expect(Math.abs(groupGhostBox.width - sourceCardBox.width)).toBeLessThan(1)
+    expect(Math.abs(groupGhostBox.height - sourceCardBox.height)).toBeLessThan(1)
+    expect(
+      Math.abs(groupGhostBox.y - (sourceCardBox.y + groupPointerY - groupStartY)),
+    ).toBeLessThan(1.5)
+
+    const groupLine = dialog.locator('.group-drop-line')
+    await expect(groupLine).toHaveCount(1)
+    await expect(groupLine).toBeVisible()
+    const groupLineBox = await groupLine.boundingBox()
+    if (!groupLineBox) throw new Error('Нет геометрии линии вставки группы')
+    expect(Math.abs(groupLineBox.x - targetCardBox.x)).toBeLessThan(2)
+    expect(Math.abs(groupLineBox.y + 7 - targetCardBox.y)).toBeLessThan(2)
+    expect(groupLineBox.width).toBeGreaterThan(0)
+    expect(
+      await page.evaluate(() => document.body.classList.contains('host-group-drag-active')),
+    ).toBe(true)
+    const groupCursor = await page.evaluate(
+      ([x, y]) => {
+        const element = document.elementFromPoint(x, y)
+        return element ? getComputedStyle(element).cursor : ''
+      },
+      [groupPointerX, groupPointerY],
+    )
+    expect(groupCursor).toBe('grabbing')
+    expect(
+      await page.evaluate(() => (window as unknown as { __groupDragStartCount: number }).__groupDragStartCount),
+    ).toBe(0)
+
+    await screenshot(page, 'hosts-group-card-drag')
+    await page.mouse.up()
     expect(
       await dialog.locator('.group-name-input').evaluateAll((inputs) =>
         inputs.map((input) => (input as HTMLInputElement).value),
       ),
     ).toEqual(['Резерв', 'Основные', 'Архив'])
+    await expect(page.locator('.group-drag-ghost')).toHaveCount(0)
+    await expect(dialog.locator('.group-drop-line')).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() => document.body.classList.contains('host-group-drag-active'))).toBe(false)
 
     await dialog.getByRole('button', { name: 'Добавить группу' }).click()
     await dialog.getByLabel('Название группы 4').fill('Временная')

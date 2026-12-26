@@ -15,7 +15,16 @@ interface DraftGroup {
   hosts: HostRow[]
 }
 
-type GroupDragState = { uid: string }
+interface GroupDragState {
+  uid: string
+  pointerId: number
+  startY: number
+  cardTop: number
+  cardLeft: number
+  cardWidth: number
+  cardHeight: number
+  moved: boolean
+}
 
 interface HostDragState {
   fromUid: string
@@ -66,16 +75,36 @@ const busy = ref(false)
 const error = ref('')
 const editorRoot = ref<HTMLElement | null>(null)
 const dragState = ref<GroupDragState | null>(null)
-const dragOverGroupUid = ref<string | null>(null)
+const groupDrop = ref<number | null>(null)
 const hostDrag = ref<HostDragState | null>(null)
 const hostDrop = ref<HostDropTarget | null>(null)
+let groupGhost: HTMLElement | null = null
+let groupDragHandle: HTMLElement | null = null
+let groupGhostOffsetY = 0
 let hostGhost: HTMLElement | null = null
 let hostDragHandle: HTMLElement | null = null
 let hostGhostOffsetY = 0
 
 function clearGroupDrag(): void {
+  if (dragState.value) {
+    try {
+      if (groupDragHandle?.hasPointerCapture(dragState.value.pointerId)) {
+        groupDragHandle.releasePointerCapture(dragState.value.pointerId)
+      }
+    } catch {
+      // capture уже мог быть потерян браузером.
+    }
+  }
+  window.removeEventListener('pointermove', onGroupPointerMove)
+  window.removeEventListener('pointerup', onGroupPointerUp)
+  window.removeEventListener('pointercancel', onGroupPointerCancel)
+  window.removeEventListener('keydown', onGroupDragKeydown)
+  document.body.classList.remove('host-group-drag-active')
+  resetGroupGhost()
+  groupDragHandle = null
+  groupGhostOffsetY = 0
   dragState.value = null
-  dragOverGroupUid.value = null
+  groupDrop.value = null
 }
 
 function addGroup(): void {
@@ -155,35 +184,144 @@ function moveHostBySelect(uid: string, hostId: number, event: Event): void {
   moveHostToGroupEnd(uid, hostId, targetUid)
 }
 
-function startGroupDrag(event: DragEvent, uid: string): void {
-  if (busy.value) {
-    event.preventDefault()
-    return
+function startGroupDrag(event: PointerEvent, uid: string): void {
+  if (busy.value || event.button !== 0 || hostDrag.value) return
+  const handle = event.currentTarget
+  if (!(handle instanceof HTMLElement)) return
+  const card = handle.closest<HTMLElement>('.group-editor-card')
+  if (!card || card.dataset.groupUid !== uid) return
+  event.preventDefault()
+  const rect = card.getBoundingClientRect()
+  dragState.value = {
+    uid,
+    pointerId: event.pointerId,
+    startY: event.clientY,
+    cardTop: rect.top,
+    cardLeft: rect.left,
+    cardWidth: rect.width,
+    cardHeight: rect.height,
+    moved: false,
   }
-  dragState.value = { uid }
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', `group:${uid}`)
+  groupDragHandle = handle
+  groupGhostOffsetY = 0
+  try {
+    handle.setPointerCapture(event.pointerId)
+  } catch {
+    // Синтетические события могут не поддерживать pointer capture.
   }
+  resetGroupGhost()
+  document.body.classList.add('host-group-drag-active')
+  window.addEventListener('pointermove', onGroupPointerMove, { passive: false })
+  window.addEventListener('pointerup', onGroupPointerUp)
+  window.addEventListener('pointercancel', onGroupPointerCancel)
+  window.addEventListener('keydown', onGroupDragKeydown)
 }
 
-function dragOverGroup(event: DragEvent, uid: string): void {
-  if (!dragState.value) return
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  dragOverGroupUid.value = uid
+function resetGroupGhost(): void {
+  groupGhost?.remove()
+  groupGhost = null
 }
 
-function dropOnGroup(uid: string): void {
+function findGroupDrop(clientY: number): number | null {
+  if (!editorRoot.value) return null
+  const list = editorRoot.value.querySelector<HTMLElement>('.groups-editor-list')
+  if (!list) return null
+  const listRect = list.getBoundingClientRect()
+  if (clientY < listRect.top || clientY > listRect.bottom) return null
+  const cards = Array.from(list.querySelectorAll<HTMLElement>('.group-editor-card'))
+  if (!cards.length) return null
+  let index = cards.length
+  for (let cardIndex = 0; cardIndex < cards.length; cardIndex += 1) {
+    const rect = cards[cardIndex].getBoundingClientRect()
+    if (clientY < rect.top + rect.height / 2) {
+      index = cardIndex
+      break
+    }
+  }
+  return index
+}
+
+function applyGroupDrop(): void {
   const state = dragState.value
-  if (!state) return
+  if (!state || !state.moved || groupDrop.value === null) return
   const fromIndex = groupIndex(state.uid)
-  const targetIndex = groupIndex(uid)
-  reorderGroup(fromIndex, targetIndex)
+  if (fromIndex < 0) return
+  let insertAt = groupDrop.value
+  if (fromIndex < insertAt) insertAt -= 1
+  if (insertAt === fromIndex) return
+  const [moved] = draft.groups.splice(fromIndex, 1)
+  if (!moved) return
+  draft.groups.splice(Math.min(Math.max(insertAt, 0), draft.groups.length), 0, moved)
+}
+
+function onGroupPointerMove(event: PointerEvent): void {
+  const state = dragState.value
+  if (!state || event.pointerId !== state.pointerId) return
+  if (!state.moved) {
+    const distance = Math.abs(event.clientY - state.startY)
+    if (distance < 4) return
+    state.moved = true
+    const card = groupDragHandle?.closest<HTMLElement>('.group-editor-card')
+    if (card) {
+      const ghost = card.cloneNode(true) as HTMLElement
+      ghost.classList.add('group-drag-ghost')
+      ghost.removeAttribute('data-group-uid')
+      ghost.setAttribute('aria-hidden', 'true')
+      ghost.setAttribute('inert', '')
+      ghost.style.position = 'fixed'
+      ghost.style.left = `${state.cardLeft}px`
+      ghost.style.top = `${state.cardTop}px`
+      ghost.style.width = `${state.cardWidth}px`
+      ghost.style.height = `${state.cardHeight}px`
+      ghost.style.margin = '0'
+      ghost.style.zIndex = '3'
+      ghost.style.pointerEvents = 'none'
+      const overlay = card.closest<HTMLElement>('.modal-overlay') ?? document.body
+      overlay.appendChild(ghost)
+      groupGhost = ghost
+    }
+  }
+  event.preventDefault()
+  groupGhostOffsetY = event.clientY - state.startY
+  if (groupGhost) {
+    groupGhost.style.transform = `translateY(${groupGhostOffsetY}px)`
+  }
+  groupDrop.value = findGroupDrop(event.clientY)
+}
+
+function onGroupPointerUp(event: PointerEvent): void {
+  const state = dragState.value
+  if (!state || event.pointerId !== state.pointerId) return
+  if (state.moved) applyGroupDrop()
   clearGroupDrag()
 }
 
+function onGroupPointerCancel(event: PointerEvent): void {
+  if (dragState.value && event.pointerId === dragState.value.pointerId) clearGroupDrag()
+}
+
+function onGroupDragKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && dragState.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    clearGroupDrag()
+  }
+}
+
+function isGroupDropBefore(index: number): boolean {
+  return Boolean(dragState.value?.moved && groupDrop.value === index)
+}
+
+function isGroupDropAfterLast(index: number): boolean {
+  return Boolean(
+    dragState.value?.moved &&
+      groupDrop.value === draft.groups.length &&
+      index === draft.groups.length - 1,
+  )
+}
+
 function startHostDrag(event: PointerEvent, fromUid: string, host: HostRow): void {
-  if (busy.value || event.button !== 0) return
+  if (busy.value || event.button !== 0 || dragState.value) return
   const handle = event.currentTarget
   if (!(handle instanceof HTMLElement)) return
   const row = handle.closest<HTMLElement>('.group-host-item')
@@ -386,7 +524,10 @@ function isHostDropIntoEmpty(groupUid: string): boolean {
   return Boolean(state?.moved && drop && drop.groupUid === groupUid && drop.index === 0)
 }
 
-onBeforeUnmount(clearHostDrag)
+onBeforeUnmount(() => {
+  clearHostDrag()
+  clearGroupDrag()
+})
 
 function validateDraft(): string | null {
   if (!draft.groups.length) return 'Нужна хотя бы одна группа хостов.'
@@ -438,15 +579,18 @@ async function applyChanges(): Promise<void> {
     <form
       ref="editorRoot"
       class="groups-editor"
-      :class="{ 'is-host-dragging': Boolean(hostDrag?.moved) }"
+      :class="{
+        'is-host-dragging': Boolean(hostDrag?.moved),
+        'is-group-dragging': Boolean(dragState?.moved),
+      }"
       novalidate
       @submit.prevent="applyChanges"
     >
       <div class="groups-editor-body">
         <p class="groups-editor-intro">
-          Перетаскивайте группы и хосты за маркер слева. Строка хоста перемещается только по
-          вертикали, а линия показывает место вставки. Чтобы перенести хост в другую группу,
-          перетащите его на блок нужной группы или выберите группу в списке.
+          Перетаскивайте группы и хосты за маркер слева. Карточка группы и строка хоста
+          перемещаются только по вертикали, а линия показывает место вставки. Чтобы перенести
+          хост в другую группу, перетащите его на блок нужной группы или выберите группу в списке.
         </p>
 
         <div v-if="error" class="groups-editor-error" role="alert">
@@ -468,24 +612,25 @@ async function applyChanges(): Promise<void> {
             :key="group.uid"
             class="group-editor-card"
             :class="{
-              'is-drag-over': dragOverGroupUid === group.uid,
-              'is-group-dragging': dragState?.uid === group.uid,
+              'is-group-dragging': Boolean(dragState?.moved) && dragState?.uid === group.uid,
             }"
             :data-group-uid="group.uid"
             :aria-label="`Группа ${group.name || 'без названия'}`"
-            @dragover.prevent="dragOverGroup($event, group.uid)"
-            @drop.prevent="dropOnGroup(group.uid)"
           >
+            <span
+              v-if="isGroupDropBefore(groupIdx)"
+              class="group-drop-line"
+              aria-hidden="true"
+            ></span>
             <header class="group-editor-head">
               <button
                 type="button"
-                class="drag-handle"
-                draggable="true"
+                class="drag-handle group-drag-handle"
                 :disabled="busy"
                 :aria-label="`Перетащить группу ${group.name || 'без названия'}`"
                 title="Перетащить группу"
-                @dragstart="startGroupDrag($event, group.uid)"
-                @dragend="clearGroupDrag"
+                @pointerdown="startGroupDrag($event, group.uid)"
+                @dragstart.prevent
               >
                 <span class="grip-dots" aria-hidden="true"><i v-for="n in 6" :key="n"></i></span>
               </button>
@@ -648,6 +793,11 @@ async function applyChanges(): Promise<void> {
                 ></span>
               </div>
             </div>
+            <span
+              v-if="isGroupDropAfterLast(groupIdx)"
+              class="group-drop-line group-drop-line--after"
+              aria-hidden="true"
+            ></span>
           </article>
         </div>
       </div>
@@ -734,6 +884,7 @@ async function applyChanges(): Promise<void> {
 }
 
 .group-editor-card {
+  position: relative;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface-2);
@@ -741,11 +892,6 @@ async function applyChanges(): Promise<void> {
     border-color 150ms var(--ease),
     box-shadow 150ms var(--ease),
     opacity 150ms var(--ease);
-}
-
-.group-editor-card.is-drag-over {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / 0.12);
 }
 
 .group-editor-card.is-group-dragging,
@@ -793,6 +939,12 @@ async function applyChanges(): Promise<void> {
 .host-drag-handle {
   height: 30px;
   margin-top: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.group-drag-handle {
   touch-action: none;
   user-select: none;
   -webkit-user-drag: none;
@@ -968,6 +1120,54 @@ async function applyChanges(): Promise<void> {
   top: -9px;
   right: 12px;
   left: 12px;
+}
+
+.group-drop-line {
+  position: absolute;
+  top: -7px;
+  right: 0;
+  left: 0;
+  z-index: 4;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-solid);
+  box-shadow:
+    0 0 0 1px var(--surface),
+    0 0 8px rgb(var(--accent-rgb) / 0.5);
+  pointer-events: none;
+}
+
+.group-drop-line::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-solid);
+  transform: translateY(-50%);
+}
+
+.group-drop-line--after {
+  top: auto;
+  bottom: -7px;
+}
+
+.group-drag-ghost {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow:
+    0 16px 40px rgb(15 30 55 / 0.24),
+    0 0 0 1px var(--accent-border);
+  opacity: 0.96;
+  cursor: grabbing;
+  transition: none;
+  will-change: transform;
+}
+
+.group-drag-ghost .group-drag-handle {
+  cursor: grabbing;
 }
 
 .host-drag-ghost {
