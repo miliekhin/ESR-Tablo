@@ -154,10 +154,12 @@ class HostIntelligenceTests(SimpleTestCase):
 class FakeCliSession:
     def __init__(self, failures=None):
         self.commands: list[str] = []
+        self.events: list[str] = []
         self.failures = dict(failures or {})
 
     def run(self, command: str, *, timeout: float = 8.0) -> str:
         self.commands.append(command)
+        self.events.append(command)
         if self.failures.get(command, 0) > 0:
             self.failures[command] -= 1
             raise RouterCliError(
@@ -175,7 +177,11 @@ class RouterConfigCommandTests(SimpleTestCase):
             MonitoringChange(test_id=102, enabled=True),
         ]
 
-        lines = apply_monitoring_changes_with_session(session, changes)
+        with mock.patch(
+            "hosts.router_config.time.sleep",
+            side_effect=lambda seconds: session.events.append(f"sleep:{seconds}"),
+        ) as sleep:
+            lines = apply_monitoring_changes_with_session(session, changes)
 
         self.assertEqual(
             session.commands,
@@ -193,6 +199,8 @@ class RouterConfigCommandTests(SimpleTestCase):
             ],
         )
         self.assertEqual(lines, session.commands)
+        sleep.assert_called_once_with(5.0)
+        self.assertEqual(session.events[-3:], ["commit", "sleep:5.0", "confirm"])
 
     def test_command_error_before_commit_rolls_back_and_returns_sent_lines(self):
         session = FakeCliSession(failures={"no enable": 1})
@@ -212,7 +220,8 @@ class RouterConfigCommandTests(SimpleTestCase):
         )
         self.assertEqual(session.commands[-3:], ["exit", "exit", "rollback"])
 
-    def test_confirm_error_uses_restore_for_unconfirmed_commit(self):
+    @mock.patch("hosts.router_config.time.sleep")
+    def test_confirm_error_uses_restore_for_unconfirmed_commit(self, sleep):
         session = FakeCliSession(failures={"confirm": 1})
 
         with self.assertRaises(RouterConfigApplyError) as caught:
@@ -225,6 +234,7 @@ class RouterConfigCommandTests(SimpleTestCase):
         self.assertIn("Неподтверждённые изменения отменены командой restore.", error.detail)
         self.assertEqual(session.commands[-2:], ["confirm", "restore"])
         self.assertEqual(error.config_lines, session.commands)
+        sleep.assert_called_once_with(5.0)
 
     def test_failed_recovery_is_reported_but_original_error_is_kept(self):
         session = FakeCliSession(failures={"commit": 1, "rollback": 1})

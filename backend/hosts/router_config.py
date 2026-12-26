@@ -17,6 +17,7 @@ SSH_PORT = 22
 CONNECT_TIMEOUT_SECONDS = 5.0
 COMMAND_TIMEOUT_SECONDS = 8.0
 COMMIT_TIMEOUT_SECONDS = 15.0
+CONFIRM_DELAY_SECONDS = 5.0
 
 ANSI_ESCAPE_RE = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[()][A-Za-z0-9]|[=>])"
@@ -265,6 +266,7 @@ def apply_monitoring_changes_with_session(
         mode = "exec"
         send("commit", timeout=COMMIT_TIMEOUT_SECONDS)
         committed = True
+        time.sleep(CONFIRM_DELAY_SECONDS)
         send("confirm", timeout=COMMIT_TIMEOUT_SECONDS)
         return lines
     except RouterCliError as exc:
