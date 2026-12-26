@@ -758,6 +758,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(disabled.locator('.availability-hour.is-up')).toHaveCount(2)
     await screenshot(page, 'hosts-disabled-monitoring')
 
+    await disabled.click()
+    await expect(disabled).not.toHaveClass(/is-expanded/)
+    await expect(page.locator('#host-latency-102')).toHaveCount(0)
+    await expect(page.locator('.latency-panel')).toHaveCount(0)
+
     await page.getByRole('button', { name: 'Свернуть группу Общая группа' }).click()
     const collapsed = page.locator('.host-group-collapsed')
     await expect(collapsed.locator('.collapsed-stat.is-disabled')).toHaveText('Отключены: 1')
@@ -775,6 +780,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(card.locator('.host-status-dot')).toHaveCount(0)
     await expect(card).toContainText('Мониторинг отключен')
     await expect(card.locator('.response-unit')).toHaveCount(0)
+
+    await card.click()
+    await expect(card).not.toHaveClass(/is-expanded/)
+    await expect(page.locator('#host-latency-102')).toHaveCount(0)
+    await expect(page.locator('.latency-panel')).toHaveCount(0)
   })
 
   test('показывает понятные состояния без данных, ошибки конфигурации и восстанавливается после 503', async ({
@@ -1307,6 +1317,9 @@ test.describe('Хосты — доступность по IP SLA', () => {
   }) => {
     mode = 'multi'
     await goToHosts(page)
+    const initiallyMonitored = page.locator('.host-row[data-host-id="102"]')
+    await initiallyMonitored.click()
+    await expect(page.locator('#host-latency-102')).toBeVisible()
     await page.getByRole('button', { name: 'Изменить', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Редактор групп' })
     const moscowMonitoring = dialog.getByRole('checkbox', {
@@ -1358,7 +1371,12 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(disabledRow).toContainText('Мониторинг отключен')
     await expect(disabledRow.locator('.availability-hour')).toHaveCount(24)
     await expect(disabledRow.locator('.expand-button')).toHaveCount(0)
+    await expect(disabledRow).not.toHaveClass(/is-expanded/)
+    await expect(page.locator('#host-latency-102')).toHaveCount(0)
     await expect(page.locator('.hosts-summary')).toContainText('отключено: 1')
+    await disabledRow.click()
+    await expect(disabledRow).not.toHaveClass(/is-expanded/)
+    await expect(page.locator('#host-latency-102')).toHaveCount(0)
 
     await page.getByRole('button', { name: 'Изменить', exact: true }).click()
     const reopened = page.getByRole('dialog', { name: 'Редактор групп' })

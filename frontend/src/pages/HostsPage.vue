@@ -353,11 +353,11 @@ async function loadHosts(kind: LoadingKind): Promise<void> {
     if (!mounted || seq !== requestSeq) return
     data.value = payload
     error.value = ''
-    if (
-      expandedHostId.value !== null &&
-      !payload.hosts.some((host) => host.id === expandedHostId.value)
-    ) {
-      expandedHostId.value = null
+    if (expandedHostId.value !== null) {
+      const expandedHost = payload.hosts.find((host) => host.id === expandedHostId.value)
+      if (!expandedHost || expandedHost.status === 'disabled') {
+        expandedHostId.value = null
+      }
     }
     overviewVersion.value += 1
   } catch (caught) {
@@ -381,6 +381,8 @@ function refreshNow(): void {
 }
 
 function toggleHost(hostId: number): void {
+  const host = hosts.value.find((item) => item.id === hostId)
+  if (!host || host.status === 'disabled') return
   expandedHostId.value = expandedHostId.value === hostId ? null : hostId
 }
 
@@ -425,9 +427,13 @@ function handleGroupsSaved(savedGroups: HostGroup[]): void {
   }
   const savedIds = new Set(savedGroups.map((group) => group.id))
   collapsedGroupIds.value = collapsedGroupIds.value.filter((id) => savedIds.has(id))
-  const savedHostIds = new Set(savedGroups.flatMap((group) => group.hosts.map((host) => host.id)))
-  if (expandedHostId.value !== null && !savedHostIds.has(expandedHostId.value)) {
-    expandedHostId.value = null
+  if (expandedHostId.value !== null) {
+    const expandedHost = savedGroups
+      .flatMap((group) => group.hosts)
+      .find((host) => host.id === expandedHostId.value)
+    if (!expandedHost || expandedHost.status === 'disabled') {
+      expandedHostId.value = null
+    }
   }
   toast.success('Группы хостов сохранены.')
 }
@@ -756,7 +762,7 @@ onBeforeUnmount(() => {
                           </td>
                         </tr>
                         <tr
-                          v-if="!isMobile && expandedHostId === host.id"
+                          v-if="!isMobile && host.status !== 'disabled' && expandedHostId === host.id"
                           class="host-latency-row"
                         >
                           <td colspan="7">
@@ -855,7 +861,7 @@ onBeforeUnmount(() => {
                     </article>
 
                     <HostLatencyPanel
-                      v-if="isMobile && expandedHostId === host.id"
+                      v-if="isMobile && host.status !== 'disabled' && expandedHostId === host.id"
                       :key="`host-latency-${host.id}`"
                       :host-id="host.id"
                       :host-name="host.name"
@@ -1152,6 +1158,10 @@ onBeforeUnmount(() => {
 
 .hosts-table tbody tr.host-row {
   cursor: pointer;
+}
+
+.hosts-table tbody tr.host-row[data-host-status='disabled'] {
+  cursor: default;
 }
 
 .hosts-table tbody tr.host-row.is-expanded,
@@ -1675,6 +1685,10 @@ onBeforeUnmount(() => {
     background: var(--surface-2);
     cursor: pointer;
     transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+  }
+
+  .host-card[data-host-status='disabled'] {
+    cursor: default;
   }
 
   .host-card.is-expanded {
