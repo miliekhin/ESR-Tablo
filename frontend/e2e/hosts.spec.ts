@@ -943,7 +943,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(dialog.locator('.group-editor-card')).toHaveCount(3)
     await dialog.getByLabel('Название группы 3').fill('Архив')
     await dialog.getByLabel('Описание группы 3').fill('Пустая группа')
-    await expect.poll(() => dialog.evaluate((node) => getComputedStyle(node).transform)).toBe('none')
+    await expect(dialog.locator('.editor-group-move')).toHaveCount(0)
 
     const groupHandle = dialog.getByRole('button', { name: 'Перетащить группу Резерв' })
     const sourceCard = dialog.locator('.group-editor-card').nth(1)
@@ -1058,6 +1058,78 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await reopened.getByRole('button', { name: 'Отмена', exact: true }).click()
     await expect(reopened).toHaveCount(0)
     await expect(page.locator('.host-group-card h2')).toHaveText(['Резерв', 'Основные', 'Архив'])
+  })
+
+  test('редактор групп: стрелки плавно меняют порядок групп и хостов', async ({ page }) => {
+    mode = 'multi'
+    await goToHosts(page)
+    await page.getByRole('button', { name: 'Изменить', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Редактор групп' })
+    await dialog.getByRole('button', { name: 'Добавить группу' }).click()
+    await expect(dialog.locator('.group-editor-card')).toHaveCount(2)
+
+    await page.evaluate(() => {
+      const state = window as unknown as {
+        __editorMoveClasses: string[]
+        __editorMoveObserver?: MutationObserver
+      }
+      state.__editorMoveClasses = []
+      state.__editorMoveObserver?.disconnect()
+      const list = document.querySelector('.groups-editor-list')
+      if (!list) throw new Error('Нет списка редактора групп')
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.type !== 'attributes' || !(record.target instanceof HTMLElement)) continue
+          for (const name of ['editor-group-move', 'editor-host-move']) {
+            if (record.target.classList.contains(name)) state.__editorMoveClasses.push(name)
+          }
+        }
+      })
+      observer.observe(list, { subtree: true, attributes: true, attributeFilter: ['class'] })
+      state.__editorMoveObserver = observer
+    })
+
+    await dialog.getByRole('button', { name: 'Опустить группу Общая группа', exact: true }).click()
+    await expect
+      .poll(() => dialog.locator('.group-name-input').evaluateAll((inputs) =>
+        inputs.map((input) => (input as HTMLInputElement).value),
+      ))
+      .toEqual(['Новая группа', 'Общая группа'])
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as unknown as { __editorMoveClasses: string[] }).__editorMoveClasses.includes(
+            'editor-group-move',
+          ),
+        ),
+      )
+      .toBe(true)
+    await expect(dialog.locator('.editor-group-move')).toHaveCount(0)
+
+    await page.evaluate(() => {
+      ;(window as unknown as { __editorMoveClasses: string[] }).__editorMoveClasses.length = 0
+    })
+    await dialog
+      .locator('.group-host-item[data-host-id="101"]')
+      .getByRole('button', { name: 'Переместить хост Ростов ниже', exact: true })
+      .click()
+    await expect
+      .poll(() =>
+        dialog.locator('.group-host-item[data-host-id]').evaluateAll((items) =>
+          items.map((item) => item.getAttribute('data-host-id')),
+        ),
+      )
+      .toEqual(['102', '101'])
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as unknown as { __editorMoveClasses: string[] }).__editorMoveClasses.includes(
+            'editor-host-move',
+          ),
+        ),
+      )
+      .toBe(true)
+    await expect(dialog.locator('.editor-host-move')).toHaveCount(0)
   })
 
   test('редактор групп: при перетаскивании хоста видны линия вставки и вся строка', async ({

@@ -265,6 +265,7 @@ function onGroupPointerMove(event: PointerEvent): void {
     if (card) {
       const ghost = card.cloneNode(true) as HTMLElement
       ghost.classList.add('group-drag-ghost')
+      ghost.classList.remove('editor-group-move', 'editor-host-move')
       ghost.removeAttribute('data-group-uid')
       ghost.setAttribute('aria-hidden', 'true')
       ghost.setAttribute('inert', '')
@@ -455,6 +456,7 @@ function onHostPointerMove(event: PointerEvent): void {
     if (row) {
       const ghost = row.cloneNode(true) as HTMLElement
       ghost.classList.add('host-drag-ghost')
+      ghost.classList.remove('editor-group-move', 'editor-host-move')
       ghost.removeAttribute('data-host-id')
       ghost.setAttribute('aria-hidden', 'true')
       ghost.setAttribute('inert', '')
@@ -606,7 +608,7 @@ async function applyChanges(): Promise<void> {
           <span class="groups-editor-hint">Пустые группы сохраняются</span>
         </div>
 
-        <div class="groups-editor-list">
+        <TransitionGroup name="editor-group" tag="div" class="groups-editor-list">
           <article
             v-for="(group, groupIdx) in draft.groups"
             :key="group.uid"
@@ -700,9 +702,10 @@ async function applyChanges(): Promise<void> {
               <span>Хостов: {{ group.hosts.length }}</span>
             </div>
 
-            <div class="group-editor-hosts">
+            <TransitionGroup name="editor-host" tag="div" class="group-editor-hosts">
               <p
                 v-if="!group.hosts.length"
+                :key="`empty-${group.uid}`"
                 class="group-editor-empty"
                 :class="{ 'is-drop-target': isHostDropIntoEmpty(group.uid) }"
               >
@@ -792,14 +795,14 @@ async function applyChanges(): Promise<void> {
                   aria-hidden="true"
                 ></span>
               </div>
-            </div>
+            </TransitionGroup>
             <span
               v-if="isGroupDropAfterLast(groupIdx)"
               class="group-drop-line group-drop-line--after"
               aria-hidden="true"
             ></span>
           </article>
-        </div>
+        </TransitionGroup>
       </div>
 
       <footer class="groups-editor-footer">
@@ -1162,7 +1165,7 @@ async function applyChanges(): Promise<void> {
     0 0 0 1px var(--accent-border);
   opacity: 0.96;
   cursor: grabbing;
-  transition: none;
+  transition: none !important;
   will-change: transform;
 }
 
@@ -1178,7 +1181,7 @@ async function applyChanges(): Promise<void> {
     0 0 0 1px var(--accent-border);
   opacity: 0.96;
   cursor: grabbing;
-  transition: none;
+  transition: none !important;
   will-change: transform;
 }
 
@@ -1338,6 +1341,20 @@ async function applyChanges(): Promise<void> {
   .host-order-actions {
     order: 3;
     margin-left: auto;
+  }
+}
+
+/* Плавная FLIP-анимация при перестановке стрелками и перетаскивании. */
+.editor-group-move,
+.editor-host-move {
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .editor-group-move,
+  .editor-host-move {
+    transition: none;
   }
 }
 </style>
