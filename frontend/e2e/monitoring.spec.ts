@@ -60,6 +60,110 @@ const MOCK_FANS = [
   { index: 6, status: 'not_functioning', status_code: 6 },
 ]
 
+function buildPorts(updatedAt: string) {
+  const seenAt = iso(Date.now() - 24 * 60 * 60 * 1000)
+  const rxMbps = 245 + tick
+  const txMbps = 32 + tick * 0.25
+  return [
+    {
+      id: 1,
+      if_index: 1,
+      name: 'GE1/0/1',
+      description: 'Магистраль к ядру',
+      if_type: 6,
+      admin_status: 'up',
+      oper_status: 'up',
+      speed_mbps: 1000,
+      rx_bps: rxMbps * 1_000_000,
+      tx_bps: txMbps * 1_000_000,
+      rx_bytes_delta: Math.round(rxMbps * 1_000_000 * 3.75) + tick * 3_750_000,
+      tx_bytes_delta: Math.round(txMbps * 1_000_000 * 3.75) + tick * 937_500,
+      rx_utilization_percent: rxMbps / 10,
+      tx_utilization_percent: txMbps / 10,
+      utilization_percent: rxMbps / 10,
+      rx_errors: 0,
+      tx_errors: 4,
+      rx_errors_delta: 0,
+      tx_errors_delta: 1,
+      counter_reset: false,
+      first_seen_at: seenAt,
+      updated_at: updatedAt,
+    },
+    {
+      id: 2,
+      if_index: 2,
+      name: 'GE1/0/2',
+      description: 'Доступ к офису',
+      if_type: 6,
+      admin_status: 'up',
+      oper_status: 'down',
+      speed_mbps: 100,
+      rx_bps: null,
+      tx_bps: null,
+      rx_bytes_delta: null,
+      tx_bytes_delta: null,
+      rx_utilization_percent: null,
+      tx_utilization_percent: null,
+      utilization_percent: null,
+      rx_errors: 0,
+      tx_errors: 0,
+      rx_errors_delta: 0,
+      tx_errors_delta: 0,
+      counter_reset: false,
+      first_seen_at: seenAt,
+      updated_at: updatedAt,
+    },
+    {
+      id: 3,
+      if_index: 3,
+      name: 'GE1/0/3',
+      description: 'Камера наблюдения',
+      if_type: 6,
+      admin_status: 'down',
+      oper_status: 'lower_layer_down',
+      speed_mbps: null,
+      rx_bps: null,
+      tx_bps: null,
+      rx_bytes_delta: null,
+      tx_bytes_delta: null,
+      rx_utilization_percent: null,
+      tx_utilization_percent: null,
+      utilization_percent: null,
+      rx_errors: null,
+      tx_errors: null,
+      rx_errors_delta: null,
+      tx_errors_delta: null,
+      counter_reset: false,
+      first_seen_at: seenAt,
+      updated_at: updatedAt,
+    },
+    {
+      id: 4,
+      if_index: 4,
+      name: 'GE1/0/4',
+      description: 'Резервный линк',
+      if_type: 6,
+      admin_status: 'up',
+      oper_status: 'up',
+      speed_mbps: 10000,
+      rx_bps: 6_500_000_000,
+      tx_bps: 1_200_000_000,
+      rx_bytes_delta: 24_375_000_000,
+      tx_bytes_delta: 4_500_000_000,
+      rx_utilization_percent: 65,
+      tx_utilization_percent: 12,
+      utilization_percent: 65,
+      rx_errors: 155,
+      tx_errors: 0,
+      rx_errors_delta: 2,
+      tx_errors_delta: 0,
+      counter_reset: false,
+      first_seen_at: seenAt,
+      updated_at: updatedAt,
+    },
+  ]
+}
+
 function iso(ms: number): string {
   return new Date(ms).toISOString()
 }
@@ -117,6 +221,25 @@ function buildPayload(rawRange: string) {
     collector: {
       status: isAddressless ? 'not_configured' : isFreshError ? 'error' : 'ok',
       reason: isFreshError ? 'timeout' : null,
+      last_attempt_at: isAddressless ? null : iso(Date.now()),
+      last_success_at: hasData ? last.t : null,
+      interval_seconds: intervalSeconds,
+      stale: !hasData || isStale,
+    },
+    ports: hasData ? buildPorts(last.t) : [],
+    ports_collector: {
+      status: isAddressless
+        ? 'not_configured'
+        : isEmpty
+          ? 'unknown'
+          : isFreshError
+            ? 'error'
+            : 'ok',
+      reason: isAddressless
+        ? 'router_not_configured'
+        : isFreshError
+          ? 'timeout'
+          : null,
       last_attempt_at: isAddressless ? null : iso(Date.now()),
       last_success_at: hasData ? last.t : null,
       interval_seconds: intervalSeconds,

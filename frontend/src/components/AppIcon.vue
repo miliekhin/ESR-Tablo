@@ -55,6 +55,10 @@ withDefaults(
       <rect x="2" y="13" width="20" height="8" rx="2" />
       <path d="M6 7h.01M6 17h.01M10 7h.01M10 17h.01" />
     </template>
+    <template v-else-if="name === 'ethernet'">
+      <rect x="3" y="7" width="18" height="11" rx="2" />
+      <path d="M7 11h10v4H7zM8.5 15v2.5M11.5 15v2.5M14.5 15v2.5M17 15v2.5" />
+    </template>
     <template v-else-if="name === 'tunnel'">
       <circle cx="5" cy="6" r="2" />
       <circle cx="19" cy="18" r="2" />

@@ -136,6 +136,86 @@ export interface CollectorInfo {
   stale: boolean
 }
 
+export type NetworkPortOperStatus =
+  | 'up'
+  | 'down'
+  | 'testing'
+  | 'unknown'
+  | 'dormant'
+  | 'not_present'
+  | 'lower_layer_down'
+  | string
+
+export interface NetworkPortIdentity {
+  id: number
+  if_index: number
+  name: string
+  description: string
+  if_type: number
+}
+
+export interface NetworkPortSnapshot extends NetworkPortIdentity {
+  admin_status: string
+  oper_status: NetworkPortOperStatus
+  speed_mbps: number | null
+  rx_bps: number | null
+  tx_bps: number | null
+  rx_bytes_delta: number | null
+  tx_bytes_delta: number | null
+  rx_utilization_percent: number | null
+  tx_utilization_percent: number | null
+  utilization_percent: number | null
+  rx_errors: number | null
+  tx_errors: number | null
+  rx_errors_delta: number | null
+  tx_errors_delta: number | null
+  counter_reset: boolean
+  first_seen_at: string
+  updated_at: string
+}
+
+export interface NetworkPortsCollectorInfo {
+  status: 'unknown' | 'ok' | 'error' | 'not_configured'
+  reason: string | null
+  last_attempt_at: string | null
+  last_success_at: string | null
+  interval_seconds: number
+  stale: boolean
+}
+
+export interface PortTrafficPoint {
+  t: string
+  rx_bps: number | null
+  tx_bps: number | null
+}
+
+export interface PortTrafficSeriesSummary {
+  min_bps: number | null
+  avg_bps: number | null
+  max_bps: number | null
+}
+
+export interface PortTrafficPayload {
+  port: NetworkPortIdentity | NetworkPortSnapshot
+  range: MetricsRange
+  step_seconds: number
+  from: string
+  to: string
+  generated_at: string
+  points: PortTrafficPoint[]
+  summary: {
+    rx: PortTrafficSeriesSummary
+    tx: PortTrafficSeriesSummary
+    rx_total_bytes: number
+    tx_total_bytes: number
+    rx_errors_delta: number
+    tx_errors_delta: number
+    samples: number
+    counter_resets: number
+  }
+  collector: NetworkPortsCollectorInfo
+}
+
 export interface ResourceMetrics {
   range: MetricsRange
   step_seconds: number
@@ -146,6 +226,8 @@ export interface ResourceMetrics {
   points: MetricPoint[]
   latest: LatestMetric | null
   collector: CollectorInfo
+  ports: NetworkPortSnapshot[]
+  ports_collector: NetworkPortsCollectorInfo
 }
 
 export type HostStatus = 'up' | 'down' | 'unknown' | 'disabled'

@@ -14,6 +14,7 @@ from pysnmp.hlapi.v3arch.asyncio import (
     Udp6TransportTarget,
     UdpTransportTarget,
     UsmUserData,
+    bulk_walk_cmd,
     get_cmd,
     walk_cmd,
 )
@@ -46,6 +47,34 @@ FAN_STATUS_LABELS = {
     5: "not_present",
     6: "not_functioning",
 }
+# IF-MIB: таблица интерфейсов и 64-битные счётчики байтов.
+IF_INDEX_OID = "1.3.6.1.2.1.2.2.1.1"
+IF_DESCR_OID = "1.3.6.1.2.1.2.2.1.2"
+IF_TYPE_OID = "1.3.6.1.2.1.2.2.1.3"
+IF_SPEED_OID = "1.3.6.1.2.1.2.2.1.5"
+IF_ADMIN_STATUS_OID = "1.3.6.1.2.1.2.2.1.7"
+IF_OPER_STATUS_OID = "1.3.6.1.2.1.2.2.1.8"
+IF_IN_ERRORS_OID = "1.3.6.1.2.1.2.2.1.14"
+IF_OUT_ERRORS_OID = "1.3.6.1.2.1.2.2.1.20"
+IF_NAME_OID = "1.3.6.1.2.1.31.1.1.1.1"
+IF_HC_IN_OCTETS_OID = "1.3.6.1.2.1.31.1.1.1.6"
+IF_HC_OUT_OCTETS_OID = "1.3.6.1.2.1.31.1.1.1.10"
+IF_HIGH_SPEED_OID = "1.3.6.1.2.1.31.1.1.1.15"
+IF_ALIAS_OID = "1.3.6.1.2.1.31.1.1.1.18"
+
+# ethernetCsmacd, fastEthernet, fastEthernetFX, gigabitEthernet, tenGigabitEthernet.
+# VLAN, loopback, tunnel и LAG (ieee8023adLag=161) в таблицу физических портов не попадают.
+PHYSICAL_ETHERNET_IF_TYPES = frozenset({6, 62, 69, 117, 118})
+IF_ADMIN_STATUS_LABELS = {"1": "up", "2": "down", "3": "testing"}
+IF_OPER_STATUS_LABELS = {
+    "1": "up",
+    "2": "down",
+    "3": "testing",
+    "4": "unknown",
+    "5": "dormant",
+    "6": "not_present",
+    "7": "lower_layer_down",
+}
 
 # Коллектор работает в фоне и может позволить себе более терпеливую проверку,
 # чем интерактивная проверка доступности SNMP на странице настроек.
@@ -58,6 +87,7 @@ STAGE_CPU = "CPU (cpmCPUTotal1minRev)"
 STAGE_RAM = "RAM (UCD-SNMP-MIB)"
 STAGE_TEMPERATURE = "температура CPU (RADLAN-Physicaldescription-MIB)"
 STAGE_FANS = "вентиляторы (RADLAN-Physicaldescription-MIB)"
+STAGE_INTERFACES = "сетевые порты (IF-MIB)"
 
 
 class SnmpMetricsError(Exception):
@@ -78,6 +108,23 @@ class FanReading:
 
 
 @dataclass(frozen=True)
+class InterfaceReading:
+    """Сырые показания одного Ethernet-интерфейса из IF-MIB."""
+
+    if_index: int
+    name: str
+    description: str
+    if_type: int
+    admin_status: str
+    oper_status: str
+    speed_mbps: int | None = None
+    rx_octets: int | None = None
+    tx_octets: int | None = None
+    rx_errors: int | None = None
+    tx_errors: int | None = None
+
+
+@dataclass(frozen=True)
 class SnmpResourceReading:
     cpu_percent: float
     ram_percent: float
@@ -85,6 +132,8 @@ class SnmpResourceReading:
     ram_total_kb: int
     cpu_temperature_c: float | None = None
     fans: tuple[FanReading, ...] = ()
+    interfaces: tuple[InterfaceReading, ...] = ()
+    interfaces_error: SnmpMetricsError | None = None
 
 
 def _reason_from_error_status(error_status) -> str:
@@ -165,6 +214,8 @@ def _calculate_resources(
     available_kb: int,
     cpu_temperature_c: float | None = None,
     fans: tuple[FanReading, ...] | list[FanReading] = (),
+    interfaces: tuple[InterfaceReading, ...] | list[InterfaceReading] = (),
+    interfaces_error: SnmpMetricsError | None = None,
 ) -> SnmpResourceReading:
     if not cpu_values:
         raise SnmpMetricsError("snmp_error", "Роутер не вернул значения CPU.")
@@ -180,6 +231,8 @@ def _calculate_resources(
         ram_total_kb=total_kb,
         cpu_temperature_c=cpu_temperature_c,
         fans=tuple(fans),
+        interfaces=tuple(interfaces),
+        interfaces_error=interfaces_error,
     )
 
 
@@ -231,6 +284,139 @@ def _parse_fan_status(value) -> tuple[str, int | None]:
     except (TypeError, ValueError):
         return "unknown", None
     return FAN_STATUS_LABELS.get(code, "unknown"), code
+
+
+def _parse_positive_int(value) -> int | None:
+    """SNMP-счётчики приходят строками; отрицательные/нечисловые значения отбрасываем."""
+
+    try:
+        parsed = int(str(value))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def _walk_table(entries, oid: str) -> dict[int, str]:
+    """Преобразует ответ walk в таблицу {ifIndex: значение} по суффиксу OID."""
+
+    prefix = f"{oid}."
+    table: dict[int, str] = {}
+    for var_binds in entries:
+        for oid_value, value in var_binds:
+            oid_text = str(oid_value)
+            if not oid_text.startswith(prefix):
+                continue
+            suffix = oid_text[len(prefix):]
+            if suffix.isdigit():
+                table[int(suffix)] = str(value)
+    return table
+
+
+def _parse_interfaces(columns: dict[str, dict[int, str]]) -> tuple[InterfaceReading, ...]:
+    """Собирает физические интерфейсы, исключая VLAN/loopback/LAG и прочие ifType."""
+
+    descriptions = columns.get("descr", {})
+    names = columns.get("name", {})
+    aliases = columns.get("alias", {})
+    types = columns.get("type", {})
+    admin_statuses = columns.get("admin", {})
+    oper_statuses = columns.get("oper", {})
+    high_speeds = columns.get("high_speed", {})
+    if_speeds = columns.get("speed", {})
+    rx_octets = columns.get("rx_octets", {})
+    tx_octets = columns.get("tx_octets", {})
+    rx_errors = columns.get("rx_errors", {})
+    tx_errors = columns.get("tx_errors", {})
+    candidates = set(types) | set(descriptions) | set(names)
+
+    def status(table: dict[int, str], index: int, labels: dict[str, str]) -> str:
+        code = _parse_positive_int(table.get(index))
+        return labels.get(str(code), "unknown") if code is not None else "unknown"
+
+    interfaces: list[InterfaceReading] = []
+    for index in sorted(candidates):
+        if_type = _parse_positive_int(types.get(index))
+        if if_type is None or if_type not in PHYSICAL_ETHERNET_IF_TYPES:
+            continue
+        descr = descriptions.get(index, "").strip()
+        name = names.get(index, "").strip() or descr or f"ifIndex {index}"
+        description = aliases.get(index, "").strip() or descr
+        high_speed = _parse_positive_int(high_speeds.get(index))
+        if_speed = _parse_positive_int(if_speeds.get(index))
+        speed_mbps: int | None = high_speed if high_speed and high_speed > 0 else None
+        if speed_mbps is None and if_speed and if_speed not in (0, 4_294_967_295):
+            speed_mbps = max(1, round(if_speed / 1_000_000))
+        interfaces.append(
+            InterfaceReading(
+                if_index=index,
+                name=name[:128],
+                description=description[:255],
+                if_type=if_type,
+                admin_status=status(admin_statuses, index, IF_ADMIN_STATUS_LABELS),
+                oper_status=status(oper_statuses, index, IF_OPER_STATUS_LABELS),
+                speed_mbps=speed_mbps,
+                rx_octets=_parse_positive_int(rx_octets.get(index)),
+                tx_octets=_parse_positive_int(tx_octets.get(index)),
+                rx_errors=_parse_positive_int(rx_errors.get(index)),
+                tx_errors=_parse_positive_int(tx_errors.get(index)),
+            )
+        )
+    return tuple(interfaces)
+
+
+async def _walk_interface_column(engine, credentials, target, oid: str) -> dict[int, str]:
+    """Читает один столбец IF-MIB через GETBULK и возвращает значения по ifIndex."""
+
+    entries: list[tuple] = []
+    async for error_indication, error_status, _error_index, var_binds in bulk_walk_cmd(
+        engine,
+        credentials,
+        target,
+        ContextData(),
+        0,
+        25,
+        ObjectType(ObjectIdentity(oid)),
+        lexicographicMode=False,
+        lookupMib=False,
+    ):
+        _raise_for_snmp_error(error_indication, error_status, stage=STAGE_INTERFACES)
+        entries.append(var_binds)
+    return _walk_table(entries, oid)
+
+
+async def _read_network_interfaces(engine, credentials, target) -> tuple[InterfaceReading, ...]:
+    """Читает IF-MIB: статусы, скорости, 64-битные счётчики и ошибки."""
+
+    columns_spec = {
+        "descr": IF_DESCR_OID,
+        "type": IF_TYPE_OID,
+        "admin": IF_ADMIN_STATUS_OID,
+        "oper": IF_OPER_STATUS_OID,
+        "speed": IF_SPEED_OID,
+        "high_speed": IF_HIGH_SPEED_OID,
+        "rx_octets": IF_HC_IN_OCTETS_OID,
+        "tx_octets": IF_HC_OUT_OCTETS_OID,
+        "rx_errors": IF_IN_ERRORS_OID,
+        "tx_errors": IF_OUT_ERRORS_OID,
+    }
+    optional_columns = {
+        "name": IF_NAME_OID,
+        "alias": IF_ALIAS_OID,
+    }
+    columns: dict[str, dict[int, str]] = {}
+    for key, oid in columns_spec.items():
+        columns[key] = await _walk_interface_column(engine, credentials, target, oid)
+    for key, oid in optional_columns.items():
+        try:
+            columns[key] = await _walk_interface_column(engine, credentials, target, oid)
+        except SnmpMetricsError as exc:
+            logger.warning(
+                "Необязательный столбец IF-MIB (%s) недоступен: %s.",
+                key,
+                exc.reason,
+            )
+            columns[key] = {}
+    return _parse_interfaces(columns)
 
 
 async def _read_fan_statuses(engine, credentials, target) -> tuple[FanReading, ...]:
@@ -348,16 +534,43 @@ async def _collect_resources(
         cpu_temperature_c = await _read_cpu_temperature(engine, credentials, target)
         stage["current"] = STAGE_FANS
         fans = await _read_fan_statuses(engine, credentials, target)
+        interfaces: tuple[InterfaceReading, ...] = ()
+        interfaces_error: SnmpMetricsError | None = None
+        stage["current"] = STAGE_INTERFACES
+        try:
+            interfaces = await _read_network_interfaces(engine, credentials, target)
+        except SnmpMetricsError as exc:
+            interfaces_error = exc
+            logger.warning(
+                "Сетевые порты недоступны: %s. Этап: %s.",
+                exc.reason,
+                STAGE_INTERFACES,
+            )
+        except Exception as exc:
+            interfaces_error = SnmpMetricsError(
+                "snmp_error",
+                f"Ошибка чтения сетевых портов. Этап: {STAGE_INTERFACES}.",
+                stage=STAGE_INTERFACES,
+            )
+            logger.warning(
+                "Ошибка чтения сетевых портов (%s).", type(exc).__name__
+            )
         stage["current"] = "расчёт показателей"
         return _calculate_resources(
-            cpu_values, total_kb, available_kb, cpu_temperature_c, fans
+            cpu_values,
+            total_kb,
+            available_kb,
+            cpu_temperature_c,
+            fans,
+            interfaces,
+            interfaces_error,
         )
     finally:
         engine.close_dispatcher()
 
 
 def collect_snmp_metrics(address: str, username: str, password: str) -> SnmpResourceReading:
-    """Читает CPU, RAM и температуру CPU с ESR-3250 через SNMPv3 authPriv."""
+    """Читает CPU, RAM, температуру, вентиляторы и Ethernet-порты ESR-3250 по SNMPv3."""
 
     stage_tracker: dict[str, str] = {"current": STAGE_CONNECTION}
 

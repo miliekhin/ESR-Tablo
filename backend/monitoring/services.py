@@ -11,8 +11,15 @@ from django.utils import timezone
 
 from accounts.models import RouterSettings
 
-from .models import CollectorState, CollectorStatus, MetricSample
-from .snmp_metrics import SnmpMetricsError, collect_snmp_metrics
+from .models import (
+    CollectorState,
+    CollectorStatus,
+    InterfaceCollectorState,
+    MetricSample,
+    NetworkInterface,
+    NetworkInterfaceSample,
+)
+from .snmp_metrics import InterfaceReading, SnmpMetricsError, collect_snmp_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +38,7 @@ AUTHENTICATION_FAILED = "authentication_failed"
 TIMEOUT = "timeout"
 UNREACHABLE = "unreachable"
 SNMP_ERROR = "snmp_error"
+PORTS_STORAGE_ERROR = "ports_storage_error"
 
 
 def _positive_env_int(name: str, default: int, minimum: int) -> int:
@@ -83,6 +91,189 @@ def _save_state(
     return state
 
 
+def _save_interface_state(
+    *,
+    status: str,
+    attempted_at: datetime,
+    address: str,
+    reason: str = "",
+    detail: str = "",
+    success_at: datetime | None = None,
+) -> InterfaceCollectorState:
+    state, _ = InterfaceCollectorState.objects.get_or_create(pk=1)
+    state.status = status
+    state.last_address = address
+    state.last_attempt_at = attempted_at
+    state.last_error_code = reason
+    state.last_error_detail = detail[:500]
+    if success_at is not None:
+        state.last_success_at = success_at
+    state.save()
+    return state
+
+
+def _nonnegative_delta(current: int | None, previous: int | None) -> int | None:
+    if current is None or previous is None or current < previous:
+        return None
+    return current - previous
+
+
+def _utilization_percent(rate_bps: float | None, speed_mbps: int | None) -> Decimal | None:
+    if rate_bps is None or not speed_mbps or speed_mbps <= 0:
+        return None
+    value = max(0.0, min(100.0, rate_bps / (speed_mbps * 1_000_000) * 100))
+    return Decimal(str(round(value, 2))).quantize(Decimal("0.01"))
+
+
+def _interface_sample_values(
+    previous: NetworkInterfaceSample | None,
+    reading: InterfaceReading,
+    recorded_at: datetime,
+) -> dict:
+    """Считает дельты и скорости по двум последовательным опросам.
+
+    Если счётчик уменьшился (перезагрузка или переполнение), это новый baseline:
+    скорость за такой интервал не вычисляется, отрицательных значений не бывает.
+    """
+
+    base = {
+        "admin_status": reading.admin_status,
+        "oper_status": reading.oper_status,
+        "speed_mbps": reading.speed_mbps,
+        "rx_octets": reading.rx_octets,
+        "tx_octets": reading.tx_octets,
+        "rx_errors": reading.rx_errors,
+        "tx_errors": reading.tx_errors,
+        "rx_bytes_delta": None,
+        "tx_bytes_delta": None,
+        "rx_bps": None,
+        "tx_bps": None,
+        "rx_utilization_percent": None,
+        "tx_utilization_percent": None,
+        "utilization_percent": None,
+        "rx_errors_delta": None,
+        "tx_errors_delta": None,
+        "counter_reset": False,
+    }
+    if previous is None:
+        return base
+
+    reset = (
+        reading.rx_octets is not None
+        and previous.rx_octets is not None
+        and reading.rx_octets < previous.rx_octets
+    ) or (
+        reading.tx_octets is not None
+        and previous.tx_octets is not None
+        and reading.tx_octets < previous.tx_octets
+    )
+    if reset:
+        base["counter_reset"] = True
+        return base
+
+    elapsed = (recorded_at - previous.recorded_at).total_seconds()
+    if elapsed <= 0:
+        return base
+
+    rx_delta = _nonnegative_delta(reading.rx_octets, previous.rx_octets)
+    tx_delta = _nonnegative_delta(reading.tx_octets, previous.tx_octets)
+    rx_bps = round(rx_delta * 8 / elapsed, 2) if rx_delta is not None else None
+    tx_bps = round(tx_delta * 8 / elapsed, 2) if tx_delta is not None else None
+    rx_percent = _utilization_percent(rx_bps, reading.speed_mbps)
+    tx_percent = _utilization_percent(tx_bps, reading.speed_mbps)
+    utilization_values = [
+        value for value in (rx_percent, tx_percent) if value is not None
+    ]
+    base.update(
+        {
+            "rx_bytes_delta": rx_delta,
+            "tx_bytes_delta": tx_delta,
+            "rx_bps": rx_bps,
+            "tx_bps": tx_bps,
+            "rx_utilization_percent": rx_percent,
+            "tx_utilization_percent": tx_percent,
+            "utilization_percent": max(utilization_values)
+            if utilization_values
+            else None,
+            "rx_errors_delta": _nonnegative_delta(
+                reading.rx_errors, previous.rx_errors
+            ),
+            "tx_errors_delta": _nonnegative_delta(
+                reading.tx_errors, previous.tx_errors
+            ),
+        }
+    )
+    return base
+
+
+def _save_interface_reading(
+    address: str,
+    recorded_at: datetime,
+    reading,
+) -> int:
+    """Сохраняет снимок портов, не позволяя ошибке портов отменить CPU/RAM-метрику."""
+
+    interfaces_error = reading.interfaces_error
+    if interfaces_error is not None:
+        _save_interface_state(
+            status=CollectorStatus.ERROR,
+            attempted_at=recorded_at,
+            address=address,
+            reason=interfaces_error.reason,
+            detail=interfaces_error.detail,
+        )
+        return 0
+
+    try:
+        with transaction.atomic():
+            for item in reading.interfaces:
+                interface, created = NetworkInterface.objects.get_or_create(
+                    router_address=address,
+                    if_index=item.if_index,
+                    if_name=item.name,
+                    if_type=item.if_type,
+                    defaults={
+                        "if_description": item.description,
+                        "first_seen_at": recorded_at,
+                        "last_seen_at": recorded_at,
+                    },
+                )
+                if not created:
+                    interface.if_description = item.description
+                    interface.last_seen_at = recorded_at
+                    interface.save(
+                        update_fields=["if_description", "last_seen_at"]
+                    )
+                previous = (
+                    NetworkInterfaceSample.objects.filter(interface=interface)
+                    .order_by("-recorded_at")
+                    .first()
+                )
+                values = _interface_sample_values(previous, item, recorded_at)
+                NetworkInterfaceSample.objects.create(
+                    interface=interface,
+                    recorded_at=recorded_at,
+                    **values,
+                )
+            _save_interface_state(
+                status=CollectorStatus.OK,
+                attempted_at=recorded_at,
+                address=address,
+                success_at=recorded_at,
+            )
+        return len(reading.interfaces)
+    except Exception:
+        logger.exception("Не удалось сохранить данные сетевых портов %s.", address)
+        _save_interface_state(
+            status=CollectorStatus.ERROR,
+            attempted_at=recorded_at,
+            address=address,
+            reason=PORTS_STORAGE_ERROR,
+            detail="Не удалось сохранить данные сетевых портов.",
+        )
+        return 0
+
+
 def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
     """Один цикл сбора: настройки → SNMP → MetricSample/CollectorState."""
 
@@ -94,6 +285,13 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
     address = (router.address.strip() if router is not None else "")[:253]
     if not address:
         _save_state(
+            status=CollectorStatus.NOT_CONFIGURED,
+            attempted_at=attempted_at,
+            address="",
+            reason=ROUTER_NOT_CONFIGURED,
+            detail="Адрес роутера не указан.",
+        )
+        _save_interface_state(
             status=CollectorStatus.NOT_CONFIGURED,
             attempted_at=attempted_at,
             address="",
@@ -112,12 +310,26 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             reason=SNMP_NOT_CONFIGURED,
             detail="Логин или пароль SNMP не указаны.",
         )
+        _save_interface_state(
+            status=CollectorStatus.NOT_CONFIGURED,
+            attempted_at=attempted_at,
+            address=address,
+            reason=SNMP_NOT_CONFIGURED,
+            detail="Логин или пароль SNMP не указаны.",
+        )
         return None
 
     try:
         reading = collect_snmp_metrics(address, username, password)
     except SnmpMetricsError as exc:
         _save_state(
+            status=CollectorStatus.ERROR,
+            attempted_at=attempted_at,
+            address=address,
+            reason=exc.reason,
+            detail=exc.detail,
+        )
+        _save_interface_state(
             status=CollectorStatus.ERROR,
             attempted_at=attempted_at,
             address=address,
@@ -134,6 +346,13 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
         return None
     except Exception as exc:  # Защита фонового процесса от неожиданных ошибок.
         _save_state(
+            status=CollectorStatus.ERROR,
+            attempted_at=attempted_at,
+            address=address,
+            reason=SNMP_ERROR,
+            detail="Непредвиденная ошибка сбора.",
+        )
+        _save_interface_state(
             status=CollectorStatus.ERROR,
             attempted_at=attempted_at,
             address=address,
@@ -175,13 +394,17 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             address=address,
             success_at=attempted_at,
         )
+    _save_interface_reading(address, attempted_at, reading)
     return sample
 
 
 def prune_old_samples(now: datetime | None = None) -> int:
     cutoff = (now or timezone.now()) - timedelta(days=get_retention_days())
-    deleted, _ = MetricSample.objects.filter(recorded_at__lt=cutoff).delete()
-    return deleted
+    metric_deleted, _ = MetricSample.objects.filter(recorded_at__lt=cutoff).delete()
+    port_deleted, _ = NetworkInterfaceSample.objects.filter(
+        recorded_at__lt=cutoff
+    ).delete()
+    return metric_deleted + port_deleted
 
 
 def _round_percent(value: Decimal | float | None) -> float | None:
@@ -201,6 +424,245 @@ def _latest_payload(sample: MetricSample | None) -> dict | None:
         "ram_used_kb": sample.ram_used_kb,
         "ram_total_kb": sample.ram_total_kb,
         "fans": sample.fan_statuses or [],
+    }
+
+
+class NetworkInterfaceNotFound(LookupError):
+    """Интерфейс не найден у текущего роутера."""
+
+
+def _port_snapshot_payload(sample: NetworkInterfaceSample) -> dict:
+    interface = sample.interface
+    return {
+        "id": interface.pk,
+        "if_index": interface.if_index,
+        "name": interface.if_name,
+        "description": interface.if_description,
+        "if_type": interface.if_type,
+        "admin_status": sample.admin_status,
+        "oper_status": sample.oper_status,
+        "speed_mbps": sample.speed_mbps,
+        "rx_bps": round(sample.rx_bps, 2) if sample.rx_bps is not None else None,
+        "tx_bps": round(sample.tx_bps, 2) if sample.tx_bps is not None else None,
+        "rx_bytes_delta": sample.rx_bytes_delta,
+        "tx_bytes_delta": sample.tx_bytes_delta,
+        "rx_utilization_percent": round(float(sample.rx_utilization_percent), 2)
+        if sample.rx_utilization_percent is not None
+        else None,
+        "tx_utilization_percent": round(float(sample.tx_utilization_percent), 2)
+        if sample.tx_utilization_percent is not None
+        else None,
+        "utilization_percent": round(float(sample.utilization_percent), 2)
+        if sample.utilization_percent is not None
+        else None,
+        "rx_errors": sample.rx_errors,
+        "tx_errors": sample.tx_errors,
+        "rx_errors_delta": sample.rx_errors_delta,
+        "tx_errors_delta": sample.tx_errors_delta,
+        "counter_reset": sample.counter_reset,
+        "first_seen_at": iso_utc(interface.first_seen_at),
+        "updated_at": iso_utc(sample.recorded_at),
+    }
+
+
+def _latest_port_samples(
+    address: str, now: datetime
+) -> tuple[list[dict], datetime | None]:
+    if not address:
+        return [], None
+    latest_sample = (
+        NetworkInterfaceSample.objects.filter(
+            interface__router_address=address, recorded_at__lte=now
+        )
+        .only("recorded_at")
+        .order_by("-recorded_at")
+        .first()
+    )
+    if latest_sample is None:
+        return [], None
+    samples = (
+        NetworkInterfaceSample.objects.filter(
+            interface__router_address=address,
+            recorded_at=latest_sample.recorded_at,
+        )
+        .select_related("interface")
+        .order_by("interface__if_index", "interface__pk")
+    )
+    return [_port_snapshot_payload(sample) for sample in samples], latest_sample.recorded_at
+
+
+def _interface_collector_payload(
+    address: str, now: datetime, latest_at: datetime | None
+) -> dict:
+    state = InterfaceCollectorState.objects.filter(pk=1).first()
+    state_matches = state is not None and state.last_address == address
+    status = state.status if state_matches else CollectorStatus.UNKNOWN
+    reason = (
+        state.last_error_code
+        if state_matches
+        and state is not None
+        and state.status != CollectorStatus.OK
+        and state.last_error_code
+        else None
+    )
+    stale = latest_at is None or (
+        now - latest_at
+    ).total_seconds() > get_stale_after_seconds()
+    return {
+        "status": status,
+        "reason": reason,
+        "last_attempt_at": iso_utc(state.last_attempt_at)
+        if state_matches and state and state.last_attempt_at
+        else None,
+        "last_success_at": iso_utc(state.last_success_at)
+        if state_matches and state and state.last_success_at
+        else None,
+        "interval_seconds": get_poll_interval_seconds(),
+        "stale": stale,
+    }
+
+
+def build_ports_payload(now: datetime | None = None) -> dict:
+    """Последний снимок физических Ethernet-портов текущего роутера."""
+
+    now = now or timezone.now()
+    if timezone.is_naive(now):
+        now = timezone.make_aware(now, UTC)
+    now_utc = now.astimezone(UTC)
+    address = _current_router_address()
+    ports, latest_at = _latest_port_samples(address, now_utc)
+    return {
+        "router_address": address,
+        "generated_at": iso_utc(now_utc),
+        "ports": ports,
+        "collector": _interface_collector_payload(address, now_utc, latest_at),
+    }
+
+
+def _series_summary(values: list[float]) -> dict:
+    if not values:
+        return {"min_bps": None, "avg_bps": None, "max_bps": None}
+    return {
+        "min_bps": round(min(values), 2),
+        "avg_bps": round(sum(values) / len(values), 2),
+        "max_bps": round(max(values), 2),
+    }
+
+
+def build_port_traffic_payload(
+    interface_id: int, range_key: str, now: datetime | None = None
+) -> dict:
+    """История RX/TX-скоростей одного порта, выровненная по бакетам периода."""
+
+    if range_key not in RANGE_OPTIONS:
+        raise ValueError(f"Неизвестный период: {range_key}")
+    now = now or timezone.now()
+    if timezone.is_naive(now):
+        now = timezone.make_aware(now, UTC)
+    now_utc = now.astimezone(UTC)
+    address = _current_router_address()
+    interface = (
+        NetworkInterface.objects.filter(pk=interface_id, router_address=address).first()
+        if address
+        else None
+    )
+    if interface is None:
+        raise NetworkInterfaceNotFound("Сетевой порт не найден.")
+
+    range_seconds, step_seconds = RANGE_OPTIONS[range_key]
+    start_ts = math.floor((now_utc.timestamp() - range_seconds) / step_seconds) * step_seconds
+    end_ts = math.floor(now_utc.timestamp() / step_seconds) * step_seconds
+    window_start = datetime.fromtimestamp(start_ts, tz=UTC)
+    samples = list(
+        NetworkInterfaceSample.objects.filter(
+            interface=interface,
+            recorded_at__gte=window_start,
+            recorded_at__lte=now_utc,
+        ).order_by("recorded_at")
+    )
+
+    buckets: dict[int, dict[str, float | int]] = {}
+    for sample in samples:
+        bucket_ts = math.floor(sample.recorded_at.timestamp() / step_seconds) * step_seconds
+        bucket = buckets.setdefault(
+            bucket_ts,
+            {"rx_sum": 0.0, "rx_count": 0, "tx_sum": 0.0, "tx_count": 0},
+        )
+        if sample.rx_bps is not None:
+            bucket["rx_sum"] += sample.rx_bps
+            bucket["rx_count"] += 1
+        if sample.tx_bps is not None:
+            bucket["tx_sum"] += sample.tx_bps
+            bucket["tx_count"] += 1
+
+    points: list[dict] = []
+    for ts in range(start_ts, end_ts + step_seconds, step_seconds):
+        bucket = buckets.get(ts)
+        points.append(
+            {
+                "t": iso_utc(datetime.fromtimestamp(ts, tz=UTC)),
+                "rx_bps": round(bucket["rx_sum"] / bucket["rx_count"], 2)
+                if bucket and bucket["rx_count"]
+                else None,
+                "tx_bps": round(bucket["tx_sum"] / bucket["tx_count"], 2)
+                if bucket and bucket["tx_count"]
+                else None,
+            }
+        )
+
+    rx_values = [sample.rx_bps for sample in samples if sample.rx_bps is not None]
+    tx_values = [sample.tx_bps for sample in samples if sample.tx_bps is not None]
+    latest = (
+        NetworkInterfaceSample.objects.filter(
+            interface=interface, recorded_at__lte=now_utc
+        )
+        .order_by("-recorded_at")
+        .first()
+    )
+    latest_at = latest.recorded_at if latest is not None else None
+    return {
+        "port": _port_snapshot_payload(latest)
+        if latest is not None
+        else {
+            "id": interface.pk,
+            "if_index": interface.if_index,
+            "name": interface.if_name,
+            "description": interface.if_description,
+            "if_type": interface.if_type,
+        },
+        "range": range_key,
+        "step_seconds": step_seconds,
+        "from": iso_utc(datetime.fromtimestamp(start_ts, tz=UTC)),
+        "to": iso_utc(datetime.fromtimestamp(end_ts, tz=UTC)),
+        "generated_at": iso_utc(now_utc),
+        "points": points,
+        "summary": {
+            "rx": _series_summary(rx_values),
+            "tx": _series_summary(tx_values),
+            "rx_total_bytes": sum(
+                sample.rx_bytes_delta
+                for sample in samples
+                if sample.rx_bytes_delta is not None
+            ),
+            "tx_total_bytes": sum(
+                sample.tx_bytes_delta
+                for sample in samples
+                if sample.tx_bytes_delta is not None
+            ),
+            "rx_errors_delta": sum(
+                sample.rx_errors_delta
+                for sample in samples
+                if sample.rx_errors_delta is not None
+            ),
+            "tx_errors_delta": sum(
+                sample.tx_errors_delta
+                for sample in samples
+                if sample.tx_errors_delta is not None
+            ),
+            "samples": len(samples),
+            "counter_resets": sum(1 for sample in samples if sample.counter_reset),
+        },
+        "collector": _interface_collector_payload(address, now_utc, latest_at),
     }
 
 
@@ -287,6 +749,7 @@ def build_metrics_payload(range_key: str, now: datetime | None = None) -> dict:
         and state.last_error_code
         else None
     )
+    ports_payload = build_ports_payload(now=now_utc)
     return {
         "range": range_key,
         "step_seconds": step_seconds,
@@ -296,6 +759,8 @@ def build_metrics_payload(range_key: str, now: datetime | None = None) -> dict:
         "router_address": address,
         "points": points,
         "latest": _latest_payload(latest),
+        "ports": ports_payload["ports"],
+        "ports_collector": ports_payload["collector"],
         "collector": {
             "status": collector_status,
             "reason": collector_reason,

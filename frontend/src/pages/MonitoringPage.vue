@@ -5,6 +5,7 @@ import { RouterLink } from 'vue-router'
 import { apiRequest, errorMessage } from '../api/http'
 import AppIcon from '../components/AppIcon.vue'
 import FanStatusPanel from '../components/FanStatusPanel.vue'
+import NetworkPortsPanel from '../components/NetworkPortsPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ResourceChartCard from '../components/ResourceChartCard.vue'
 import { useAuthStore } from '../stores/auth'
@@ -21,6 +22,7 @@ const range = ref<MetricsRange>('1h')
 const data = ref<ResourceMetrics | null>(null)
 const error = ref('')
 const activeRequest = ref<LoadingKind | null>(null)
+const refreshVersion = ref(0)
 
 let mounted = false
 let pollTimer: number | undefined
@@ -183,6 +185,7 @@ async function loadMetrics(kind: LoadingKind): Promise<void> {
     data.value = payload
     range.value = payload.range
     error.value = ''
+    refreshVersion.value += 1
     errorToasts.resolve('metrics')
   } catch (caught) {
     if (!mounted || seq !== requestSeq || nextController.signal.aborted) return
@@ -417,6 +420,16 @@ onBeforeUnmount(() => {
           </p>
         </section>
       </div>
+
+      <NetworkPortsPanel
+        v-if="data.router_address && (hasAnyData || data.ports.length > 0)"
+        :ports="data.ports"
+        :collector="data.ports_collector"
+        :router-address="data.router_address"
+        :loading="loading"
+        :refresh-token="refreshVersion"
+        @retry="refreshNow"
+      />
     </template>
   </div>
 </template>

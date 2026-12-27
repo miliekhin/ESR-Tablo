@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -8,7 +8,13 @@ from rest_framework.views import APIView
 from accounts.principals import Principal
 from accounts.sections import SECTION_MONITORING
 
-from .services import DEFAULT_RANGE, RANGE_OPTIONS, build_metrics_payload
+from .services import (
+    DEFAULT_RANGE,
+    RANGE_OPTIONS,
+    NetworkInterfaceNotFound,
+    build_metrics_payload,
+    build_port_traffic_payload,
+)
 
 
 class CanViewMonitoring(BasePermission):
@@ -19,23 +25,44 @@ class CanViewMonitoring(BasePermission):
         return isinstance(principal, Principal) and principal.can_access(SECTION_MONITORING)
 
 
+def _validated_range(request) -> str:
+    range_key = (request.query_params.get("range") or DEFAULT_RANGE).strip()
+    if range_key not in RANGE_OPTIONS:
+        raise ValidationError(
+            {
+                "range": [
+                    "Неизвестный период. Допустимые значения: "
+                    + ", ".join(RANGE_OPTIONS)
+                    + "."
+                ]
+            }
+        )
+    return range_key
+
+
 class MonitoringMetricsView(APIView):
-    """История CPU/RAM для раздела «Мониторинг»."""
+    """История CPU/RAM и последний снимок Ethernet-портов для «Мониторинга»."""
 
     permission_classes = [CanViewMonitoring]
 
     def get(self, request):
-        range_key = (request.query_params.get("range") or DEFAULT_RANGE).strip()
-        if range_key not in RANGE_OPTIONS:
-            raise ValidationError(
-                {
-                    "range": [
-                        "Неизвестный период. Допустимые значения: "
-                        + ", ".join(RANGE_OPTIONS)
-                        + "."
-                    ]
-                }
-            )
+        range_key = _validated_range(request)
         response = Response(build_metrics_payload(range_key))
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class MonitoringPortTrafficView(APIView):
+    """История входящего и исходящего трафика одного интерфейса."""
+
+    permission_classes = [CanViewMonitoring]
+
+    def get(self, request, interface_id: int):
+        range_key = _validated_range(request)
+        try:
+            payload = build_port_traffic_payload(interface_id, range_key)
+        except NetworkInterfaceNotFound as exc:
+            raise NotFound("Сетевой порт не найден.") from exc
+        response = Response(payload)
         response["Cache-Control"] = "no-store"
         return response

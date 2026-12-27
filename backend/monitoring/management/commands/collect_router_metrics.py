@@ -20,7 +20,7 @@ from monitoring.services import (
 class Command(BaseCommand):
     help = (
         "Периодически собирает загрузку CPU и RAM, температуру CPU роутера по SNMP "
-        "и сохраняет измерения в PostgreSQL."
+        "и трафик Ethernet-портов, сохраняя измерения в PostgreSQL."
     )
 
     def add_arguments(self, parser) -> None:
