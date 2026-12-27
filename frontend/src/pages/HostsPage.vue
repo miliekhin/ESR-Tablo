@@ -736,7 +736,6 @@ onBeforeUnmount(() => {
                           :class="{ 'is-expanded': expandedHostId === host.id }"
                           :data-host-id="host.id"
                           :data-host-status="host.status"
-                          @click="toggleHost(host.id)"
                         >
                           <td>
                             <div class="host-identity" :title="statusLabel(host.status)">
@@ -810,7 +809,6 @@ onBeforeUnmount(() => {
                       :class="{ 'is-expanded': expandedHostId === host.id }"
                       :data-host-id="host.id"
                       :data-host-status="host.status"
-                      @click="toggleHost(host.id)"
                     >
                       <header class="host-card-header">
                         <div class="host-identity">
@@ -1178,14 +1176,6 @@ onBeforeUnmount(() => {
 
 .hosts-table tbody tr:hover {
   background: var(--surface-hover);
-}
-
-.hosts-table tbody tr.host-row {
-  cursor: pointer;
-}
-
-.hosts-table tbody tr.host-row[data-host-status='disabled'] {
-  cursor: default;
 }
 
 .hosts-table tbody tr.host-row.is-expanded,
@@ -1707,12 +1697,7 @@ onBeforeUnmount(() => {
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--surface-2);
-    cursor: pointer;
     transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
-  }
-
-  .host-card[data-host-status='disabled'] {
-    cursor: default;
   }
 
   .host-card.is-expanded {

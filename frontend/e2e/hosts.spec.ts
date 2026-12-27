@@ -560,8 +560,14 @@ test.describe('Хосты — доступность по IP SLA', () => {
 
     await screenshot(page, 'hosts-desktop')
 
-    await row.locator('.host-name').click()
     const panel = page.locator('#host-latency-101')
+    await row.locator('.host-name').click()
+    await expect(panel).toHaveCount(0)
+    await expect(expandButton).toHaveAttribute('aria-expanded', 'false')
+    await row.locator('.host-ip').click()
+    await expect(panel).toHaveCount(0)
+    await expect(expandButton).toHaveAttribute('aria-expanded', 'false')
+    await expandButton.click()
     await expect(panel).toBeVisible()
     await expect(expandButton).toHaveAttribute('aria-expanded', 'true')
     await expect(panel.getByRole('heading', { name: 'Задержка ответов' })).toBeVisible()
@@ -1318,7 +1324,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     mode = 'multi'
     await goToHosts(page)
     const initiallyMonitored = page.locator('.host-row[data-host-id="102"]')
-    await initiallyMonitored.click()
+    await initiallyMonitored.locator('.expand-button').click()
     await expect(page.locator('#host-latency-102')).toBeVisible()
     await page.getByRole('button', { name: 'Изменить', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Редактор групп' })
@@ -1459,8 +1465,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     expect(overflow).toBeLessThanOrEqual(0)
     await screenshot(page, 'hosts-mobile')
 
-    await card.getByRole('heading', { name: 'Ростов' }).click()
     const panel = page.locator('#host-latency-101')
+    await card.getByRole('heading', { name: 'Ростов' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect(cardButton).toHaveAttribute('aria-expanded', 'false')
+    await cardButton.click()
     await expect(panel).toBeVisible()
     await expect(cardButton).toHaveAttribute('aria-expanded', 'true')
     await expect(panel.locator('canvas')).toBeVisible()
