@@ -28,6 +28,12 @@ function closePanel(): void {
   toast.closePanel()
 }
 
+async function clearNotifications(): Promise<void> {
+  toast.clearAll()
+  await nextTick()
+  panel.value?.focus()
+}
+
 function onPanelKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
     event.preventDefault()
@@ -161,6 +167,19 @@ onBeforeUnmount(() => {
               Здесь появятся события системы Табло.
             </p>
           </div>
+
+          <footer class="notifications-foot">
+            <button
+              type="button"
+              class="notifications-clear"
+              :disabled="toast.totalCount === 0"
+              title="Очистить все сообщения"
+              @click="clearNotifications"
+            >
+              <AppIcon name="trash" :size="16" />
+              Очистить
+            </button>
+          </footer>
         </aside>
       </div>
     </Transition>
@@ -266,7 +285,8 @@ onBeforeUnmount(() => {
 
 .notifications-close:focus-visible,
 .notice-card-open:focus-visible,
-.notice-card-close:focus-visible {
+.notice-card-close:focus-visible,
+.notifications-clear:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -423,6 +443,46 @@ onBeforeUnmount(() => {
   line-height: 1.55;
 }
 
+.notifications-foot {
+  flex: none;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.notifications-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  transition:
+    border-color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.notifications-clear:hover:not(:disabled) {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.notifications-clear:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .notifications-enter-active,
 .notifications-leave-active {
   transition: opacity 220ms var(--ease);
@@ -507,6 +567,11 @@ onBeforeUnmount(() => {
     padding-left: 12px;
   }
 
+  .notifications-foot {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+
   .notice-detail {
     padding: 18px 20px 22px;
   }
@@ -518,7 +583,8 @@ onBeforeUnmount(() => {
   .notifications-leave-active,
   .notice-card,
   .notice-card-close,
-  .notifications-close {
+  .notifications-close,
+  .notifications-clear {
     transition: none;
   }
 }

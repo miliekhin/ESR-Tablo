@@ -230,4 +230,72 @@ test.describe('Центр уведомлений', () => {
     await page.keyboard.press('Escape')
     await expect(overlays).toHaveCount(0)
   })
+
+  test('кнопка Очистить внизу панели удаляет историю и активные уведомления', async ({ page }) => {
+    const trigger = page.locator('.notifications-trigger')
+    const panel = page.locator('#notifications-panel')
+    const clearButton = panel.getByRole('button', { name: 'Очистить', exact: true })
+
+    await trigger.click()
+    await expect(panel).toBeVisible()
+    await expect(clearButton).toBeVisible()
+    await expect(clearButton).toBeDisabled()
+    const emptyLayout = await panel.evaluate((element) => {
+      const panelRect = element.getBoundingClientRect()
+      const footer = element.querySelector('.notifications-foot')?.getBoundingClientRect()
+      return {
+        isLast: element.lastElementChild?.classList.contains('notifications-foot') ?? false,
+        bottomGap: footer ? Math.abs(panelRect.bottom - footer.bottom) : null,
+      }
+    })
+    expect(emptyLayout.isLast).toBe(true)
+    expect(emptyLayout.bottomGap).not.toBeNull()
+    expect(emptyLayout.bottomGap ?? 99).toBeLessThan(1)
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+
+    await notify(page, 'info', 'Информация до очистки')
+    await notify(page, 'warning', 'Предупреждение до очистки')
+    await notify(page, 'error', 'Ошибка до очистки')
+    await expect(page.locator('.toast-region .toast')).toHaveCount(3)
+
+    await trigger.click()
+    await expect(panel).toBeVisible()
+    await expect(panel.locator('.notice-card')).toHaveCount(3)
+    await expect(clearButton).toBeEnabled()
+    // Пока открыта панель, тосты не дублируются поверх неё и не перекрывают кнопку.
+    await expect(page.locator('.toast-region')).toHaveCount(0)
+
+    await clearButton.click()
+    await expect(panel).toBeVisible()
+    await expect(panel.locator('.notice-card')).toHaveCount(0)
+    await expect(panel.locator('.notifications-empty')).toBeVisible()
+    await expect(clearButton).toBeDisabled()
+    await expect(panel).toBeFocused()
+    await expect(page.locator('.toast-region')).toHaveCount(0)
+
+    const clearedLayout = await panel.evaluate((element) => {
+      const panelRect = element.getBoundingClientRect()
+      const footer = element.querySelector('.notifications-foot')?.getBoundingClientRect()
+      return footer ? Math.abs(panelRect.bottom - footer.bottom) : null
+    })
+    expect(clearedLayout).not.toBeNull()
+    expect(clearedLayout ?? 99).toBeLessThan(1)
+
+    await page.reload()
+    await expect(page.locator('#notifications-panel')).toHaveCount(0)
+    await trigger.click()
+    const reloadedPanel = page.locator('#notifications-panel')
+    await expect(reloadedPanel.locator('.notifications-empty')).toBeVisible()
+    await expect(reloadedPanel.locator('.notice-card')).toHaveCount(0)
+    await expect(
+      reloadedPanel.getByRole('button', { name: 'Очистить', exact: true }),
+    ).toBeDisabled()
+
+    await notify(page, 'info', 'Сообщение после очистки')
+    await expect(reloadedPanel.locator('.notice-card')).toHaveCount(1)
+    await expect(
+      reloadedPanel.getByRole('button', { name: 'Очистить', exact: true }),
+    ).toBeEnabled()
+  })
 })

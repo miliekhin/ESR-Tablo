@@ -15,7 +15,12 @@ function releaseFocus(event: FocusEvent, id: number): void {
 
 <template>
   <Teleport to="body">
-    <div class="toast-region" aria-live="polite" aria-label="Уведомления">
+    <div
+      v-if="!toast.panelOpen"
+      class="toast-region"
+      aria-live="polite"
+      aria-label="Уведомления"
+    >
       <TransitionGroup name="toast">
         <div
           v-for="item in toast.items"

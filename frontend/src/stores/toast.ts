@@ -213,6 +213,17 @@ export const useToastStore = defineStore('toast', () => {
     persist()
   }
 
+  function clearAll(): void {
+    for (const timer of timers.values()) window.clearTimeout(timer)
+    timers.clear()
+    deadlines.clear()
+    paused.clear()
+    items.value = []
+    history.value = []
+    detailId.value = null
+    persist()
+  }
+
   function setOwner(id: string | null): void {
     for (const timer of timers.values()) window.clearTimeout(timer)
     timers.clear()
@@ -247,6 +258,7 @@ export const useToastStore = defineStore('toast', () => {
     openDetail,
     closeDetail,
     removeNotice,
+    clearAll,
     setOwner,
   }
 })
