@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { apiRequest, errorMessage, fieldErrors } from '../api/http'
@@ -58,6 +58,7 @@ const reasonMessages: Record<string, string> = {
 const sortedPorts = computed(() =>
   [...props.ports].sort((left, right) => left.if_index - right.if_index || left.id - right.id),
 )
+const portsById = computed(() => new Map(sortedPorts.value.map((port) => [port.id, port])))
 const disconnectedPortsCount = computed(
   () => sortedPorts.value.filter(isPortWithoutLink).length,
 )
@@ -231,6 +232,126 @@ function descriptionEditId(portId: number): string {
   return `port-description-edit-${portId}`
 }
 
+interface PortCellTooltip {
+  text: string
+  left: number
+  top: number
+}
+
+const portTooltip = ref<PortCellTooltip | null>(null)
+const portTooltipEl = ref<HTMLElement | null>(null)
+let portTooltipCell: HTMLElement | null = null
+
+function hidePortTooltip(): void {
+  portTooltipCell = null
+  portTooltip.value = null
+}
+
+function isPortCellTruncated(cell: HTMLElement): boolean {
+  if (cell.querySelector('input, textarea, select')) return false
+
+  for (const element of cell.querySelectorAll<HTMLElement>('*')) {
+    const style = window.getComputedStyle(element)
+    if (style.display === 'none' || style.visibility === 'hidden') continue
+
+    const clipsText =
+      style.overflowX === 'hidden' ||
+      style.overflowX === 'clip' ||
+      style.textOverflow === 'ellipsis'
+    if (clipsText && element.scrollWidth > element.clientWidth + 1) return true
+    if (
+      !clipsText &&
+      style.whiteSpace === 'nowrap' &&
+      element.getBoundingClientRect().width > cell.clientWidth + 1
+    ) {
+      return true
+    }
+
+    if (element.matches('.port-status') && element.getBoundingClientRect().width > cell.clientWidth + 1) {
+      return true
+    }
+  }
+
+  return false
+}
+
+function portCellTooltipText(cell: HTMLElement, port: NetworkPortSnapshot): string {
+  const text = cell.innerText
+    .replace(/\u00a0/g, ' ')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join('\n')
+
+  if (!cell.classList.contains('port-volume')) return text
+  const deltaErrors = formatDeltaErrors(port)
+  return deltaErrors ? `${text}\n${deltaErrors}` : text
+}
+
+function positionPortTooltip(event: PointerEvent): void {
+  if (!portTooltip.value) return
+
+  const width = portTooltipEl.value?.offsetWidth ?? 0
+  const height = portTooltipEl.value?.offsetHeight ?? 0
+  const gap = 16
+  const margin = 12
+  let left = event.clientX + gap
+  if (left + width > window.innerWidth - margin) left = event.clientX - width - gap
+  let top = event.clientY + gap + 2
+  if (top + height > window.innerHeight - margin) top = event.clientY - height - gap
+
+  portTooltip.value.left = Math.min(Math.max(margin, left), Math.max(margin, window.innerWidth - width - margin))
+  portTooltip.value.top = Math.min(Math.max(margin, top), Math.max(margin, window.innerHeight - height - margin))
+}
+
+function handlePortsPointerMove(event: PointerEvent): void {
+  if (event.pointerType === 'touch' || event.buttons !== 0) {
+    hidePortTooltip()
+    return
+  }
+
+  const target = event.target instanceof Element ? event.target : null
+  const cell = target?.closest<HTMLElement>('.port-cell')
+  if (!cell || cell.closest('.port-description-editor')) {
+    hidePortTooltip()
+    return
+  }
+
+  const row = cell.closest<HTMLElement>('.port-row')
+  const port = row?.dataset.portId ? portsById.value.get(Number(row.dataset.portId)) : undefined
+  if (!port || !isPortCellTruncated(cell)) {
+    hidePortTooltip()
+    return
+  }
+
+  const text = portCellTooltipText(cell, port)
+  if (!text) {
+    hidePortTooltip()
+    return
+  }
+
+  if (portTooltipCell === cell) {
+    positionPortTooltip(event)
+    return
+  }
+
+  portTooltipCell = cell
+  portTooltip.value = { text, left: event.clientX + 16, top: event.clientY + 18 }
+  void nextTick(() => {
+    if (portTooltipCell === cell) positionPortTooltip(event)
+  })
+}
+
+onMounted(() => {
+  window.addEventListener('resize', hidePortTooltip)
+  window.addEventListener('scroll', hidePortTooltip, true)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', hidePortTooltip)
+  window.removeEventListener('scroll', hidePortTooltip, true)
+})
+
 function resetDescriptionEditor(): void {
   editingPortId.value = null
   descriptionDraft.value = ''
@@ -308,6 +429,7 @@ function utilizationClass(port: NetworkPortSnapshot): 'is-high' | '' {
 watch(
   visiblePorts,
   (nextPorts) => {
+    hidePortTooltip()
     if (
       expandedPortId.value !== null &&
       !nextPorts.some((port) => port.id === expandedPortId.value)
@@ -429,6 +551,9 @@ watch(
       :class="{ 'is-refreshing': loading }"
       role="table"
       aria-label="Сетевые порты роутера"
+      @pointermove="handlePortsPointerMove"
+      @pointerleave="hidePortTooltip"
+      @pointerdown="hidePortTooltip"
     >
       <div class="ports-table-head" role="row">
         <span role="columnheader">Порт</span>
@@ -449,7 +574,7 @@ watch(
           :class="{ 'is-open': isExpanded(port.id) }"
           role="rowgroup"
         >
-          <div class="port-row" role="row">
+          <div class="port-row" role="row" :data-port-id="port.id">
             <div class="port-cell port-identity" role="cell">
               <span class="port-row-icon" aria-hidden="true">
                 <AppIcon name="ethernet" :size="18" />
@@ -526,7 +651,6 @@ watch(
                 class="port-description-edit"
                 :class="{ 'is-empty': !portCustomDescription(port) }"
                 :aria-label="`Редактировать описание порта ${portDisplayName(port)}`"
-                :title="portCustomDescription(port) || 'Добавить описание порта'"
                 @click="startDescriptionEdit(port)"
               >
                 <span class="port-description-value">
@@ -538,7 +662,6 @@ watch(
                 v-else
                 class="port-description-value"
                 :class="{ 'is-empty': !portCustomDescription(port) }"
-                :title="portCustomDescription(port) || undefined"
               >
                 {{ portCustomDescription(port) || '—' }}
               </span>
@@ -591,7 +714,6 @@ watch(
               <span
                 class="port-errors"
                 :class="{ 'has-errors': totalErrors(port) > 0 }"
-                :title="formatDeltaErrors(port) || undefined"
               >
                 Ошибки RX/TX: {{ formatCount(port.rx_errors) }} /
                 {{ formatCount(port.tx_errors) }}
@@ -617,6 +739,18 @@ watch(
         </div>
       </div>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="portTooltip"
+        ref="portTooltipEl"
+        class="port-cell-tooltip"
+        role="tooltip"
+        :style="{ left: `${portTooltip.left}px`, top: `${portTooltip.top}px` }"
+      >
+        {{ portTooltip.text }}
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -880,9 +1014,7 @@ watch(
 }
 
 .ports-table {
-  --ports-columns:
-    minmax(95px, 0.8fr) minmax(140px, 1fr) 88px 64px minmax(90px, 0.7fr)
-    minmax(105px, 0.8fr) minmax(175px, 1.3fr) 34px;
+  --ports-columns: minmax(95px, 1fr) minmax(140px, 1fr) 88px 72px minmax(90px, .4fr) minmax(105px, 0fr) minmax(175px, 0fr) 34px;
 
   margin-top: 14px;
   overflow: hidden;
@@ -1357,6 +1489,24 @@ watch(
 .port-detail {
   padding: 0 12px 12px;
   background: var(--surface-2);
+}
+
+.port-cell-tooltip {
+  position: fixed;
+  z-index: 5000;
+  max-width: min(360px, calc(100vw - 24px));
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--text);
+  box-shadow: 0 10px 28px rgb(15 23 42 / 0.22);
+  color: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  white-space: pre-line;
 }
 
 @media (max-width: 1320px) {

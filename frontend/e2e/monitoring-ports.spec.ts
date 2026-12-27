@@ -25,6 +25,7 @@ let allPortsWithoutLink = false
 let tick = 0
 let metricsRequests = 0
 let trafficRequests: Array<{ portId: number; range: string }> = []
+let portNames: Record<number, string> = {}
 let portDescriptions: Record<number, string> = {}
 let descriptionRequests: Array<{ portId: number; body: Record<string, unknown> }> = []
 let failDescriptionPatch = false
@@ -41,7 +42,7 @@ function buildPorts(updatedAt: string) {
     {
       id: 1,
       if_index: 1,
-      name: 'GE1/0/1',
+      name: portNames[1] ?? 'GE1/0/1',
       description: 'Магистраль к ядру',
       custom_description: portDescriptions[1] ?? '',
       if_type: 6,
@@ -66,7 +67,7 @@ function buildPorts(updatedAt: string) {
     {
       id: 2,
       if_index: 2,
-      name: 'GE1/0/2',
+      name: portNames[2] ?? 'GE1/0/2',
       description: 'Доступ к офису',
       custom_description: portDescriptions[2] ?? '',
       if_type: 6,
@@ -91,7 +92,7 @@ function buildPorts(updatedAt: string) {
     {
       id: 3,
       if_index: 3,
-      name: 'GE1/0/3',
+      name: portNames[3] ?? 'GE1/0/3',
       description: 'Камера наблюдения',
       custom_description: portDescriptions[3] ?? '',
       if_type: 6,
@@ -116,7 +117,7 @@ function buildPorts(updatedAt: string) {
     {
       id: 4,
       if_index: 4,
-      name: 'GE1/0/4',
+      name: portNames[4] ?? 'GE1/0/4',
       description: 'Резервный линк',
       custom_description: portDescriptions[4] ?? '',
       if_type: 6,
@@ -384,6 +385,7 @@ test.describe('Мониторинг сетевых портов', () => {
     tick = 0
     metricsRequests = 0
     trafficRequests = []
+    portNames = {}
     portDescriptions = {
       1: 'Магистраль к ядру',
       2: 'Доступ к офису',
@@ -658,6 +660,72 @@ test.describe('Мониторинг сетевых портов', () => {
     await checkbox.check()
     await expect(section.locator('.port-item')).toHaveCount(4)
     await expect(section.locator('.port-item').first().locator('.traffic-panel')).toHaveCount(0)
+  })
+
+  test('показывает подсказку у курсора у обрезанных ячеек и применяет новые ширины колонок', async ({ page }) => {
+    const longName = 'gigabitEthernet 1/0/1 — магистральный uplink к ядру сети'
+    const longDescription =
+      'Магистральный канал связи с центральным офисом и резервным ЦОД, обслуживает корпоративные сервисы и видеонаблюдение'
+    portNames = { 1: longName }
+    portDescriptions[1] = longDescription
+
+    await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
+    const section = page.locator('.ports-section')
+    const table = section.locator('.ports-table')
+    const columns = await table.evaluate((element) =>
+      getComputedStyle(element).getPropertyValue('--ports-columns').replace(/\s+/g, ' ').trim(),
+    )
+    expect(columns).toBe(
+      'minmax(95px, 1fr) minmax(140px, 1fr) 88px 72px minmax(90px, .4fr) minmax(105px, 0fr) minmax(175px, 0fr) 34px',
+    )
+
+    const first = section.locator('.port-item').first()
+    const name = first.locator('.port-row-name')
+    await expect(name).toHaveText(longName)
+    await expect(name.evaluate((element) => element.scrollWidth > element.clientWidth + 1)).resolves.toBe(true)
+
+    const tooltip = page.locator('.port-cell-tooltip')
+    const nameCell = first.locator('.port-identity')
+    await nameCell.scrollIntoViewIfNeeded()
+    const nameBox = await nameCell.boundingBox()
+    expect(nameBox).not.toBeNull()
+    const nameCursor = { x: nameBox!.x + nameBox!.width - 8, y: nameBox!.y + nameBox!.height / 2 }
+    await page.mouse.move(nameCursor.x, nameCursor.y)
+    await expect(tooltip).toBeVisible()
+    await expect(tooltip).toContainText(longName)
+    await expect(tooltip).toContainText('ifIndex 1')
+    const tooltipBox = await tooltip.boundingBox()
+    expect(tooltipBox).not.toBeNull()
+    const gapX = Math.max(tooltipBox!.x - nameCursor.x, 0, nameCursor.x - (tooltipBox!.x + tooltipBox!.width))
+    const gapY = Math.max(tooltipBox!.y - nameCursor.y, 0, nameCursor.y - (tooltipBox!.y + tooltipBox!.height))
+    expect(Math.hypot(gapX, gapY)).toBeLessThan(40)
+    await screenshot(page, 'monitoring-ports-tooltip', false)
+
+    await first.scrollIntoViewIfNeeded()
+    const description = first.locator('.port-description')
+    const descriptionBox = await description.boundingBox()
+    expect(descriptionBox).not.toBeNull()
+    await page.mouse.move(descriptionBox!.x + descriptionBox!.width / 2, descriptionBox!.y + descriptionBox!.height / 2)
+    await expect(tooltip).toBeVisible()
+    await expect(tooltip).toHaveText(longDescription)
+
+    const status = first.locator('.port-status-cell')
+    await status.hover()
+    await expect(tooltip).toHaveCount(0)
+
+    await table.evaluate((element) => element.style.setProperty('--ports-columns', '70px 80px 50px 45px 55px 60px 75px 34px'))
+    const cells = first.locator('.port-cell')
+    await expect(cells).toHaveCount(7)
+    for (let index = 0; index < 7; index += 1) {
+      const cell = cells.nth(index)
+      await cell.scrollIntoViewIfNeeded()
+      const box = await cell.boundingBox()
+      expect(box).not.toBeNull()
+      await page.mouse.move(box!.x + Math.min(box!.width / 2, 20), box!.y + box!.height / 2)
+      await expect(tooltip, `tooltip for cell ${index}`).toBeVisible()
+    }
+    await page.mouse.move(4, 4)
+    await expect(tooltip).toHaveCount(0)
   })
 
   test('редактирует описание порта в ячейке и хранит его в Табло', async ({ page }) => {
