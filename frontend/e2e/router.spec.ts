@@ -340,6 +340,9 @@ test.describe('Настройки роутера', () => {
     expect((await invalidResponse).status()).toBe(400)
     const addressError = page.locator('#router-address-error')
     await expect(addressError).toContainText('Укажите корректное имя хоста или ip-адрес')
+    await expect(page.locator('.toast-error').last()).toContainText(
+      'Укажите корректное имя хоста или ip-адрес',
+    )
     await expect(input).toHaveAttribute('aria-invalid', 'true')
     await expect(input).toHaveValue('http://192.168.1.1')
     expect(await readAddress(api)).toBe(originalAddress)

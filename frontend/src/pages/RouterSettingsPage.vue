@@ -13,8 +13,11 @@ import type {
   SnmpAvailability,
   SshAvailability,
 } from '../types'
+import { useErrorToasts } from '../utils/useErrorToasts'
 
 const toast = useToastStore()
+const errorToasts = useErrorToasts()
+const formToasts = useErrorToasts()
 
 const savedAddress = ref('')
 const savedSnmpUsername = ref('')
@@ -368,6 +371,7 @@ function scheduleAvailabilityCheck(): void {
   cancelAvailabilityCheck()
   availability.value = null
   availabilityError.value = ''
+  errorToasts.resolve('availability')
   availabilityRejected = false
   if (loading.value || !checkedAddress.value) return
 
@@ -394,13 +398,16 @@ async function checkAvailability(): Promise<void> {
     if (!isMounted || sequence !== availabilitySequence || controller.signal.aborted) return
     availability.value = status
     availabilityError.value = ''
+    errorToasts.resolve('availability')
     availabilityRejected = false
   } catch (error) {
     if (!isMounted || sequence !== availabilitySequence || controller.signal.aborted) return
     availability.value = null
     const fields = fieldErrors(error)
-    availabilityError.value =
+    const message =
       fields.address ?? errorMessage(error, 'Не удалось проверить доступность роутера.')
+    availabilityError.value = message
+    errorToasts.notify('availability', message)
     availabilityRejected = Boolean(fields.address)
   } finally {
     if (availabilityAbort === controller) availabilityAbort = null
@@ -421,6 +428,7 @@ function scheduleSnmpAvailabilityCheck(): void {
   cancelSnmpAvailabilityCheck()
   snmpAvailability.value = null
   snmpAvailabilityError.value = ''
+  errorToasts.resolve('snmp-availability')
   snmpAvailabilityRejected = false
   if (loading.value || !snmpCheckable.value) return
 
@@ -464,16 +472,19 @@ async function checkSnmpAvailability(): Promise<void> {
     if (!isMounted || sequence !== snmpAvailabilitySequence || controller.signal.aborted) return
     snmpAvailability.value = status
     snmpAvailabilityError.value = ''
+    errorToasts.resolve('snmp-availability')
     snmpAvailabilityRejected = false
   } catch (error) {
     if (!isMounted || sequence !== snmpAvailabilitySequence || controller.signal.aborted) return
     snmpAvailability.value = null
     const fields = fieldErrors(error)
-    snmpAvailabilityError.value =
+    const message =
       fields.address ??
       fields.snmp_username ??
       fields.snmp_password ??
       errorMessage(error, 'Не удалось проверить SNMP-сервер.')
+    snmpAvailabilityError.value = message
+    errorToasts.notify('snmp-availability', message)
     snmpAvailabilityRejected = Boolean(fields.address || fields.snmp_username || fields.snmp_password)
   } finally {
     if (snmpAvailabilityAbort === controller) snmpAvailabilityAbort = null
@@ -494,6 +505,7 @@ function scheduleSshAvailabilityCheck(): void {
   cancelSshAvailabilityCheck()
   sshAvailability.value = null
   sshAvailabilityError.value = ''
+  errorToasts.resolve('ssh-availability')
   sshAvailabilityRejected = false
   if (loading.value || !sshCheckable.value) return
 
@@ -537,16 +549,19 @@ async function checkSshAvailability(): Promise<void> {
     if (!isMounted || sequence !== sshAvailabilitySequence || controller.signal.aborted) return
     sshAvailability.value = status
     sshAvailabilityError.value = ''
+    errorToasts.resolve('ssh-availability')
     sshAvailabilityRejected = false
   } catch (error) {
     if (!isMounted || sequence !== sshAvailabilitySequence || controller.signal.aborted) return
     sshAvailability.value = null
     const fields = fieldErrors(error)
-    sshAvailabilityError.value =
+    const message =
       fields.address ??
       fields.ssh_username ??
       fields.ssh_password ??
       errorMessage(error, 'Не удалось проверить SSH-доступ.')
+    sshAvailabilityError.value = message
+    errorToasts.notify('ssh-availability', message)
     sshAvailabilityRejected = Boolean(fields.address || fields.ssh_username || fields.ssh_password)
   } finally {
     if (sshAvailabilityAbort === controller) sshAvailabilityAbort = null
@@ -614,9 +629,12 @@ async function load(): Promise<void> {
     savedAutoSyncIntervalMinutes.value = response.router.auto_sync_interval_minutes ?? 5
     form.auto_sync_enabled = savedAutoSyncEnabled.value
     form.auto_sync_interval_minutes = savedAutoSyncIntervalMinutes.value
+    errorToasts.resolve('load')
   } catch (error) {
     if (!isMounted || controller.signal.aborted) return
-    loadError.value = errorMessage(error, 'Не удалось загрузить настройки роутера.')
+    const message = errorMessage(error, 'Не удалось загрузить настройки роутера.')
+    loadError.value = message
+    errorToasts.notify('load', message)
   } finally {
     if (isMounted && activeRequest === controller) {
       loading.value = false
@@ -642,12 +660,19 @@ async function loadScannerStatus(): Promise<void> {
     })
     if (!isMounted || sequence !== scannerSequence || controller.signal.aborted) return
     scannerInfo.value = response.scanner
+    if (response.scanner.status === 'error') {
+      errorToasts.notify('scanner', scannerStatusText.value)
+    } else {
+      errorToasts.resolve('scanner')
+    }
   } catch (error) {
     if (!isMounted || sequence !== scannerSequence || controller.signal.aborted) return
-    scannerActionError.value = errorMessage(
+    const message = errorMessage(
       error,
       'Не удалось получить состояние синхронизации.',
     )
+    scannerActionError.value = message
+    errorToasts.notify('scanner', message)
   } finally {
     if (scannerRequest === controller) scannerRequest = null
     if (isMounted && sequence === scannerSequence) scannerLoading.value = false
@@ -658,6 +683,7 @@ async function syncConfig(): Promise<void> {
   if (syncDisabled.value) return
   syncing.value = true
   scannerActionError.value = ''
+  errorToasts.resolve('scanner-sync')
   try {
     const response = await apiRequest<HostsSyncResponse>('/hosts/sync/', {
       method: 'POST',
@@ -669,19 +695,24 @@ async function syncConfig(): Promise<void> {
       toast.success(
         `Синхронизация выполнена: найдено ${response.scanner.hosts_found}, добавлено ${response.scanner.added_count}, убрано ${response.scanner.removed_count}.`,
       )
+    } else {
+      toast.warning(scannerStatusText.value)
     }
   } catch (error) {
     if (!isMounted) return
-    scannerActionError.value = errorMessage(
+    const message = errorMessage(
       error,
       'Не удалось синхронизировать список хостов.',
     )
+    scannerActionError.value = message
+    errorToasts.notify('scanner-sync', message)
   } finally {
     if (isMounted) syncing.value = false
   }
 }
 
 function resetForm(): void {
+  formToasts.resolve('router-form')
   form.address = savedAddress.value
   form.snmp_username = savedSnmpUsername.value
   form.snmp_password = savedSnmpPassword.value
@@ -704,6 +735,7 @@ function resetForm(): void {
 
 async function save(): Promise<void> {
   if (saving.value) return
+  formToasts.resolve('router-form')
   addressError.value = ''
   snmpUsernameError.value = ''
   snmpPasswordError.value = ''
@@ -716,6 +748,7 @@ async function save(): Promise<void> {
   const address = form.address.trim()
   if (address.length > 253) {
     addressError.value = 'Адрес не должен превышать 253 символа.'
+    formToasts.notify('router-form', addressError.value)
     focusAddress()
     return
   }
@@ -745,6 +778,10 @@ async function save(): Promise<void> {
   }
 
   if (snmpUsernameInvalid || snmpPasswordInvalid) {
+    formToasts.notify(
+      'router-form',
+      snmpUsernameInvalid ? snmpUsernameError.value : snmpPasswordError.value,
+    )
     if (snmpUsernameInvalid) focusSnmpUsername()
     else focusSnmpPassword()
     return
@@ -775,6 +812,10 @@ async function save(): Promise<void> {
   }
 
   if (sshUsernameInvalid || sshPasswordInvalid) {
+    formToasts.notify(
+      'router-form',
+      sshUsernameInvalid ? sshUsernameError.value : sshPasswordError.value,
+    )
     if (sshUsernameInvalid) focusSshUsername()
     else focusSshPassword()
     return
@@ -787,6 +828,7 @@ async function save(): Promise<void> {
     autoSyncInterval > 1440
   ) {
     autoSyncIntervalError.value = 'Укажите целое число от 1 до 1440 минут.'
+    formToasts.notify('router-form', autoSyncIntervalError.value)
     focusSyncInterval()
     return
   }
@@ -866,6 +908,15 @@ async function save(): Promise<void> {
       handled = true
     }
     if (handled) {
+      const messages = [
+        fields.address,
+        fields.snmp_username,
+        fields.snmp_password,
+        fields.ssh_username,
+        fields.ssh_password,
+        fields.auto_sync_interval_minutes,
+      ].filter(Boolean)
+      if (messages.length) formToasts.notify('router-form', messages.join(' '))
       if (fields.address) focusAddress()
       else if (fields.snmp_username) focusSnmpUsername()
       else if (fields.snmp_password) focusSnmpPassword()
@@ -874,6 +925,7 @@ async function save(): Promise<void> {
       else focusSshPassword()
     } else {
       generalError.value = errorMessage(error, 'Не удалось сохранить настройки роутера.')
+      formToasts.notify('router-form', generalError.value)
     }
   } finally {
     if (isMounted) {
@@ -911,6 +963,13 @@ onBeforeUnmount(() => {
   cancelSshAvailabilityCheck()
   if (availabilityPoll !== undefined) window.clearInterval(availabilityPoll)
   document.removeEventListener('visibilitychange', handleAvailabilityVisibilityChange)
+  formToasts.resolve('router-form')
+  errorToasts.resolve('load')
+  errorToasts.resolve('scanner')
+  errorToasts.resolve('scanner-sync')
+  errorToasts.resolve('availability')
+  errorToasts.resolve('snmp-availability')
+  errorToasts.resolve('ssh-availability')
 })
 </script>
 

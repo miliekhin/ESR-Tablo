@@ -10,11 +10,13 @@ import ResourceChartCard from '../components/ResourceChartCard.vue'
 import { useAuthStore } from '../stores/auth'
 import type { MetricsRange, ResourceMetrics } from '../types'
 import { METRICS_RANGES, formatDayTime } from '../utils/metrics'
+import { useErrorToasts } from '../utils/useErrorToasts'
 
 type LoadingKind = 'initial' | 'range' | 'refresh' | 'poll'
 type SummaryTone = 'ok' | 'warning' | 'error' | 'neutral'
 
 const auth = useAuthStore()
+const errorToasts = useErrorToasts()
 const range = ref<MetricsRange>('1h')
 const data = ref<ResourceMetrics | null>(null)
 const error = ref('')
@@ -170,6 +172,7 @@ async function loadMetrics(kind: LoadingKind): Promise<void> {
   controller = nextController
   activeRequest.value = kind
   if (kind === 'range' || kind === 'refresh') error.value = ''
+  if (kind !== 'poll') errorToasts.resolve('metrics')
 
   try {
     const payload = await apiRequest<ResourceMetrics>(
@@ -180,12 +183,15 @@ async function loadMetrics(kind: LoadingKind): Promise<void> {
     data.value = payload
     range.value = payload.range
     error.value = ''
+    errorToasts.resolve('metrics')
   } catch (caught) {
     if (!mounted || seq !== requestSeq || nextController.signal.aborted) return
-    error.value = errorMessage(
+    const message = errorMessage(
       caught,
       'Не удалось загрузить метрики. Проверьте соединение и попробуйте ещё раз.',
     )
+    error.value = message
+    errorToasts.notify('metrics', message)
     if (data.value) range.value = data.value.range
   } finally {
     if (mounted && seq === requestSeq) {

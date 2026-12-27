@@ -28,6 +28,7 @@ import {
   formatFullDateTime,
   formatTick,
 } from '../utils/metrics'
+import { useErrorToasts } from '../utils/useErrorToasts'
 import AppIcon from './AppIcon.vue'
 
 Chart.register(LineController, LineElement, LinearScale, PointElement, Tooltip, Filler, zoomPlugin)
@@ -42,6 +43,7 @@ const props = defineProps<{
 }>()
 
 const themeStore = useThemeStore()
+const errorToasts = useErrorToasts()
 const selectedRange = ref<MetricsRange>('1h')
 const payload = ref<HostLatencyPayload | null>(null)
 const loading = ref(false)
@@ -341,15 +343,18 @@ async function loadLatency(
         : null
     payload.value = result
     error.value = ''
+    errorToasts.resolve('latency')
     await nextTick()
     if (!mounted || seq !== requestSeq) return
     renderChart(previousZoom)
   } catch (caught) {
     if (!mounted || seq !== requestSeq || nextController.signal.aborted) return
-    error.value = errorMessage(
+    const message = errorMessage(
       caught,
       'Не удалось загрузить график задержек. Проверьте соединение и попробуйте ещё раз.',
     )
+    error.value = message
+    errorToasts.notify('latency', message)
   } finally {
     if (seq === requestSeq) {
       loading.value = false
@@ -361,6 +366,7 @@ async function loadLatency(
 function selectRange(range: MetricsRange): void {
   if (range === selectedRange.value) return
   selectedRange.value = range
+  errorToasts.resolve('latency')
   if (payload.value) {
     void loadLatency('refresh', { resetZoom: true })
   } else {
@@ -369,6 +375,7 @@ function selectRange(range: MetricsRange): void {
 }
 
 function retry(): void {
+  errorToasts.resolve('latency')
   void loadLatency(payload.value ? 'refresh' : 'initial')
 }
 

@@ -9,6 +9,7 @@ import UserFormModal from '../components/UserFormModal.vue'
 import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
 import type { Role, SectionKey, User, UsersPage as UsersPagePayload } from '../types'
+import { useErrorToasts } from '../utils/useErrorToasts'
 
 type FilterRole = '' | Role
 type FilterStatus = '' | 'active' | 'inactive'
@@ -37,6 +38,7 @@ const SECTION_LABELS: Record<SectionKey, string> = {
 
 const auth = useAuthStore()
 const toast = useToastStore()
+const errorToasts = useErrorToasts()
 
 const users = ref<User[]>([])
 const total = ref(0)
@@ -128,9 +130,15 @@ async function loadUsers(): Promise<void> {
     totalPages.value = Math.max(1, data.total_pages)
     currentPageSize.value = data.page_size || pageSize.value
     hasLoaded.value = true
+    errorToasts.resolve('users')
   } catch (error) {
     if (disposed || seq !== loadSeq || nextController.signal.aborted) return
-    loadError.value = errorMessage(error, 'Не удалось загрузить список пользователей. Попробуйте ещё раз.')
+    const message = errorMessage(
+      error,
+      'Не удалось загрузить список пользователей. Попробуйте ещё раз.',
+    )
+    loadError.value = message
+    errorToasts.notify('users', message)
   } finally {
     if (!disposed && seq === loadSeq) loading.value = false
   }
@@ -322,6 +330,7 @@ async function confirmAction(): Promise<void> {
   const action = pending.value
   if (!action || actionBusy.value) return
   actionBusy.value = true
+  errorToasts.resolve('users-action')
   const { user, kind } = action
 
   try {
@@ -352,7 +361,10 @@ async function confirmAction(): Promise<void> {
       pending.value = null
       return
     }
-    toast.error(errorMessage(error, 'Не удалось выполнить действие. Попробуйте ещё раз.'))
+    errorToasts.notify(
+      'users-action',
+      errorMessage(error, 'Не удалось выполнить действие. Попробуйте ещё раз.'),
+    )
     if (error instanceof ApiError && error.status === 404) {
       pending.value = null
       cancelSearchTimer()

@@ -1359,6 +1359,9 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(errorBox).toContainText('Изменения отменены командой rollback.')
     await expect(errorBox).toContainText('Отправленные на роутер строки конфигурации')
     await expect(errorBox.locator('pre code')).toHaveText(sentLines.join('\n'))
+    const errorToast = page.locator('.toast-error').last()
+    await expect(errorToast).toBeVisible()
+    await expect(errorToast).toContainText('Изменения отменены командой rollback.')
     await expect(dialog).toBeVisible()
     await screenshot(page, 'hosts-group-monitoring-error')
 
@@ -1366,6 +1369,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await dialog.getByRole('button', { name: 'Применить', exact: true }).click()
     await expect(dialog).toHaveCount(0)
     await expect.poll(() => groupSaveRequests.length).toBe(2)
+    await expect(page.locator('.toast-info').last()).toContainText('Группы хостов сохранены.')
     const disabledRow = page.locator('.host-row[data-host-id="102"]')
     await expect(disabledRow).toHaveAttribute('data-host-status', 'disabled')
     await expect(disabledRow).toContainText('Мониторинг отключен')
@@ -1397,6 +1401,23 @@ test.describe('Хосты — доступность по IP SLA', () => {
       'data-host-status',
       'down',
     )
+  })
+
+  test('редактор групп: ошибка валидации показывается во всплывающем уведомлении', async ({
+    page,
+  }) => {
+    mode = 'multi'
+    await goToHosts(page)
+    await page.getByRole('button', { name: 'Изменить', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Редактор групп' })
+    await dialog.getByLabel('Название группы 1').fill('')
+    await dialog.getByRole('button', { name: 'Применить', exact: true }).click()
+
+    const toast = page.locator('.toast-error').last()
+    await expect(toast).toBeVisible()
+    await expect(toast).toContainText('Укажите название группы №1.')
+    await expect(dialog.locator('.groups-editor-error')).toContainText('Укажите название группы №1.')
+    expect(groupSaveRequests).toHaveLength(0)
   })
 
   test('мобильная версия показывает карточки без горизонтальной прокрутки', async ({ page }) => {

@@ -98,14 +98,13 @@ onBeforeUnmount(() => {
           class="notifications-panel"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="notifications-title"
+          aria-label="Центр уведомлений"
           tabindex="-1"
           @keydown="onPanelKeydown"
         >
           <header class="notifications-head">
             <div class="notifications-heading">
               <p class="notifications-kicker">Центр уведомлений</p>
-              <h2 id="notifications-title">Сообщения</h2>
             </div>
             <button
               type="button"
@@ -117,11 +116,6 @@ onBeforeUnmount(() => {
               <AppIcon name="close" :size="19" />
             </button>
           </header>
-
-          <div class="notifications-meta">
-            <span>Все события системы Табло</span>
-            <span class="notifications-count">{{ toast.totalCount }} / 32</span>
-          </div>
 
           <div v-if="toast.totalCount" class="notifications-list" role="list" aria-label="Сообщения системы">
             <article
@@ -164,7 +158,7 @@ onBeforeUnmount(() => {
             </span>
             <p class="notifications-empty-title">Сообщений пока нет</p>
             <p class="notifications-empty-text">
-              Здесь появятся события системы Табло. Хранятся последние 32 сообщения.
+              Здесь появятся события системы Табло.
             </p>
           </div>
         </aside>
@@ -230,10 +224,11 @@ onBeforeUnmount(() => {
 
 .notifications-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 22px 14px 12px 20px;
+  padding: 22px 14px 18px 20px;
+  border-bottom: 1px solid var(--border);
 }
 
 .notifications-heading {
@@ -241,22 +236,13 @@ onBeforeUnmount(() => {
 }
 
 .notifications-kicker {
-  margin: 0 0 5px;
-  color: var(--accent-text);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1.4;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.notifications-heading h2 {
   margin: 0;
-  color: var(--text);
-  font-size: 21px;
+  color: var(--accent-text);
+  font-size: 12px;
   font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.025em;
+  line-height: 1.35;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
 }
 
 .notifications-close {
@@ -283,30 +269,6 @@ onBeforeUnmount(() => {
 .notice-card-close:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
-}
-
-.notifications-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 0 20px 13px;
-  color: var(--text-3);
-  font-size: 11.5px;
-  line-height: 1.35;
-  border-bottom: 1px solid var(--border);
-}
-
-.notifications-count {
-  flex: none;
-  padding: 3px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  background: var(--surface-2);
-  color: var(--text-2);
-  font-size: 10.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
 }
 
 .notifications-list {

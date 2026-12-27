@@ -210,6 +210,7 @@ test.describe('Пользователи: управление доступом',
     await dialog.getByRole('button', { name: 'Создать пользователя', exact: true }).click()
     expect((await duplicateResponse).status()).toBe(400)
     await expect(dialog.locator('#user-email-error')).toContainText('уже существует')
+    await expect(page.locator('.toast-error').last()).toContainText('уже существует')
     await expect(dialog).toBeVisible()
     await expect(dialog.locator('#user-email')).toHaveAttribute('aria-invalid', 'true')
     await expect(dialog.locator('.section-grid')).toBeVisible()
@@ -226,6 +227,7 @@ test.describe('Пользователи: управление доступом',
     await dialog.locator('#user-full-name').fill(ADMIN_NAME)
     await dialog.locator('#user-password').fill(ADMIN_PASSWORD)
     await expect(dialog.locator('#user-email-error')).toHaveCount(0)
+    await expect(page.locator('.toast-error')).toHaveCount(0)
     await screenshot(page, 'user-form', false)
     const createAdminResponse = page.waitForResponse(
       (response) =>
@@ -243,6 +245,7 @@ test.describe('Пользователи: управление доступом',
     await expect(adminRow.locator('td').nth(3)).toContainText('Активен')
     await expect(page.locator('.users-table tbody tr')).toHaveCount(2)
     await expect(page.locator('body')).not.toContainText('root@root.root')
+    await expect(page.locator('.toast-error')).toHaveCount(0)
     await screenshot(page, 'users-list')
   })
 

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 
 import { ApiError, apiRequest, errorMessage, fieldErrors } from '../api/http'
+import { useErrorToasts } from '../utils/useErrorToasts'
 import type { Role, SectionKey, User, UserPayload } from '../types'
 import AppIcon from './AppIcon.vue'
 import BaseModal from './BaseModal.vue'
@@ -13,6 +14,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ close: []; saved: [user: User] }>()
+const formToasts = useErrorToasts()
 
 const SECTION_META: Array<{ key: SectionKey; title: string; description: string; icon: string }> = [
   { key: 'monitoring', title: 'Мониторинг', description: 'Состояние роутера и ключевые показатели', icon: 'activity' },
@@ -65,9 +67,11 @@ const errors = reactive<Record<FieldName | 'general', string>>({
 function clearError(field: FieldName | 'general'): void {
   errors[field] = ''
   if (field !== 'general') errors.general = ''
+  formToasts.resolve('user-form')
 }
 
 function validate(): boolean {
+  formToasts.resolve('user-form')
   errors.full_name = ''
   errors.email = ''
   errors.password = ''
@@ -114,11 +118,16 @@ async function focusFirstInvalid(): Promise<void> {
 async function submit(): Promise<void> {
   if (submitting.value) return
   if (!validate()) {
+    const message = [errors.full_name, errors.email, errors.password, errors.role, errors.allowed_sections]
+      .filter(Boolean)
+      .join(' ')
+    if (message) formToasts.notify('user-form', message)
     await focusFirstInvalid()
     return
   }
   if (isEdit.value && !props.user) {
     errors.general = 'Не удалось определить редактируемого пользователя. Закройте окно и попробуйте снова.'
+    formToasts.notify('user-form', errors.general)
     return
   }
 
@@ -161,6 +170,8 @@ async function submit(): Promise<void> {
       // Сессия истекла — глобальный обработчик уже перенаправил на страницу входа.
       return
     }
+    const message = [general, ...known.map((field) => errors[field])].filter(Boolean).join(' ')
+    if (message) formToasts.notify('user-form', message)
     await focusFirstInvalid()
   } finally {
     submitting.value = false
@@ -170,6 +181,10 @@ async function submit(): Promise<void> {
 const modalTitle = computed(() => (isEdit.value ? 'Редактирование пользователя' : 'Новый пользователь'))
 const submitLabel = computed(() => (isEdit.value ? 'Сохранить изменения' : 'Создать пользователя'))
 const autocompletePassword = computed(() => 'new-password')
+
+onBeforeUnmount(() => {
+  formToasts.resolve('user-form')
+})
 </script>
 
 <template>

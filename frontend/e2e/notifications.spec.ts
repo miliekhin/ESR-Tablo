@@ -87,7 +87,13 @@ test.describe('Центр уведомлений', () => {
     expect(Math.abs((panelBox?.height ?? 0) - (viewport?.height ?? 0))).toBeLessThan(1)
     expect(Math.abs((panelBox?.x ?? 0) + (panelBox?.width ?? 0) - (viewport?.width ?? 0))).toBeLessThan(1)
     expect(await panel.evaluate((element) => Number(getComputedStyle(element.parentElement as HTMLElement).zIndex))).toBe(2500)
-    await expect(panel).toContainText('32 / 32')
+    await expect(panel).not.toContainText('Все события системы Табло')
+    await expect(panel).not.toContainText('32 / 32')
+    await expect(panel).not.toContainText('Хранятся последние 32 сообщения.')
+    await expect(panel.locator('.notifications-heading')).toHaveText('Центр уведомлений')
+    await expect(panel.getByRole('heading', { name: 'Сообщения', exact: true })).toHaveCount(0)
+    await expect(panel.locator('h2')).toHaveCount(0)
+    await expect(panel.locator('.notifications-meta')).toHaveCount(0)
 
     const cards = panel.locator('.notice-card')
     await expect(cards).toHaveCount(32)
@@ -171,6 +177,16 @@ test.describe('Центр уведомлений', () => {
 
   test('модальное окно сообщения и тосты перекрывают другие модальные окна', async ({ page }) => {
     await page.goto('/settings/users')
+    await page.locator('.notifications-trigger').click()
+    const emptyPanel = page.locator('#notifications-panel')
+    await expect(emptyPanel.locator('.notifications-empty')).toBeVisible()
+    await expect(emptyPanel).toContainText('Сообщений пока нет')
+    await expect(emptyPanel).not.toContainText('Все события системы Табло')
+    await expect(emptyPanel).not.toContainText('Хранятся последние 32 сообщения.')
+    await expect(emptyPanel.locator('h2')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(emptyPanel).toHaveCount(0)
+
     const addUser = page.getByRole('button', { name: 'Добавить пользователя' }).first()
     await addUser.click()
     const overlays = page.locator('.modal-overlay')

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { apiRequest, errorMessage } from '../api/http'
@@ -12,12 +12,14 @@ import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
 import type { HostGroup, HostStatus, HostsOverview } from '../types'
 import { formatDayTime } from '../utils/metrics'
+import { useErrorToasts } from '../utils/useErrorToasts'
 
 type LoadingKind = 'initial' | 'refresh' | 'poll'
 type SummaryTone = 'ok' | 'warning' | 'error' | 'neutral'
 
 const auth = useAuthStore()
 const toast = useToastStore()
+const errorToasts = useErrorToasts()
 const data = ref<HostsOverview | null>(null)
 const error = ref('')
 const activeRequest = ref<LoadingKind | null>(null)
@@ -322,6 +324,25 @@ const scannerNotice = computed<{ text: string } | null>(() => {
   return null
 })
 
+let lastScannerNotice = ''
+watch(scannerNotice, (notice) => {
+  const text = notice?.text ?? ''
+  if (!text) {
+    lastScannerNotice = ''
+    errorToasts.resolve('scanner-notice')
+    return
+  }
+  if (text === lastScannerNotice) return
+  lastScannerNotice = text
+  const scanner = data.value?.scanner
+  if (scanner?.status === 'error' || scanner?.reason) {
+    errorToasts.notify('scanner-notice', text)
+  } else {
+    errorToasts.resolve('scanner-notice')
+    toast.warning(text)
+  }
+})
+
 function schedulePoll(): void {
   if (pollTimer !== undefined) window.clearTimeout(pollTimer)
   if (!mounted) return
@@ -353,6 +374,7 @@ async function loadHosts(kind: LoadingKind): Promise<void> {
     if (!mounted || seq !== requestSeq) return
     data.value = payload
     error.value = ''
+    errorToasts.resolve('overview')
     if (expandedHostId.value !== null) {
       const expandedHost = payload.hosts.find((host) => host.id === expandedHostId.value)
       if (!expandedHost || expandedHost.status === 'disabled') {
@@ -362,10 +384,12 @@ async function loadHosts(kind: LoadingKind): Promise<void> {
     overviewVersion.value += 1
   } catch (caught) {
     if (!mounted || seq !== requestSeq || nextController.signal.aborted) return
-    error.value = errorMessage(
+    const message = errorMessage(
       caught,
       'Не удалось загрузить данные о хостах. Проверьте соединение и попробуйте ещё раз.',
     )
+    error.value = message
+    errorToasts.notify('overview', message)
   } finally {
     if (mounted && seq === requestSeq) {
       activeRequest.value = null

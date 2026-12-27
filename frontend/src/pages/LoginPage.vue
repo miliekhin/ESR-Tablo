@@ -8,11 +8,15 @@ import RouterAvailabilityBadge from '../components/RouterAvailabilityBadge.vue'
 import RouterFrontArt from '../components/RouterFrontArt.vue'
 import { ApiError, apiRequest, errorMessage, fieldErrors } from '../api/http'
 import { useAuthStore } from '../stores/auth'
+import { useToastStore } from '../stores/toast'
 import type { RouterAvailability } from '../types'
+import { useErrorToasts } from '../utils/useErrorToasts'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const toast = useToastStore()
+const formToasts = useErrorToasts()
 
 const login = ref('')
 const password = ref('')
@@ -74,6 +78,9 @@ async function loadRouterAvailability(): Promise<void> {
     routerRequestFailed.value = false
   } catch {
     if (loginPageDisposed || controller.signal.aborted) return
+    if (!routerRequestFailed.value) {
+      toast.warning('Не удалось проверить доступность роутера. Повторяем попытку…')
+    }
     routerRequestFailed.value = true
   } finally {
     if (routerAbortController === controller) routerAbortController = null
@@ -86,6 +93,9 @@ function handleRouterVisibilityChange(): void {
 }
 
 onMounted(() => {
+  if (sessionExpired) {
+    toast.info('Сессия завершена. Войдите снова, чтобы продолжить работу.')
+  }
   void loadRouterAvailability()
   routerPollTimer = window.setInterval(() => {
     if (document.visibilityState === 'visible') void loadRouterAvailability()
@@ -129,14 +139,18 @@ function validatePassword(): boolean {
 
 function clearServerError(): void {
   serverError.value = ''
+  formToasts.resolve('login-form')
 }
 
 async function submit(): Promise<void> {
   if (submitting.value) return
+  formToasts.resolve('login-form')
   serverError.value = ''
   const loginOk = validateLogin()
   const passwordOk = validatePassword()
   if (!loginOk || !passwordOk) {
+    const message = [errors.login, errors.password].filter(Boolean).join(' ')
+    if (message) formToasts.notify('login-form', message)
     await nextTick()
     ;(loginOk ? passwordInput.value : loginInput.value)?.focus()
     return
@@ -158,6 +172,7 @@ async function submit(): Promise<void> {
     if (mapped.login) errors.login = mapped.login
     if (mapped.password) errors.password = mapped.password
     if (mapped.login || mapped.password) {
+      formToasts.notify('login-form', [mapped.login, mapped.password].filter(Boolean).join(' '))
       await nextTick()
       ;(mapped.login ? loginInput.value : passwordInput.value)?.focus()
     } else {
@@ -165,6 +180,7 @@ async function submit(): Promise<void> {
         error instanceof ApiError && error.status === 401
           ? error.message
           : errorMessage(error, 'Не удалось войти. Попробуйте ещё раз.')
+      formToasts.notify('login-form', serverError.value)
     }
   } finally {
     submitting.value = false

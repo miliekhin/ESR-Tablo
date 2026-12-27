@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 
 import { ApiError, apiRequest, errorMessage } from '../api/http'
+import { useErrorToasts } from '../utils/useErrorToasts'
 import type { HostGroup, HostRow } from '../types'
 import AppIcon from './AppIcon.vue'
 import BaseModal from './BaseModal.vue'
@@ -52,6 +53,8 @@ const emit = defineEmits<{
   close: []
   saved: [groups: HostGroup[]]
 }>()
+
+const formToasts = useErrorToasts()
 
 let uidCounter = 0
 
@@ -536,6 +539,7 @@ function isHostDropIntoEmpty(groupUid: string): boolean {
 }
 
 onBeforeUnmount(() => {
+  formToasts.resolve('groups-editor')
   clearHostDrag()
   clearGroupDrag()
 })
@@ -557,10 +561,12 @@ function validateDraft(): string | null {
 
 async function applyChanges(): Promise<void> {
   if (busy.value) return
+  formToasts.resolve('groups-editor')
   const validationError = validateDraft()
   if (validationError) {
     error.value = validationError
     errorLines.value = []
+    formToasts.notify('groups-editor', validationError)
     return
   }
   error.value = ''
@@ -585,7 +591,12 @@ async function applyChanges(): Promise<void> {
     })
     emit('saved', response.groups)
   } catch (caught) {
-    error.value = errorMessage(caught, 'Не удалось сохранить группы хостов. Попробуйте ещё раз.')
+    const message = errorMessage(
+      caught,
+      'Не удалось сохранить группы хостов. Попробуйте ещё раз.',
+    )
+    error.value = message
+    formToasts.notify('groups-editor', message)
     errorLines.value = []
     if (caught instanceof ApiError && caught.data && typeof caught.data === 'object') {
       const lines = (caught.data as { config_lines?: unknown }).config_lines

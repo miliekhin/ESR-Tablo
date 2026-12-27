@@ -373,6 +373,9 @@ test.describe('Мониторинг CPU, RAM и температуры', () => {
     await expect(errorCard).toBeVisible()
     await expect(errorCard.getByRole('heading', { name: 'Не удалось загрузить метрики' })).toBeVisible()
     await expect(errorCard).toContainText('Сервис мониторинга временно недоступен.')
+    await expect(page.locator('.toast-error').last()).toContainText(
+      'Сервис мониторинга временно недоступен.',
+    )
     await expect(page.locator('.metric-card')).toHaveCount(0)
 
     // Повтор после ошибки: сборщик ещё не успел сохранить первое измерение.
