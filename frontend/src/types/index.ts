@@ -151,6 +151,7 @@ export interface NetworkPortIdentity {
   if_index: number
   name: string
   description: string
+  custom_description: string
   if_type: number
 }
 

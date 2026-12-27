@@ -88,6 +88,7 @@ class NetworkInterface(models.Model):
     if_index = models.PositiveIntegerField()
     if_name = models.CharField(max_length=128)
     if_description = models.CharField(max_length=255, blank=True, default="")
+    custom_description = models.CharField(max_length=255, blank=True, default="")
     if_type = models.PositiveIntegerField()
     first_seen_at = models.DateTimeField(default=timezone.now)
     last_seen_at = models.DateTimeField(default=timezone.now, db_index=True)

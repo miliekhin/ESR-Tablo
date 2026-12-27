@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.parsers import JSONParser
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.permissions import IsAdminPrincipal
 from accounts.principals import Principal
 from accounts.sections import SECTION_MONITORING
 
@@ -14,6 +16,7 @@ from .services import (
     NetworkInterfaceNotFound,
     build_metrics_payload,
     build_port_traffic_payload,
+    update_network_port_description,
 )
 
 
@@ -64,5 +67,36 @@ class MonitoringPortTrafficView(APIView):
         except NetworkInterfaceNotFound as exc:
             raise NotFound("Сетевой порт не найден.") from exc
         response = Response(payload)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class MonitoringPortDescriptionView(APIView):
+    """Редактируемое описание порта хранится только в базе «Табло»."""
+
+    permission_classes = [IsAdminPrincipal]
+    parser_classes = [JSONParser]
+
+    def patch(self, request, interface_id: int):
+        if "custom_description" not in request.data:
+            raise ValidationError(
+                {"custom_description": ["Передайте описание порта в поле custom_description."]}
+            )
+        try:
+            interface = update_network_port_description(
+                interface_id, request.data.get("custom_description")
+            )
+        except ValueError as exc:
+            raise ValidationError({"custom_description": [str(exc)]}) from exc
+        except NetworkInterfaceNotFound as exc:
+            raise NotFound("Сетевой порт не найден.") from exc
+        response = Response(
+            {
+                "port": {
+                    "id": interface.pk,
+                    "custom_description": interface.custom_description,
+                }
+            }
+        )
         response["Cache-Control"] = "no-store"
         return response

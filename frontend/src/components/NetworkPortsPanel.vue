@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
+import { apiRequest, errorMessage, fieldErrors } from '../api/http'
 import { useAuthStore } from '../stores/auth'
+import { useToastStore } from '../stores/toast'
 import type { NetworkPortSnapshot, NetworkPortsCollectorInfo } from '../types'
 import { formatDayTime, formatPercent } from '../utils/metrics'
 import {
@@ -10,7 +12,8 @@ import {
   formatBitRate,
   formatDataVolume,
   formatLinkSpeed,
-  portDescription,
+  isPortWithoutLink,
+  portCustomDescription,
   portDisplayName,
   portUtilizationWidth,
 } from '../utils/network'
@@ -29,11 +32,17 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   retry: []
+  'description-saved': [portId: number, description: string]
 }>()
 
 const auth = useAuthStore()
+const toast = useToastStore()
 const expandedPortId = ref<number | null>(null)
-const showDisabledPorts = ref(false)
+const showDisconnectedPorts = ref(false)
+const editingPortId = ref<number | null>(null)
+const descriptionDraft = ref('')
+const descriptionError = ref('')
+const savingDescriptionId = ref<number | null>(null)
 const countFormatter = new Intl.NumberFormat('ru-RU')
 
 const reasonMessages: Record<string, string> = {
@@ -49,13 +58,13 @@ const reasonMessages: Record<string, string> = {
 const sortedPorts = computed(() =>
   [...props.ports].sort((left, right) => left.if_index - right.if_index || left.id - right.id),
 )
-const disabledPortsCount = computed(
-  () => sortedPorts.value.filter((port) => port.admin_status !== 'up').length,
+const disconnectedPortsCount = computed(
+  () => sortedPorts.value.filter(isPortWithoutLink).length,
 )
 const visiblePorts = computed(() =>
-  showDisabledPorts.value
+  showDisconnectedPorts.value
     ? sortedPorts.value
-    : sortedPorts.value.filter((port) => port.admin_status === 'up'),
+    : sortedPorts.value.filter((port) => !isPortWithoutLink(port)),
 )
 const connectedCount = computed(
   () => sortedPorts.value.filter((port) => describePortStatus(port).tone === 'up').length,
@@ -214,6 +223,84 @@ function formatDeltaErrors(port: NetworkPortSnapshot): string {
   return `Ошибок за последний опрос: RX ${formatCount(rx)} · TX ${formatCount(tx)}`
 }
 
+function descriptionInputId(portId: number): string {
+  return `port-description-input-${portId}`
+}
+
+function descriptionEditId(portId: number): string {
+  return `port-description-edit-${portId}`
+}
+
+function resetDescriptionEditor(): void {
+  editingPortId.value = null
+  descriptionDraft.value = ''
+  descriptionError.value = ''
+}
+
+function restoreDescriptionFocus(portId: number): void {
+  void nextTick(() => document.getElementById(descriptionEditId(portId))?.focus())
+}
+
+function startDescriptionEdit(port: NetworkPortSnapshot): void {
+  if (!auth.isAdmin || savingDescriptionId.value !== null) return
+  editingPortId.value = port.id
+  descriptionDraft.value = portCustomDescription(port)
+  descriptionError.value = ''
+  void nextTick(() => {
+    const input = document.getElementById(descriptionInputId(port.id)) as HTMLInputElement | null
+    input?.focus()
+    input?.select()
+  })
+}
+
+function cancelDescriptionEdit(): void {
+  if (savingDescriptionId.value !== null) return
+  const portId = editingPortId.value
+  resetDescriptionEditor()
+  if (portId !== null) restoreDescriptionFocus(portId)
+}
+
+async function saveDescription(port: NetworkPortSnapshot): Promise<void> {
+  if (savingDescriptionId.value !== null || editingPortId.value !== port.id) return
+  const nextDescription = descriptionDraft.value.trim()
+  if (nextDescription.length > 255) {
+    descriptionError.value = 'Описание порта не должно превышать 255 символов.'
+    return
+  }
+  if (nextDescription === portCustomDescription(port)) {
+    cancelDescriptionEdit()
+    return
+  }
+
+  savingDescriptionId.value = port.id
+  descriptionError.value = ''
+  try {
+    const response = await apiRequest<{
+      port: { id: number; custom_description: string }
+    }>(`/monitoring/ports/${port.id}/`, {
+      method: 'PATCH',
+      body: { custom_description: nextDescription },
+    })
+    const savedDescription = response.port.custom_description
+    emit('description-saved', port.id, savedDescription)
+    savingDescriptionId.value = null
+    resetDescriptionEditor()
+    toast.success(`Описание порта ${portDisplayName(port)} сохранено.`)
+    restoreDescriptionFocus(port.id)
+  } catch (error) {
+    savingDescriptionId.value = null
+    const message =
+      fieldErrors(error).custom_description ||
+      errorMessage(error, 'Не удалось сохранить описание порта. Попробуйте ещё раз.')
+    descriptionError.value = message
+    toast.error(message)
+    void nextTick(() => {
+      const input = document.getElementById(descriptionInputId(port.id)) as HTMLInputElement | null
+      input?.focus()
+    })
+  }
+}
+
 function utilizationClass(port: NetworkPortSnapshot): 'is-high' | '' {
   return port.utilization_percent !== null && port.utilization_percent >= 75 ? 'is-high' : ''
 }
@@ -226,6 +313,13 @@ watch(
       !nextPorts.some((port) => port.id === expandedPortId.value)
     ) {
       expandedPortId.value = null
+    }
+    if (
+      editingPortId.value !== null &&
+      savingDescriptionId.value === null &&
+      !nextPorts.some((port) => port.id === editingPortId.value)
+    ) {
+      resetDescriptionEditor()
     }
   },
 )
@@ -244,26 +338,34 @@ watch(
         </span>
         <div>
           <h2 id="network-ports-title">Сетевые порты</h2>
+          <p class="ports-meta">
+            <span v-if="loading" class="spinner spinner-sm ports-spinner" aria-hidden="true"></span>
+            <template v-if="sortedPorts.length">
+              Подключено: {{ connectedCount }} из {{ sortedPorts.length }} · данные на {{ lastUpdated }}
+            </template>
+            <template v-else>Опрос каждые {{ collector.interval_seconds }} с</template>
+          </p>
         </div>
       </div>
-      <p class="ports-meta">
-        <span v-if="loading" class="spinner spinner-sm ports-spinner" aria-hidden="true"></span>
+      <div class="ports-header-aside">
         <template v-if="sortedPorts.length">
-          Подключено: {{ connectedCount }} из {{ sortedPorts.length }} · данные на {{ lastUpdated }}
+          <label class="ports-filter ports-filter-header">
+            <input
+              v-model="showDisconnectedPorts"
+              type="checkbox"
+              aria-controls="network-ports-list"
+            />
+            <span>Показывать отключенные порты</span>
+          </label>
+          <span
+            v-if="!showDisconnectedPorts && disconnectedPortsCount"
+            class="ports-filter-summary"
+          >
+            Скрыто портов без связи: {{ disconnectedPortsCount }}
+          </span>
         </template>
-        <template v-else>Опрос каждые {{ collector.interval_seconds }} с</template>
-      </p>
+      </div>
     </header>
-
-    <div v-if="sortedPorts.length" class="ports-filter-bar">
-      <label class="ports-filter">
-        <input v-model="showDisabledPorts" type="checkbox" />
-        <span>Показать отключенные порты</span>
-      </label>
-      <span v-if="!showDisabledPorts && disabledPortsCount" class="ports-filter-summary">
-        Скрыто отключенных: {{ disabledPortsCount }}
-      </span>
-    </div>
 
     <div
       v-if="stateBanner"
@@ -315,13 +417,14 @@ watch(
         <AppIcon name="ethernet" :size="19" />
       </span>
       <div>
-        <h3>Все порты отключены</h3>
-        <p>Установите флажок «Показать отключенные порты», чтобы увидеть их список.</p>
+        <h3>Все порты без связи</h3>
+        <p>Установите флажок «Показывать отключенные порты», чтобы увидеть их список.</p>
       </div>
     </div>
 
     <div
       v-else
+      id="network-ports-list"
       class="ports-table"
       :class="{ 'is-refreshing': loading }"
       role="table"
@@ -329,6 +432,7 @@ watch(
     >
       <div class="ports-table-head" role="row">
         <span role="columnheader">Порт</span>
+        <span role="columnheader">Описание порта</span>
         <span role="columnheader">Статус</span>
         <span role="columnheader">Скорость</span>
         <span role="columnheader">Загрузка канала</span>
@@ -352,7 +456,91 @@ watch(
               </span>
               <span class="port-identity-copy">
                 <span class="port-row-name">{{ portDisplayName(port) }}</span>
-                <span class="port-row-desc">{{ portDescription(port) }}</span>
+                <span class="port-row-desc">ifIndex {{ port.if_index }}</span>
+              </span>
+            </div>
+
+            <div class="port-cell port-description" role="cell" data-label="Описание порта">
+              <template v-if="editingPortId === port.id">
+                <div
+                  class="port-description-editor"
+                  :class="{ 'has-error': Boolean(descriptionError) }"
+                >
+                  <input
+                    :id="descriptionInputId(port.id)"
+                    v-model="descriptionDraft"
+                    class="port-description-input"
+                    type="text"
+                    maxlength="255"
+                    autocomplete="off"
+                    placeholder="Введите описание"
+                    :aria-label="`Описание порта ${portDisplayName(port)}`"
+                    :aria-invalid="Boolean(descriptionError)"
+                    :aria-describedby="
+                      descriptionError ? `port-description-error-${port.id}` : undefined
+                    "
+                    :disabled="savingDescriptionId === port.id"
+                    @input="descriptionError = ''"
+                    @keydown.enter.prevent="saveDescription(port)"
+                    @keydown.esc.prevent="cancelDescriptionEdit"
+                  />
+                  <button
+                    type="button"
+                    class="port-description-action is-save"
+                    :aria-label="`Сохранить описание порта ${portDisplayName(port)}`"
+                    :disabled="savingDescriptionId === port.id"
+                    @mousedown.prevent
+                    @click="saveDescription(port)"
+                  >
+                    <span
+                      v-if="savingDescriptionId === port.id"
+                      class="spinner spinner-sm"
+                      aria-hidden="true"
+                    ></span>
+                    <AppIcon v-else name="check" :size="14" />
+                  </button>
+                  <button
+                    type="button"
+                    class="port-description-action is-cancel"
+                    :aria-label="`Отменить описание порта ${portDisplayName(port)}`"
+                    :disabled="savingDescriptionId === port.id"
+                    @mousedown.prevent
+                    @click="cancelDescriptionEdit"
+                  >
+                    <AppIcon name="close" :size="14" />
+                  </button>
+                </div>
+                <p
+                  v-if="descriptionError"
+                  :id="`port-description-error-${port.id}`"
+                  class="port-description-error"
+                  role="alert"
+                >
+                  {{ descriptionError }}
+                </p>
+              </template>
+              <button
+                v-else-if="auth.isAdmin"
+                :id="descriptionEditId(port.id)"
+                type="button"
+                class="port-description-edit"
+                :class="{ 'is-empty': !portCustomDescription(port) }"
+                :aria-label="`Редактировать описание порта ${portDisplayName(port)}`"
+                :title="portCustomDescription(port) || 'Добавить описание порта'"
+                @click="startDescriptionEdit(port)"
+              >
+                <span class="port-description-value">
+                  {{ portCustomDescription(port) || 'Добавить описание' }}
+                </span>
+                <AppIcon name="edit" :size="13" />
+              </button>
+              <span
+                v-else
+                class="port-description-value"
+                :class="{ 'is-empty': !portCustomDescription(port) }"
+                :title="portCustomDescription(port) || undefined"
+              >
+                {{ portCustomDescription(port) || '—' }}
               </span>
             </div>
 
@@ -498,25 +686,25 @@ watch(
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 5px 8px;
   padding-top: 3px;
   color: var(--text-3);
   font-size: 11.5px;
   line-height: 1.45;
-  text-align: right;
+  text-align: left;
+}
+
+.ports-header-aside {
+  display: flex;
+  align-items: flex-end;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
 }
 
 .ports-spinner {
   color: var(--accent);
-}
-
-.ports-filter-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  margin-top: 12px;
 }
 
 .ports-filter {
@@ -561,6 +749,7 @@ watch(
   color: var(--text-3);
   font-size: 11.5px;
   line-height: 1.4;
+  text-align: right;
 }
 
 .ports-filter-empty {
@@ -691,10 +880,9 @@ watch(
 }
 
 .ports-table {
-  --ports-columns: minmax(165px, 1.15fr) 118px 86px minmax(130px, 0.85fr) minmax(166px, 1.05fr) minmax(
-      160px,
-      0.95fr
-    ) 34px;
+  --ports-columns:
+    minmax(95px, 0.8fr) minmax(140px, 1fr) 88px 64px minmax(90px, 0.7fr)
+    minmax(105px, 0.8fr) minmax(175px, 1.3fr) 34px;
 
   margin-top: 14px;
   overflow: hidden;
@@ -712,7 +900,7 @@ watch(
   display: grid;
   grid-template-columns: var(--ports-columns);
   align-items: center;
-  column-gap: 12px;
+  column-gap: 8px;
   padding: 9px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-2);
@@ -740,7 +928,7 @@ watch(
   display: grid;
   grid-template-columns: var(--ports-columns);
   align-items: center;
-  column-gap: 12px;
+  column-gap: 8px;
   padding: 10px 16px;
   transition: background-color var(--dur) var(--ease);
 }
@@ -801,6 +989,165 @@ watch(
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.port-description {
+  display: flex;
+  align-items: stretch;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.port-description-value {
+  display: block;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.port-description-value.is-empty {
+  color: var(--text-3);
+  font-style: italic;
+}
+
+.port-description-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.port-description-edit .port-description-value {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.port-description-edit svg {
+  flex: none;
+  color: var(--text-3);
+  transition: color var(--dur) var(--ease);
+}
+
+.port-description-edit:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.port-description-edit:hover svg {
+  color: var(--accent-text);
+}
+
+.port-description-edit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.port-description-editor {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.port-description-input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--accent-border);
+  border-radius: 8px;
+  outline: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  transition:
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+
+.port-description-input::placeholder {
+  color: var(--text-3);
+}
+
+.port-description-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.port-description-editor.has-error .port-description-input {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px var(--danger-soft);
+}
+
+.port-description-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 32px;
+  flex: none;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+  transition:
+    border-color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.port-description-action.is-save:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.port-description-action.is-cancel:hover {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.port-description-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.port-description-action:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.port-description-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 .port-status {
@@ -1072,6 +1419,10 @@ watch(
     grid-column: 1 / -1;
   }
 
+  .port-description {
+    grid-column: 1 / -1;
+  }
+
   .port-row [data-label]::before {
     display: block;
     margin-bottom: 4px;
@@ -1114,6 +1465,16 @@ watch(
   .ports-meta {
     justify-content: flex-start;
     padding-top: 0;
+    text-align: left;
+  }
+
+  .ports-header-aside {
+    align-items: flex-start;
+    width: 100%;
+    gap: 8px;
+  }
+
+  .ports-filter-summary {
     text-align: left;
   }
 

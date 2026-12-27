@@ -28,7 +28,7 @@ import {
   formatFullDateTime,
   formatTick,
 } from '../utils/metrics'
-import { formatBitRate, formatDataVolume, portDisplayName } from '../utils/network'
+import { formatBitRate, formatDataVolume, portDescription, portDisplayName } from '../utils/network'
 import { useErrorToasts } from '../utils/useErrorToasts'
 import AppIcon from './AppIcon.vue'
 
@@ -416,9 +416,7 @@ onBeforeUnmount(() => {
           <h3>Скорость порта</h3>
           <p>
             {{ portName }}
-            <template v-if="port.description && port.description !== portName">
-              · {{ port.description }}
-            </template>
+            · {{ portDescription(port) }}
             <template v-if="updatedLabel"> · обновлено {{ updatedLabel }}</template>
           </p>
         </div>
@@ -534,10 +532,6 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-      <p v-if="hasSeries" class="traffic-hint">
-        Ctrl + колесо мыши — масштаб · перетаскивание — сдвиг по времени
-      </p>
-
       <dl class="traffic-stats" aria-label="Статистика трафика за период">
         <div>
           <dt>Приём · среднее</dt>
@@ -855,13 +849,6 @@ onBeforeUnmount(() => {
   position: relative;
   height: 190px;
   margin-top: 8px;
-}
-
-.traffic-hint {
-  margin: 4px 0 0;
-  color: var(--text-3);
-  font-size: 10.5px;
-  line-height: 1.4;
 }
 
 .traffic-chart-wrap {

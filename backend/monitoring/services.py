@@ -234,6 +234,7 @@ def _save_interface_reading(
                     if_type=item.if_type,
                     defaults={
                         "if_description": item.description,
+                        "custom_description": item.description[:255],
                         "first_seen_at": recorded_at,
                         "last_seen_at": recorded_at,
                     },
@@ -431,6 +432,28 @@ class NetworkInterfaceNotFound(LookupError):
     """Интерфейс не найден у текущего роутера."""
 
 
+def update_network_port_description(interface_id: int, raw_description: object) -> NetworkInterface:
+    """Сохраняет редактируемое в «Табло» описание порта, не меняя данные SNMP."""
+
+    if not isinstance(raw_description, str):
+        raise ValueError("Описание порта должно быть строкой.")
+    description = raw_description.strip()
+    if len(description) > 255:
+        raise ValueError("Описание порта не должно превышать 255 символов.")
+    address = _current_router_address()
+    interface = (
+        NetworkInterface.objects.filter(pk=interface_id, router_address=address).first()
+        if address
+        else None
+    )
+    if interface is None:
+        raise NetworkInterfaceNotFound("Сетевой порт не найден.")
+    if interface.custom_description != description:
+        interface.custom_description = description
+        interface.save(update_fields=["custom_description"])
+    return interface
+
+
 def _port_snapshot_payload(sample: NetworkInterfaceSample) -> dict:
     interface = sample.interface
     return {
@@ -438,6 +461,7 @@ def _port_snapshot_payload(sample: NetworkInterfaceSample) -> dict:
         "if_index": interface.if_index,
         "name": interface.if_name,
         "description": interface.if_description,
+        "custom_description": interface.custom_description,
         "if_type": interface.if_type,
         "admin_status": sample.admin_status,
         "oper_status": sample.oper_status,
@@ -628,6 +652,7 @@ def build_port_traffic_payload(
             "if_index": interface.if_index,
             "name": interface.if_name,
             "description": interface.if_description,
+            "custom_description": interface.custom_description,
             "if_type": interface.if_type,
         },
         "range": range_key,

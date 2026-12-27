@@ -95,11 +95,25 @@ export function portDisplayName(
 }
 
 export function portDescription(
-  port: Pick<NetworkPortSnapshot, 'name' | 'description' | 'if_index'>,
+  port: Pick<NetworkPortSnapshot, 'name' | 'description' | 'custom_description' | 'if_index'>,
 ): string {
-  const description = port.description.trim()
+  const description = port.custom_description.trim()
   if (description && description !== portDisplayName(port)) return description
   return `ifIndex ${port.if_index}`
+}
+
+/** Редактируемое описание хранится только в базе «Табло». */
+export function portCustomDescription(
+  port: Pick<NetworkPortSnapshot, 'custom_description'>,
+): string {
+  return port.custom_description.trim()
+}
+
+/** Порт без действующей связи: именно такие скрывает фильтр по умолчанию. */
+export function isPortWithoutLink(
+  port: Pick<NetworkPortSnapshot, 'admin_status' | 'oper_status'>,
+): boolean {
+  return describePortStatus(port).tone === 'down'
 }
 
 export function portUtilizationWidth(value: number | null | undefined): number {

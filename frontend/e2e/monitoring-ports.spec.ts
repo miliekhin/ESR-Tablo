@@ -21,10 +21,13 @@ const MAIN_VALUES: Record<MetricsRange, { cpu: number; ram: number; temperature:
 }
 
 let portsMode: PortsMode = 'ok'
-let allPortsDisabled = false
+let allPortsWithoutLink = false
 let tick = 0
 let metricsRequests = 0
 let trafficRequests: Array<{ portId: number; range: string }> = []
+let portDescriptions: Record<number, string> = {}
+let descriptionRequests: Array<{ portId: number; body: Record<string, unknown> }> = []
+let failDescriptionPatch = false
 
 function iso(ms: number): string {
   return new Date(ms).toISOString()
@@ -40,6 +43,7 @@ function buildPorts(updatedAt: string) {
       if_index: 1,
       name: 'GE1/0/1',
       description: 'Магистраль к ядру',
+      custom_description: portDescriptions[1] ?? '',
       if_type: 6,
       admin_status: 'up',
       oper_status: 'up',
@@ -64,6 +68,7 @@ function buildPorts(updatedAt: string) {
       if_index: 2,
       name: 'GE1/0/2',
       description: 'Доступ к офису',
+      custom_description: portDescriptions[2] ?? '',
       if_type: 6,
       admin_status: 'up',
       oper_status: 'down',
@@ -88,6 +93,7 @@ function buildPorts(updatedAt: string) {
       if_index: 3,
       name: 'GE1/0/3',
       description: 'Камера наблюдения',
+      custom_description: portDescriptions[3] ?? '',
       if_type: 6,
       admin_status: 'down',
       oper_status: 'lower_layer_down',
@@ -112,6 +118,7 @@ function buildPorts(updatedAt: string) {
       if_index: 4,
       name: 'GE1/0/4',
       description: 'Резервный линк',
+      custom_description: portDescriptions[4] ?? '',
       if_type: 6,
       admin_status: 'up',
       oper_status: 'up',
@@ -132,11 +139,11 @@ function buildPorts(updatedAt: string) {
       updated_at: updatedAt,
     },
   ]
-  if (!allPortsDisabled) return ports
+  if (!allPortsWithoutLink) return ports
   return ports.map((port) => ({
     ...port,
-    admin_status: 'down',
-    oper_status: 'lower_layer_down',
+    admin_status: 'up',
+    oper_status: 'down',
     speed_mbps: null,
     rx_bps: null,
     tx_bps: null,
@@ -326,6 +333,46 @@ async function installRoutes(page: Page): Promise<void> {
       body: JSON.stringify(buildTraffic(portId, range)),
     })
   })
+  await page.route('**/api/monitoring/ports/*/', async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.fallback()
+      return
+    }
+    const url = new URL(route.request().url())
+    const parts = url.pathname.split('/')
+    const portId = Number(parts[parts.indexOf('ports') + 1])
+    let body: Record<string, unknown> = {}
+    try {
+      body = route.request().postDataJSON() as Record<string, unknown>
+    } catch {
+      body = {}
+    }
+    descriptionRequests.push({ portId, body })
+    if (failDescriptionPatch) {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: 'Не удалось сохранить описание порта. Попробуйте ещё раз.' }),
+      })
+      return
+    }
+    const raw = typeof body.custom_description === 'string' ? body.custom_description.trim() : ''
+    if (raw.length > 255) {
+      await route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: JSON.stringify({ custom_description: ['Описание порта не должно превышать 255 символов.'] }),
+      })
+      return
+    }
+    portDescriptions[portId] = raw
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'Cache-Control': 'no-store' },
+      body: JSON.stringify({ port: { id: portId, custom_description: raw } }),
+    })
+  })
 }
 
 test.describe.configure({ mode: 'serial' })
@@ -333,10 +380,18 @@ test.describe.configure({ mode: 'serial' })
 test.describe('Мониторинг сетевых портов', () => {
   test.beforeEach(async ({ page }) => {
     portsMode = 'ok'
-    allPortsDisabled = false
+    allPortsWithoutLink = false
     tick = 0
     metricsRequests = 0
     trafficRequests = []
+    portDescriptions = {
+      1: 'Магистраль к ядру',
+      2: 'Доступ к офису',
+      3: 'Камера наблюдения',
+      4: 'Резервный линк',
+    }
+    descriptionRequests = []
+    failDescriptionPatch = false
     await installRoutes(page)
   })
 
@@ -346,19 +401,31 @@ test.describe('Мониторинг сетевых портов', () => {
 
     const section = page.locator('.ports-section')
     await expect(section.getByRole('heading', { name: 'Сетевые порты', exact: true })).toBeVisible()
-    await expect(section.locator('.ports-meta')).toContainText(/Подключено: 2 из 4 · данные на/)
+    const meta = section.locator('.ports-heading .ports-meta')
+    await expect(meta).toContainText(/Подключено: 2 из 4 · данные на/)
+    const titleBox = await section.locator('#network-ports-title').boundingBox()
+    const metaBox = await meta.boundingBox()
+    expect(titleBox).not.toBeNull()
+    expect(metaBox).not.toBeNull()
+    expect(metaBox!.y).toBeGreaterThanOrEqual(titleBox!.y + titleBox!.height - 1)
+    expect(metaBox!.x).toBeCloseTo(titleBox!.x, 0)
     const checkbox = section.getByRole('checkbox', {
-      name: 'Показать отключенные порты',
+      name: 'Показывать отключенные порты',
       exact: true,
     })
     await expect(checkbox).not.toBeChecked()
-    await expect(section.locator('.ports-filter-summary')).toHaveText('Скрыто отключенных: 1')
+    await expect(section.locator('.ports-filter-summary')).toHaveText('Скрыто портов без связи: 1')
     const items = section.locator('.port-item')
     await expect(items).toHaveCount(3)
 
     const first = items.nth(0)
     await expect(first.locator('.port-row-name')).toHaveText('GE1/0/1')
-    await expect(first.locator('.port-row-desc')).toHaveText('Магистраль к ядру')
+    await expect(first.locator('.port-row-desc')).toHaveText('ifIndex 1')
+    await expect(first.locator('.port-description-value')).toHaveText('Магистраль к ядру')
+    await expect(first.locator('.port-description-edit')).toHaveAttribute(
+      'aria-label',
+      'Редактировать описание порта GE1/0/1',
+    )
     await expect(first.locator('.port-status')).toContainText('Подключён')
     await expect(first.locator('.port-link-speed')).toHaveText('1 Гбит/с')
     await expect(first.locator('.port-util-value')).toHaveText('24,5%')
@@ -368,20 +435,24 @@ test.describe('Мониторинг сетевых портов', () => {
     await expect(first.locator('.port-errors')).toContainText('Ошибки RX/TX: 0 / 4')
     await expect(first.locator('.port-util-fill')).toHaveAttribute('style', /width:\s*24\.5%/)
 
-    await expect(items.nth(1).locator('.port-status')).toContainText('Нет связи')
+    await expect(items.nth(1).locator('.port-row-name')).toHaveText('GE1/0/3')
+    await expect(items.nth(1).locator('.port-status')).toContainText('Отключён')
     await expect(items.nth(2).locator('.port-row-name')).toHaveText('GE1/0/4')
     await expect(items.nth(2).locator('.port-link-speed')).toHaveText('10 Гбит/с')
     await expect(items.nth(2).locator('.port-util-value')).toHaveText('65,0%')
-    await expect(section.getByText('GE1/0/3', { exact: true })).toHaveCount(0)
+    await expect(section.getByText('GE1/0/2', { exact: true })).toHaveCount(0)
 
     await screenshot(page, 'monitoring-ports')
 
     await checkbox.check()
     await expect(items).toHaveCount(4)
     await expect(section.locator('.ports-filter-summary')).toHaveCount(0)
-    const disabledPort = items.nth(2)
-    await expect(disabledPort.locator('.port-row-name')).toHaveText('GE1/0/3')
-    await expect(disabledPort.locator('.port-status')).toContainText('Отключён')
+    const noLinkPort = items.nth(1)
+    await expect(noLinkPort.locator('.port-row-name')).toHaveText('GE1/0/2')
+    await expect(noLinkPort.locator('.port-status')).toContainText('Нет связи')
+    const adminDownPort = items.nth(2)
+    await expect(adminDownPort.locator('.port-row-name')).toHaveText('GE1/0/3')
+    await expect(adminDownPort.locator('.port-status')).toContainText('Отключён')
     await screenshot(page, 'monitoring-ports-disabled')
     await checkbox.uncheck()
     await expect(items).toHaveCount(3)
@@ -415,7 +486,6 @@ test.describe('Мониторинг сетевых портов', () => {
     await expect(stats).toContainText('27,5 Мбит/с')
     await expect(stats).toContainText('954 МБ')
     await expect(stats).toContainText('124 МБ')
-    await expect(panel.locator('.traffic-hint')).toContainText('Ctrl + колесо мыши — масштаб')
 
     const zoomIn = panel.getByRole('button', { name: 'Приблизить график скорости по времени' })
     const zoomOut = panel.getByRole('button', { name: 'Отдалить график скорости по времени' })
@@ -511,11 +581,12 @@ test.describe('Мониторинг сетевых портов', () => {
       const section = page.locator('.ports-section')
       await expect(section.getByRole('heading', { name: 'Сетевые порты', exact: true })).toBeVisible()
       const checkbox = section.getByRole('checkbox', {
-        name: 'Показать отключенные порты',
+        name: 'Показывать отключенные порты',
         exact: true,
       })
       await expect(checkbox).not.toBeChecked()
       await expect(section.locator('.port-item')).toHaveCount(3)
+      await expect(section.locator('.port-row-desc').first()).toHaveText('ifIndex 1')
       await expect(section.locator('.ports-table-head')).toBeHidden()
 
       let overflow = await page.evaluate(
@@ -553,27 +624,27 @@ test.describe('Мониторинг сетевых портов', () => {
     })
   })
 
-  test('скрывает все отключенные порты и объясняет пустой список', async ({ page }) => {
-    allPortsDisabled = true
+  test('скрывает все порты без связи и объясняет пустой список', async ({ page }) => {
+    allPortsWithoutLink = true
     await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
     const section = page.locator('.ports-section')
     const checkbox = section.getByRole('checkbox', {
-      name: 'Показать отключенные порты',
+      name: 'Показывать отключенные порты',
       exact: true,
     })
     await expect(checkbox).not.toBeChecked()
     await expect(checkbox).toBeVisible()
     await expect(section.locator('.port-item')).toHaveCount(0)
     const filterEmpty = section.locator('.ports-filter-empty')
-    await expect(filterEmpty.getByRole('heading', { name: 'Все порты отключены' })).toBeVisible()
-    await expect(filterEmpty).toContainText('Установите флажок «Показать отключенные порты»')
+    await expect(filterEmpty.getByRole('heading', { name: 'Все порты без связи' })).toBeVisible()
+    await expect(filterEmpty).toContainText('Установите флажок «Показывать отключенные порты»')
     await expect(section.locator('.ports-meta')).toContainText('Подключено: 0 из 4')
     await expect(section.locator('.ports-table')).toHaveCount(0)
 
     await checkbox.check()
     await expect(section.locator('.port-item')).toHaveCount(4)
     await expect(filterEmpty).toHaveCount(0)
-    await expect(section.locator('.port-status').first()).toContainText('Отключён')
+    await expect(section.locator('.port-status').first()).toContainText('Нет связи')
 
     const first = section.locator('.port-item').first()
     await first
@@ -587,5 +658,96 @@ test.describe('Мониторинг сетевых портов', () => {
     await checkbox.check()
     await expect(section.locator('.port-item')).toHaveCount(4)
     await expect(section.locator('.port-item').first().locator('.traffic-panel')).toHaveCount(0)
+  })
+
+  test('редактирует описание порта в ячейке и хранит его в Табло', async ({ page }) => {
+    await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
+    const section = page.locator('.ports-section')
+    const rowFor = (name: string) => section.locator('.port-item').filter({ hasText: name })
+    let row = rowFor('GE1/0/4')
+    await expect(row.locator('.port-description-value')).toHaveText('Резервный линк')
+
+    await row
+      .getByRole('button', { name: 'Редактировать описание порта GE1/0/4', exact: true })
+      .click()
+    const input = row.getByRole('textbox', { name: 'Описание порта GE1/0/4', exact: true })
+    await expect(input).toBeVisible()
+    await expect(input).toBeFocused()
+    await expect(input).toHaveValue('Резервный линк')
+
+    await input.fill('  Резервный канал в ЦОД  ')
+    await input.press('Enter')
+    await expect.poll(() => descriptionRequests.length).toBe(1)
+    expect(descriptionRequests[0]).toEqual({
+      portId: 4,
+      body: { custom_description: 'Резервный канал в ЦОД' },
+    })
+    await expect(row.locator('.port-description-value')).toHaveText('Резервный канал в ЦОД')
+    await expect(row.getByRole('textbox')).toHaveCount(0)
+    await expect(row.locator('.port-status')).toContainText('Подключён')
+    await expect(page.locator('.toast').filter({ hasText: 'Описание порта GE1/0/4 сохранено.' })).toBeVisible()
+
+    await page.reload()
+    await expect(page.locator('.ports-section')).toBeVisible()
+    row = rowFor('GE1/0/4')
+    await expect(row.locator('.port-description-value')).toHaveText('Резервный канал в ЦОД')
+    await row
+      .getByRole('button', { name: 'Показать график скорости порта GE1/0/4', exact: true })
+      .click()
+    await expect(row.locator('.traffic-heading-copy')).toContainText(
+      'GE1/0/4 · Резервный канал в ЦОД',
+    )
+
+    await row
+      .getByRole('button', { name: 'Редактировать описание порта GE1/0/4', exact: true })
+      .click()
+    const cancelInput = row.getByRole('textbox', { name: 'Описание порта GE1/0/4', exact: true })
+    await cancelInput.fill('Не сохранять это описание')
+    await cancelInput.press('Escape')
+    await expect(row.locator('.port-description-value')).toHaveText('Резервный канал в ЦОД')
+    expect(descriptionRequests).toHaveLength(1)
+
+    failDescriptionPatch = true
+    await row
+      .getByRole('button', { name: 'Редактировать описание порта GE1/0/4', exact: true })
+      .click()
+    const failedInput = row.getByRole('textbox', { name: 'Описание порта GE1/0/4', exact: true })
+    await failedInput.fill('Описание с ошибкой')
+    await row
+      .getByRole('button', { name: 'Сохранить описание порта GE1/0/4', exact: true })
+      .click()
+    await expect(row.locator('.port-description-error')).toHaveText(
+      'Не удалось сохранить описание порта. Попробуйте ещё раз.',
+    )
+    await expect(failedInput).toBeVisible()
+    await expect(failedInput).toHaveValue('Описание с ошибкой')
+    await expect(
+      page.locator('.toast-error').filter({ hasText: 'Не удалось сохранить описание порта.' }),
+    ).toBeVisible()
+
+    await failedInput.press('Escape')
+    await expect(row.locator('.port-description-value')).toHaveText('Резервный канал в ЦОД')
+    expect(descriptionRequests).toHaveLength(2)
+
+    failDescriptionPatch = false
+    await row
+      .getByRole('button', { name: 'Редактировать описание порта GE1/0/4', exact: true })
+      .click()
+    const retryInput = row.getByRole('textbox', { name: 'Описание порта GE1/0/4', exact: true })
+    await retryInput.fill('Описание с ошибкой')
+    await retryInput.press('Enter')
+    await expect.poll(() => descriptionRequests.length).toBe(3)
+    await expect(row.locator('.port-description-value')).toHaveText('Описание с ошибкой')
+
+    await row
+      .getByRole('button', { name: 'Редактировать описание порта GE1/0/4', exact: true })
+      .click()
+    const emptyInput = row.getByRole('textbox', { name: 'Описание порта GE1/0/4', exact: true })
+    await emptyInput.fill('   ')
+    await emptyInput.press('Enter')
+    await expect.poll(() => descriptionRequests.length).toBe(4)
+    expect(descriptionRequests[3]).toEqual({ portId: 4, body: { custom_description: '' } })
+    await expect(row.locator('.port-description-edit')).toHaveClass(/is-empty/)
+    await expect(row.locator('.port-description-value')).toHaveText('Добавить описание')
   })
 })

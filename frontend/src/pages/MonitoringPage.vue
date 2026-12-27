@@ -205,6 +205,11 @@ async function loadMetrics(kind: LoadingKind): Promise<void> {
   }
 }
 
+function handlePortDescriptionSaved(portId: number, description: string): void {
+  const port = data.value?.ports.find((item) => item.id === portId)
+  if (port) port.custom_description = description
+}
+
 function selectRange(nextRange: MetricsRange): void {
   if (nextRange === range.value) return
   range.value = nextRange
@@ -429,6 +434,7 @@ onBeforeUnmount(() => {
         :loading="loading"
         :refresh-token="refreshVersion"
         @retry="refreshNow"
+        @description-saved="handlePortDescriptionSaved"
       />
     </template>
   </div>

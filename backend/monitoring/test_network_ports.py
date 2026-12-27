@@ -29,6 +29,7 @@ from .services import (
     build_ports_payload,
     prune_old_samples,
     run_monitoring_cycle,
+    update_network_port_description,
 )
 from .snmp_metrics import (
     IF_ALIAS_OID,
@@ -352,6 +353,22 @@ class NetworkPortCycleTests(TestCase):
         self.assertEqual(state.last_attempt_at, NOW)
         self.assertIsNone(state.last_success_at)
 
+    @mock.patch("monitoring.services.collect_snmp_metrics")
+    def test_custom_description_is_seeded_once_and_preserved_when_alias_changes(self, collect):
+        collect.return_value = make_reading(interfaces=(make_port(description="Uplink SNMP"),))
+        run_monitoring_cycle(now=NOW)
+        interface = NetworkInterface.objects.get(if_index=1)
+        self.assertEqual(interface.if_description, "Uplink SNMP")
+        self.assertEqual(interface.custom_description, "Uplink SNMP")
+
+        update_network_port_description(interface.pk, "  Ручное описание  ")
+        collect.return_value = make_reading(interfaces=(make_port(description="Новый alias"),))
+        run_monitoring_cycle(now=NOW + timedelta(seconds=30))
+
+        interface.refresh_from_db()
+        self.assertEqual(interface.if_description, "Новый alias")
+        self.assertEqual(interface.custom_description, "Ручное описание")
+
     def test_missing_snmp_credentials_marks_ports_collector_not_configured(self):
         router = RouterSettings.objects.get(pk=1)
         router.snmp_username = ""
@@ -463,6 +480,7 @@ class NetworkPortPayloadTests(TestCase):
             if_index=1,
             if_name="Gi0/1",
             if_description="Uplink",
+            custom_description="Магистраль от администратора",
             if_type=6,
             first_seen_at=NOW - timedelta(hours=2),
             last_seen_at=NOW,
@@ -501,6 +519,8 @@ class NetworkPortPayloadTests(TestCase):
         self.assertEqual(len(payload["ports"]), 1)
         port = payload["ports"][0]
         self.assertEqual(port["name"], "Gi0/1")
+        self.assertEqual(port["description"], "Uplink")
+        self.assertEqual(port["custom_description"], "Магистраль от администратора")
         self.assertEqual(port["rx_bps"], 3_000_000.0)
         self.assertEqual(port["tx_bps"], 4_000_000.0)
         self.assertEqual(port["rx_errors"], 10)
@@ -540,6 +560,20 @@ class NetworkPortPayloadTests(TestCase):
         self.assertEqual(payload["summary"]["samples"], 3)
         self.assertEqual(payload["summary"]["rx_errors_delta"], 3)
         self.assertEqual(payload["port"]["rx_bps"], 5_000_000.0)
+        self.assertEqual(payload["port"]["custom_description"], "Магистраль от администратора")
+
+    def test_port_traffic_fallback_identity_includes_custom_description(self):
+        other = NetworkInterface.objects.create(
+            router_address="192.168.1.1",
+            if_index=2,
+            if_name="Gi0/2",
+            if_description="SNMP alias",
+            custom_description="Описание из Табло",
+            if_type=6,
+        )
+        payload = build_port_traffic_payload(other.pk, "1h", now=NOW)
+        self.assertEqual(payload["port"]["description"], "SNMP alias")
+        self.assertEqual(payload["port"]["custom_description"], "Описание из Табло")
 
     def test_port_traffic_rejects_unknown_range_and_foreign_interface(self):
         with self.assertRaises(ValueError):
@@ -617,3 +651,78 @@ class NetworkPortApiTests(ApiTestMixin, TestCase):
             ).status_code,
             405,
         )
+
+    def test_only_admin_can_edit_port_description(self):
+        url = f"/api/monitoring/ports/{self.interface.pk}/"
+        payload = {"custom_description": "Новое описание"}
+        self.assertEqual(self.request("patch", url, payload, client=self.client).status_code, 401)
+
+        self.login(self.viewer.email, self.PASSWORD)
+        self.assertEqual(self.request("patch", url, payload, client=self.client).status_code, 403)
+
+        other_client = Client(enforce_csrf_checks=True)
+        self.login(self.other.email, self.PASSWORD, client=other_client)
+        self.assertEqual(
+            self.request("patch", url, payload, client=other_client).status_code,
+            403,
+        )
+        self.interface.refresh_from_db()
+        self.assertEqual(self.interface.custom_description, "")
+
+    def test_admin_edits_and_clears_description_without_changing_snmp_alias(self):
+        self.login(self.admin.email, self.PASSWORD)
+        url = f"/api/monitoring/ports/{self.interface.pk}/"
+
+        response = self.request(
+            "patch", url, {"custom_description": "  Аплинк в ядро  "}, client=self.client
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(
+            response.json(),
+            {"port": {"id": self.interface.pk, "custom_description": "Аплинк в ядро"}},
+        )
+        self.interface.refresh_from_db()
+        self.assertEqual(self.interface.custom_description, "Аплинк в ядро")
+        self.assertEqual(self.interface.if_description, "")
+
+        traffic = self.client.get(f"{url}traffic/?range=1h")
+        self.assertEqual(traffic.status_code, 200)
+        self.assertEqual(traffic.json()["port"]["custom_description"], "Аплинк в ядро")
+        metrics = self.client.get("/api/monitoring/metrics/?range=1h")
+        self.assertEqual(metrics.json()["ports"][0]["custom_description"], "Аплинк в ядро")
+
+        cleared = self.request("patch", url, {"custom_description": "   "}, client=self.client)
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(cleared.json()["port"]["custom_description"], "")
+        self.interface.refresh_from_db()
+        self.assertEqual(self.interface.custom_description, "")
+
+    def test_port_description_update_validates_payload_and_interface(self):
+        self.login(self.admin.email, self.PASSWORD)
+        url = f"/api/monitoring/ports/{self.interface.pk}/"
+
+        missing = self.request("patch", url, {}, client=self.client)
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("custom_description", missing.json())
+
+        wrong_type = self.request("patch", url, {"custom_description": None}, client=self.client)
+        self.assertEqual(wrong_type.status_code, 400)
+        self.assertIn("custom_description", wrong_type.json())
+
+        too_long = self.request(
+            "patch", url, {"custom_description": "я" * 256}, client=self.client
+        )
+        self.assertEqual(too_long.status_code, 400)
+        self.assertIn("255", str(too_long.json()["custom_description"]))
+
+        missing_port = self.request(
+            "patch", "/api/monitoring/ports/999999/", {"custom_description": "x"}, client=self.client
+        )
+        self.assertEqual(missing_port.status_code, 404)
+
+        self.interface.refresh_from_db()
+        self.assertEqual(self.interface.custom_description, "")
+
+        get_response = self.client.get(url)
+        self.assertEqual(get_response.status_code, 405)
