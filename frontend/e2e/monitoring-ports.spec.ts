@@ -21,6 +21,7 @@ const MAIN_VALUES: Record<MetricsRange, { cpu: number; ram: number; temperature:
 }
 
 let portsMode: PortsMode = 'ok'
+let allPortsDisabled = false
 let tick = 0
 let metricsRequests = 0
 let trafficRequests: Array<{ portId: number; range: string }> = []
@@ -33,7 +34,7 @@ function buildPorts(updatedAt: string) {
   const seenAt = iso(Date.now() - 24 * 60 * 60 * 1000)
   const rxMbps = 245 + tick
   const txMbps = 32 + tick * 0.25
-  return [
+  const ports = [
     {
       id: 1,
       if_index: 1,
@@ -131,6 +132,24 @@ function buildPorts(updatedAt: string) {
       updated_at: updatedAt,
     },
   ]
+  if (!allPortsDisabled) return ports
+  return ports.map((port) => ({
+    ...port,
+    admin_status: 'down',
+    oper_status: 'lower_layer_down',
+    speed_mbps: null,
+    rx_bps: null,
+    tx_bps: null,
+    rx_bytes_delta: null,
+    tx_bytes_delta: null,
+    rx_utilization_percent: null,
+    tx_utilization_percent: null,
+    utilization_percent: null,
+    rx_errors: null,
+    tx_errors: null,
+    rx_errors_delta: null,
+    tx_errors_delta: null,
+  }))
 }
 
 function portsCollector(hasPorts: boolean, lastUpdated: string | null) {
@@ -314,6 +333,7 @@ test.describe.configure({ mode: 'serial' })
 test.describe('Мониторинг сетевых портов', () => {
   test.beforeEach(async ({ page }) => {
     portsMode = 'ok'
+    allPortsDisabled = false
     tick = 0
     metricsRequests = 0
     trafficRequests = []
@@ -327,8 +347,14 @@ test.describe('Мониторинг сетевых портов', () => {
     const section = page.locator('.ports-section')
     await expect(section.getByRole('heading', { name: 'Сетевые порты', exact: true })).toBeVisible()
     await expect(section.locator('.ports-meta')).toContainText(/Подключено: 2 из 4 · данные на/)
+    const checkbox = section.getByRole('checkbox', {
+      name: 'Показать отключенные порты',
+      exact: true,
+    })
+    await expect(checkbox).not.toBeChecked()
+    await expect(section.locator('.ports-filter-summary')).toHaveText('Скрыто отключенных: 1')
     const items = section.locator('.port-item')
-    await expect(items).toHaveCount(4)
+    await expect(items).toHaveCount(3)
 
     const first = items.nth(0)
     await expect(first.locator('.port-row-name')).toHaveText('GE1/0/1')
@@ -343,11 +369,22 @@ test.describe('Мониторинг сетевых портов', () => {
     await expect(first.locator('.port-util-fill')).toHaveAttribute('style', /width:\s*24\.5%/)
 
     await expect(items.nth(1).locator('.port-status')).toContainText('Нет связи')
-    await expect(items.nth(2).locator('.port-status')).toContainText('Отключён')
-    await expect(items.nth(3).locator('.port-link-speed')).toHaveText('10 Гбит/с')
-    await expect(items.nth(3).locator('.port-util-value')).toHaveText('65,0%')
+    await expect(items.nth(2).locator('.port-row-name')).toHaveText('GE1/0/4')
+    await expect(items.nth(2).locator('.port-link-speed')).toHaveText('10 Гбит/с')
+    await expect(items.nth(2).locator('.port-util-value')).toHaveText('65,0%')
+    await expect(section.getByText('GE1/0/3', { exact: true })).toHaveCount(0)
 
     await screenshot(page, 'monitoring-ports')
+
+    await checkbox.check()
+    await expect(items).toHaveCount(4)
+    await expect(section.locator('.ports-filter-summary')).toHaveCount(0)
+    const disabledPort = items.nth(2)
+    await expect(disabledPort.locator('.port-row-name')).toHaveText('GE1/0/3')
+    await expect(disabledPort.locator('.port-status')).toContainText('Отключён')
+    await screenshot(page, 'monitoring-ports-disabled')
+    await checkbox.uncheck()
+    await expect(items).toHaveCount(3)
 
     const expandButton = section.getByRole('button', {
       name: 'Показать график скорости порта GE1/0/1',
@@ -442,13 +479,13 @@ test.describe('Мониторинг сетевых портов', () => {
     const beforeRetry = metricsRequests
     await empty.getByRole('button', { name: 'Повторить', exact: true }).click()
     await expect.poll(() => metricsRequests).toBeGreaterThan(beforeRetry)
-    await expect(section.locator('.port-item')).toHaveCount(4)
+    await expect(section.locator('.port-item')).toHaveCount(3)
     await expect(section.locator('.ports-banner')).toHaveCount(0)
 
     portsMode = 'stale'
     await page.getByRole('button', { name: 'Обновить данные мониторинга', exact: true }).click()
     await expect(section.locator('.ports-banner')).toContainText('Данные о портах устарели')
-    await expect(section.locator('.port-item')).toHaveCount(4)
+    await expect(section.locator('.port-item')).toHaveCount(3)
 
     portsMode = 'ok'
     await page.getByRole('button', { name: 'Обновить данные мониторинга', exact: true }).click()
@@ -473,13 +510,27 @@ test.describe('Мониторинг сетевых портов', () => {
       await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
       const section = page.locator('.ports-section')
       await expect(section.getByRole('heading', { name: 'Сетевые порты', exact: true })).toBeVisible()
-      await expect(section.locator('.port-item')).toHaveCount(4)
+      const checkbox = section.getByRole('checkbox', {
+        name: 'Показать отключенные порты',
+        exact: true,
+      })
+      await expect(checkbox).not.toBeChecked()
+      await expect(section.locator('.port-item')).toHaveCount(3)
       await expect(section.locator('.ports-table-head')).toBeHidden()
 
-      const overflow = await page.evaluate(
+      let overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth,
       )
       expect(overflow).toBeLessThanOrEqual(1)
+
+      await checkbox.check()
+      await expect(section.locator('.port-item')).toHaveCount(4)
+      overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      )
+      expect(overflow).toBeLessThanOrEqual(1)
+      await checkbox.uncheck()
+      await expect(section.locator('.port-item')).toHaveCount(3)
 
       const first = section.locator('.port-item').first()
       await first
@@ -500,5 +551,41 @@ test.describe('Мониторинг сетевых портов', () => {
       expect(mobileOverflow).toBeLessThanOrEqual(1)
       await screenshot(page, 'monitoring-ports-mobile')
     })
+  })
+
+  test('скрывает все отключенные порты и объясняет пустой список', async ({ page }) => {
+    allPortsDisabled = true
+    await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
+    const section = page.locator('.ports-section')
+    const checkbox = section.getByRole('checkbox', {
+      name: 'Показать отключенные порты',
+      exact: true,
+    })
+    await expect(checkbox).not.toBeChecked()
+    await expect(checkbox).toBeVisible()
+    await expect(section.locator('.port-item')).toHaveCount(0)
+    const filterEmpty = section.locator('.ports-filter-empty')
+    await expect(filterEmpty.getByRole('heading', { name: 'Все порты отключены' })).toBeVisible()
+    await expect(filterEmpty).toContainText('Установите флажок «Показать отключенные порты»')
+    await expect(section.locator('.ports-meta')).toContainText('Подключено: 0 из 4')
+    await expect(section.locator('.ports-table')).toHaveCount(0)
+
+    await checkbox.check()
+    await expect(section.locator('.port-item')).toHaveCount(4)
+    await expect(filterEmpty).toHaveCount(0)
+    await expect(section.locator('.port-status').first()).toContainText('Отключён')
+
+    const first = section.locator('.port-item').first()
+    await first
+      .getByRole('button', { name: 'Показать график скорости порта GE1/0/1', exact: true })
+      .click()
+    await expect(first.locator('.traffic-panel')).toBeVisible()
+
+    await checkbox.uncheck()
+    await expect(section.locator('.port-item')).toHaveCount(0)
+    await expect(filterEmpty).toBeVisible()
+    await checkbox.check()
+    await expect(section.locator('.port-item')).toHaveCount(4)
+    await expect(section.locator('.port-item').first().locator('.traffic-panel')).toHaveCount(0)
   })
 })

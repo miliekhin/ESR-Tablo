@@ -33,6 +33,7 @@ const emit = defineEmits<{
 
 const auth = useAuthStore()
 const expandedPortId = ref<number | null>(null)
+const showDisabledPorts = ref(false)
 const countFormatter = new Intl.NumberFormat('ru-RU')
 
 const reasonMessages: Record<string, string> = {
@@ -47,6 +48,14 @@ const reasonMessages: Record<string, string> = {
 
 const sortedPorts = computed(() =>
   [...props.ports].sort((left, right) => left.if_index - right.if_index || left.id - right.id),
+)
+const disabledPortsCount = computed(
+  () => sortedPorts.value.filter((port) => port.admin_status !== 'up').length,
+)
+const visiblePorts = computed(() =>
+  showDisabledPorts.value
+    ? sortedPorts.value
+    : sortedPorts.value.filter((port) => port.admin_status === 'up'),
 )
 const connectedCount = computed(
   () => sortedPorts.value.filter((port) => describePortStatus(port).tone === 'up').length,
@@ -210,7 +219,7 @@ function utilizationClass(port: NetworkPortSnapshot): 'is-high' | '' {
 }
 
 watch(
-  () => props.ports,
+  visiblePorts,
   (nextPorts) => {
     if (
       expandedPortId.value !== null &&
@@ -245,6 +254,16 @@ watch(
         <template v-else>Опрос каждые {{ collector.interval_seconds }} с</template>
       </p>
     </header>
+
+    <div v-if="sortedPorts.length" class="ports-filter-bar">
+      <label class="ports-filter">
+        <input v-model="showDisabledPorts" type="checkbox" />
+        <span>Показать отключенные порты</span>
+      </label>
+      <span v-if="!showDisabledPorts && disabledPortsCount" class="ports-filter-summary">
+        Скрыто отключенных: {{ disabledPortsCount }}
+      </span>
+    </div>
 
     <div
       v-if="stateBanner"
@@ -288,6 +307,20 @@ watch(
     </div>
 
     <div
+      v-else-if="!visiblePorts.length"
+      class="ports-filter-empty"
+      role="status"
+    >
+      <span class="ports-filter-empty-icon" aria-hidden="true">
+        <AppIcon name="ethernet" :size="19" />
+      </span>
+      <div>
+        <h3>Все порты отключены</h3>
+        <p>Установите флажок «Показать отключенные порты», чтобы увидеть их список.</p>
+      </div>
+    </div>
+
+    <div
       v-else
       class="ports-table"
       :class="{ 'is-refreshing': loading }"
@@ -306,7 +339,7 @@ watch(
 
       <div class="ports-list" role="rowgroup">
         <div
-          v-for="port in sortedPorts"
+          v-for="port in visiblePorts"
           :key="port.id"
           class="port-item"
           :class="{ 'is-open': isExpanded(port.id) }"
@@ -476,6 +509,96 @@ watch(
 
 .ports-spinner {
   color: var(--accent);
+}
+
+.ports-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+
+.ports-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  transition:
+    border-color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease);
+}
+
+.ports-filter:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.ports-filter:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ports-filter input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.ports-filter-summary {
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.ports-filter-empty {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-top: 13px;
+  padding: 14px 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.ports-filter-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-3);
+}
+
+.ports-filter-empty h3 {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.ports-filter-empty p {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .ports-banner {
