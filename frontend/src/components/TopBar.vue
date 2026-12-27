@@ -55,9 +55,6 @@ const initials = computed(() => {
         @click="toast.togglePanel()"
       >
         <AppIcon name="bell" :size="20" />
-        <span v-if="toast.totalCount" class="notifications-badge" aria-hidden="true">
-          {{ toast.totalCount }}
-        </span>
       </button>
     </div>
   </header>
@@ -181,26 +178,6 @@ const initials = computed(() => {
 .notifications-trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-.notifications-badge {
-  position: absolute;
-  top: -5px;
-  right: -5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
-  border-radius: var(--radius-pill);
-  background: var(--danger-solid);
-  color: #ffffff;
-  box-shadow: 0 0 0 2px var(--surface);
-  font-size: 9.5px;
-  font-weight: 700;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 960px) {

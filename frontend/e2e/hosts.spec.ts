@@ -1312,7 +1312,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect.poll(() => page.evaluate(() => document.body.classList.contains('host-group-drag-active'))).toBe(false)
   })
 
-  test('редактор групп: меняет мониторинг хоста и показывает строки конфигурации при ошибке роутера', async ({
+  test('редактор групп: меняет мониторинг хоста и показывает ошибку роутера только во всплывающем уведомлении', async ({
     page,
   }) => {
     mode = 'multi'
@@ -1354,16 +1354,25 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect.poll(() => groupSaveRequests.length).toBe(1)
     expect(groupSaveRequests[0].monitoring).toEqual({ '101': true, '102': false })
 
-    const errorBox = dialog.locator('.groups-editor-error')
-    await expect(errorBox).toBeVisible()
-    await expect(errorBox).toContainText('Изменения отменены командой rollback.')
-    await expect(errorBox).toContainText('Отправленные на роутер строки конфигурации')
-    await expect(errorBox.locator('pre code')).toHaveText(sentLines.join('\n'))
+    await expect(dialog.locator('.groups-editor-error')).toHaveCount(0)
+    await expect(dialog.locator('[role="alert"]')).toHaveCount(0)
     const errorToast = page.locator('.toast-error').last()
     await expect(errorToast).toBeVisible()
     await expect(errorToast).toContainText('Изменения отменены командой rollback.')
+    await expect(errorToast).toContainText('Отправленные на роутер строки конфигурации:')
+    await expect(errorToast).toContainText(sentLines.join(' '))
     await expect(dialog).toBeVisible()
     await screenshot(page, 'hosts-group-monitoring-error')
+
+    // Полный текст ошибки и конфигурации доступен только из уведомления.
+    await errorToast.locator('.toast-open').click()
+    const detail = page.locator('.notice-detail')
+    await expect(detail).toContainText('Изменения отменены командой rollback.')
+    await expect(detail).toContainText('Отправленные на роутер строки конфигурации:')
+    await expect(detail.locator('.notice-detail-message')).toContainText(sentLines.join('\n'))
+    await page.keyboard.press('Escape')
+    await expect(detail).toHaveCount(0)
+    await expect(dialog).toBeVisible()
 
     groupMonitoringError = null
     await dialog.getByRole('button', { name: 'Применить', exact: true }).click()
@@ -1416,7 +1425,8 @@ test.describe('Хосты — доступность по IP SLA', () => {
     const toast = page.locator('.toast-error').last()
     await expect(toast).toBeVisible()
     await expect(toast).toContainText('Укажите название группы №1.')
-    await expect(dialog.locator('.groups-editor-error')).toContainText('Укажите название группы №1.')
+    await expect(dialog.locator('.groups-editor-error')).toHaveCount(0)
+    await expect(dialog.locator('[role="alert"]')).toHaveCount(0)
     expect(groupSaveRequests).toHaveLength(0)
   })
 

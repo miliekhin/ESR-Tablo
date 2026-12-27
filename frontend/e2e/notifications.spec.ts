@@ -64,7 +64,8 @@ test.describe('Центр уведомлений', () => {
 
     const trigger = page.locator('.notifications-trigger')
     await expect(trigger).toHaveAttribute('aria-label', 'Открыть сообщения')
-    await expect(trigger.locator('.notifications-badge')).toHaveText('32')
+    await expect(trigger.locator('.notifications-badge')).toHaveCount(0)
+    expect((await trigger.innerText()).trim()).toBe('')
     await expect(page.locator('.toast-region .toast')).toHaveCount(32)
 
     // Кликабельность панели важнее активных тостов: после проверки лимита убираем их из стека.
@@ -73,7 +74,7 @@ test.describe('Центр уведомлений', () => {
 
     // История сообщений сохраняется после перезагрузки страницы.
     await page.reload()
-    await expect(page.locator('.notifications-badge')).toHaveText('32')
+    await expect(page.locator('.notifications-badge')).toHaveCount(0)
     await trigger.click()
 
     const panel = page.locator('#notifications-panel')
@@ -109,11 +110,11 @@ test.describe('Центр уведомлений', () => {
 
     await screenshot(page, 'notifications-panel')
 
-    // Закрытие карточки удаляет её из истории и из счётчика.
+    // Закрытие карточки удаляет её из истории; счётчик на кнопке не выводится.
     await cards.first().locator('.notice-card-close').click()
     await expect(cards).toHaveCount(31)
     await expect(cards.first()).toContainText('Уведомление 33')
-    await expect(trigger.locator('.notifications-badge')).toHaveText('31')
+    await expect(trigger.locator('.notifications-badge')).toHaveCount(0)
 
     // Карточка раскрывается в модальное окно с полным текстом.
     await cards.first().locator('.notice-card-open').click()

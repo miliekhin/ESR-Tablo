@@ -82,8 +82,6 @@ for (const group of props.groups) {
 }
 
 const busy = ref(false)
-const error = ref('')
-const errorLines = ref<string[]>([])
 const editorRoot = ref<HTMLElement | null>(null)
 const dragState = ref<GroupDragState | null>(null)
 const groupDrop = ref<number | null>(null)
@@ -119,8 +117,6 @@ function clearGroupDrag(): void {
 }
 
 function addGroup(): void {
-  error.value = ''
-  errorLines.value = []
   const names = new Set(draft.groups.map((group) => group.name.trim().toLocaleLowerCase()))
   let name = 'Новая группа'
   let suffix = 2
@@ -144,7 +140,6 @@ function addGroup(): void {
 
 function removeGroup(index: number): void {
   if (draft.groups.length <= 1) return
-  error.value = ''
   const [removed] = draft.groups.splice(index, 1)
   if (removed.is_default) {
     const nextDefault = draft.groups[0] ?? draft.groups.find((group) => group.is_default)
@@ -564,13 +559,9 @@ async function applyChanges(): Promise<void> {
   formToasts.resolve('groups-editor')
   const validationError = validateDraft()
   if (validationError) {
-    error.value = validationError
-    errorLines.value = []
     formToasts.notify('groups-editor', validationError)
     return
   }
-  error.value = ''
-  errorLines.value = []
   busy.value = true
   const monitoring: Record<number, boolean> = {}
   for (const group of draft.groups) {
@@ -591,23 +582,21 @@ async function applyChanges(): Promise<void> {
     })
     emit('saved', response.groups)
   } catch (caught) {
-    const message = errorMessage(
+    let message = errorMessage(
       caught,
       'Не удалось сохранить группы хостов. Попробуйте ещё раз.',
     )
-    error.value = message
-    formToasts.notify('groups-editor', message)
-    errorLines.value = []
     if (caught instanceof ApiError && caught.data && typeof caught.data === 'object') {
       const lines = (caught.data as { config_lines?: unknown }).config_lines
       if (Array.isArray(lines)) {
-        errorLines.value = lines.filter((line): line is string => typeof line === 'string')
+        const configLines = lines.filter((line): line is string => typeof line === 'string')
+        if (configLines.length) {
+          message +=
+            '\n\nОтправленные на роутер строки конфигурации:\n' + configLines.join('\n')
+        }
       }
     }
-    await nextTick()
-    editorRoot.value
-      ?.querySelector<HTMLElement>('.groups-editor-error')
-      ?.scrollIntoView({ block: 'nearest' })
+    formToasts.notify('groups-editor', message)
   } finally {
     busy.value = false
   }
@@ -633,19 +622,6 @@ async function applyChanges(): Promise<void> {
           хост в другую группу, перетащите его на блок нужной группы или выберите группу в списке.
           Флажок «Мониторинг» включает или отключает IP SLA-тест на роутере при применении.
         </p>
-
-        <div v-if="error" class="groups-editor-error" role="alert">
-          <AppIcon name="alert-circle" :size="18" />
-          <div class="groups-editor-error-copy">
-            <span>{{ error }}</span>
-            <div v-if="errorLines.length" class="groups-editor-config-lines">
-              <span class="groups-editor-config-title">
-                Отправленные на роутер строки конфигурации
-              </span>
-              <pre><code>{{ errorLines.join('\n') }}</code></pre>
-            </div>
-          </div>
-        </div>
 
         <div class="groups-editor-toolbar">
           <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="addGroup">
@@ -905,55 +881,6 @@ async function applyChanges(): Promise<void> {
   color: var(--text-2);
   font-size: 12.5px;
   line-height: 1.55;
-}
-
-.groups-editor-error {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  margin-top: 14px;
-  padding: 10px 12px;
-  border: 1px solid var(--danger-border);
-  border-radius: var(--radius-md);
-  background: var(--danger-soft);
-  color: var(--danger);
-  font-size: 12.5px;
-  line-height: 1.45;
-}
-
-.groups-editor-error svg {
-  flex: none;
-  margin-top: 1px;
-}
-
-.groups-editor-error-copy {
-  min-width: 0;
-  flex: 1;
-}
-
-.groups-editor-config-lines {
-  margin-top: 9px;
-  padding-top: 8px;
-  border-top: 1px solid var(--danger-border);
-}
-
-.groups-editor-config-title {
-  display: block;
-  font-weight: 700;
-}
-
-.groups-editor-config-lines pre {
-  margin: 5px 0 0;
-  padding: 8px 10px;
-  border: 1px solid var(--danger-border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text);
-  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 .groups-editor-toolbar {

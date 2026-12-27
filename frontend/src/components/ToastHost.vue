@@ -163,6 +163,7 @@ function releaseFocus(event: FocusEvent, id: number): void {
   font-size: 13.5px;
   font-weight: 500;
   line-height: 1.45;
+  white-space: pre-line;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
