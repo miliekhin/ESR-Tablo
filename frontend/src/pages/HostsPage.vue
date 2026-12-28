@@ -1641,7 +1641,7 @@ onBeforeUnmount(() => {
 }
 
 .add-host-button > span {
-  transform: translateY(-2px);
+  transform: translateY(-1px);
 }
 
 .group-toggle-button {
