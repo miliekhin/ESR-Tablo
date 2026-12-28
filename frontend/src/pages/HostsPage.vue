@@ -1640,6 +1640,10 @@ onBeforeUnmount(() => {
   outline-offset: 2px;
 }
 
+.add-host-button > span {
+  transform: translateY(-2px);
+}
+
 .group-toggle-button {
   display: inline-flex;
   align-items: center;
