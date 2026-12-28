@@ -42,7 +42,9 @@ let nextGroupId = 2
 let groupSaveRequests: Array<{
   groups: Array<{ id: number | null; name: string; description: string; hosts: number[] }>
   monitoring: Record<string, boolean>
+  deleted_hosts?: number[]
 }> = []
+let dismissedHostIds = new Set<number>()
 let groupSaveError = ''
 let groupMonitoringError: {
   status: number
@@ -291,7 +293,7 @@ function buildPayload() {
     ...createdHosts
       .filter((host) => host.method === 'ip_sla')
       .map((host) => host.id),
-  ]
+  ].filter((id) => !dismissedHostIds.has(id))
   const rawHosts = hasHosts
     ? mode === 'new-host'
       ? [
@@ -305,7 +307,8 @@ function buildPayload() {
       ]
     : []
   rawHosts.push(...createdHosts)
-  const hosts = rawHosts.map((host) =>
+  const activeRawHosts = rawHosts.filter((host) => !dismissedHostIds.has(host.id))
+  const hosts = activeRawHosts.map((host) =>
     monitoringState[host.id] === false
       ? { ...host, status: 'disabled', status_code: null, response_ms: null }
       : host,
@@ -452,6 +455,7 @@ async function installGroupsRoute(page: Page): Promise<void> {
     const body = route.request().postDataJSON() as {
       groups: Array<{ id: number | null; name: string; description: string; hosts: number[] }>
       monitoring?: Record<string, boolean>
+      deleted_hosts?: number[]
     }
     groupSaveRequests.push(body)
     if (groupSaveDelayMs > 0) {
@@ -488,7 +492,11 @@ async function installGroupsRoute(page: Page): Promise<void> {
       for (const group of saved) group.is_default = group.id === defaultGroup.id
     }
     nextGroupId = nextId
-    groupsState = saved.map(({ position: _discard, ...group }) => group)
+    for (const hostId of body.deleted_hosts ?? []) dismissedHostIds.add(hostId)
+    groupsState = saved.map(({ position: _discard, ...group }) => ({
+      ...group,
+      hosts: group.hosts.filter((hostId) => !dismissedHostIds.has(hostId)),
+    }))
     for (const [hostId, enabled] of Object.entries(body.monitoring ?? {})) {
       monitoringState[Number(hostId)] = enabled
     }
@@ -625,6 +633,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     autoSyncIntervalMockSeconds = 300
     latencyRequests.length = 0
     groupsState = null
+    dismissedHostIds = new Set()
     nextGroupId = 2
     groupSaveRequests = []
     groupSaveError = ''
@@ -1281,6 +1290,14 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await dialog.getByRole('button', { name: 'Добавить группу' }).click()
     await dialog.getByLabel('Название группы 4').fill('Временная')
     await dialog.getByRole('button', { name: 'Удалить группу Временная' }).click()
+    const deleteGroupConfirm = page.getByRole('dialog', {
+      name: 'Удалить группу «Временная»?',
+    })
+    await expect(deleteGroupConfirm).toBeVisible()
+    await expect(deleteGroupConfirm.locator('.group-removal-extra')).toHaveCount(0)
+    await screenshot(page, 'hosts-group-delete-confirm')
+    await deleteGroupConfirm.getByRole('button', { name: 'Удалить группу', exact: true }).click()
+    await expect(deleteGroupConfirm).toHaveCount(0)
     await expect(dialog.locator('.group-editor-card')).toHaveCount(3)
     await screenshot(page, 'hosts-groups-editor')
     await dialog.getByRole('button', { name: 'Применить', exact: true }).click()
@@ -1293,6 +1310,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
         { id: null, name: 'Архив', description: 'Пустая группа', hosts: [] },
       ],
       monitoring: { '101': true, '102': true },
+      deleted_hosts: [],
     })
 
     const cards = page.locator('.host-group-card')
@@ -1314,6 +1332,125 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await reopened.getByRole('button', { name: 'Отмена', exact: true }).click()
     await expect(reopened).toHaveCount(0)
     await expect(page.locator('.host-group-card h2')).toHaveText(['Резерв', 'Основные', 'Архив'])
+  })
+
+  test('редактор групп: удаление хоста требует подтверждения и уходит в deleted_hosts', async ({
+    page,
+  }) => {
+    mode = 'multi'
+    await goToHosts(page)
+    await page.getByRole('button', { name: 'Изменить', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Редактор групп' })
+
+    const deleteHost = dialog.getByRole('button', { name: 'Удалить хост Филиал Москва' })
+    await deleteHost.click()
+    const confirm = page.getByRole('dialog', { name: 'Удалить хост «Филиал Москва»?' })
+    await expect(confirm).toBeVisible()
+    await expect(confirm).toContainText('будет удалён из «Табло»')
+    await expect(confirm).toContainText('IP SLA-тест на роутере останется без изменений')
+    await expect(confirm.locator('.group-removal-extra')).toHaveCount(0)
+    await screenshot(page, 'host-delete-confirm')
+
+    await confirm.getByRole('button', { name: 'Отмена', exact: true }).click()
+    await expect(confirm).toHaveCount(0)
+    await expect(dialog.locator('.group-host-name')).toHaveText(['Ростов', 'Филиал Москва'])
+    expect(groupSaveRequests).toHaveLength(0)
+
+    await deleteHost.click()
+    const secondConfirm = page.getByRole('dialog', { name: 'Удалить хост «Филиал Москва»?' })
+    await secondConfirm.getByRole('button', { name: 'Удалить хост', exact: true }).click()
+    await expect(secondConfirm).toHaveCount(0)
+    await expect(dialog.locator('.group-host-name')).toHaveText(['Ростов'])
+    await expect(dialog.locator('.group-host-item[data-host-id="102"]')).toHaveCount(0)
+    expect(groupSaveRequests).toHaveLength(0)
+
+    await dialog.getByRole('button', { name: 'Применить', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect.poll(() => groupSaveRequests.length).toBe(1)
+    expect(groupSaveRequests[0].groups[0].hosts).toEqual([101])
+    expect(groupSaveRequests[0].deleted_hosts).toEqual([102])
+    await expect(page.locator('.host-row[data-host-id="102"]')).toHaveCount(0)
+    await expect(page.locator('.host-row[data-host-id="101"]')).toBeVisible()
+  })
+
+  test('редактор групп: удаление группы с хостами без переноса удаляет хосты после подтверждения', async ({
+    page,
+  }) => {
+    mode = 'multi'
+    groupsState = [
+      { id: 1, name: 'Общая группа', description: '', is_default: true, hosts: [101] },
+      { id: 2, name: 'Резерв', description: 'Узлы филиала', is_default: false, hosts: [102] },
+    ]
+    nextGroupId = 3
+    await goToHosts(page)
+    await page.getByRole('button', { name: 'Изменить', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Редактор групп' })
+    await expect(dialog.locator('.group-editor-card')).toHaveCount(2)
+
+    await dialog.getByRole('button', { name: 'Удалить группу Резерв' }).click()
+    const confirm = page.getByRole('dialog', { name: 'Удалить группу «Резерв»?' })
+    await expect(confirm).toBeVisible()
+    await expect(confirm).toContainText('и все её хосты (1) будут удалены из «Табло»')
+    const transfer = confirm.getByRole('checkbox', { name: 'Перенести хосты в другую группу' })
+    await expect(transfer).not.toBeChecked()
+    await expect(confirm.getByLabel('Группа для переноса')).toHaveCount(0)
+    expect(groupSaveRequests).toHaveLength(0)
+
+    await confirm.getByRole('button', { name: 'Удалить группу и хосты', exact: true }).click()
+    await expect(confirm).toHaveCount(0)
+    await expect(dialog.locator('.group-editor-card')).toHaveCount(1)
+    await expect(dialog.locator('.group-name-input')).toHaveValue('Общая группа')
+    await expect(dialog.locator('.group-host-item[data-host-id="102"]')).toHaveCount(0)
+
+    await dialog.getByRole('button', { name: 'Применить', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect.poll(() => groupSaveRequests.length).toBe(1)
+    expect(groupSaveRequests[0].groups).toHaveLength(1)
+    expect(groupSaveRequests[0].groups[0].hosts).toEqual([101])
+    expect(groupSaveRequests[0].deleted_hosts).toEqual([102])
+    await expect(page.locator('.host-group-card h2')).toHaveText(['Общая группа'])
+    await expect(page.locator('.host-row[data-host-id="102"]')).toHaveCount(0)
+    await expect(page.locator('.host-row[data-host-id="101"]')).toBeVisible()
+  })
+
+  test('редактор групп: удаление группы с переносом хостов в другую группу', async ({
+    page,
+  }) => {
+    mode = 'multi'
+    groupsState = [
+      { id: 1, name: 'Общая группа', description: '', is_default: true, hosts: [101] },
+      { id: 2, name: 'Резерв', description: 'Узлы филиала', is_default: false, hosts: [102] },
+    ]
+    nextGroupId = 3
+    await goToHosts(page)
+    await page.getByRole('button', { name: 'Изменить', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Редактор групп' })
+    await dialog.getByRole('button', { name: 'Удалить группу Резерв' }).click()
+    const confirm = page.getByRole('dialog', { name: 'Удалить группу «Резерв»?' })
+    await confirm.getByRole('checkbox', { name: 'Перенести хосты в другую группу' }).check()
+    await expect(confirm.getByText('Хосты (1) будут перенесены в выбранную группу.')).toBeVisible()
+    await expect(confirm.getByLabel('Группа для переноса')).toHaveValue('group-draft-1')
+    await screenshot(page, 'hosts-group-delete-transfer')
+
+    await confirm.getByRole('button', { name: 'Удалить группу', exact: true }).click()
+    await expect(confirm).toHaveCount(0)
+    await expect(dialog.locator('.group-editor-card')).toHaveCount(1)
+    await expect(dialog.locator('.group-host-item[data-host-id="102"]')).toHaveCount(1)
+    await expect(dialog.locator('.group-host-item[data-host-id="101"]')).toHaveCount(1)
+    await expect(
+      dialog.getByRole('checkbox', { name: 'Мониторинг хоста Филиал Москва' }),
+    ).toBeChecked()
+
+    await dialog.getByRole('button', { name: 'Применить', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect.poll(() => groupSaveRequests.length).toBe(1)
+    expect(groupSaveRequests[0].groups).toEqual([
+      { id: 1, name: 'Общая группа', description: '', hosts: [101, 102] },
+    ])
+    expect(groupSaveRequests[0].deleted_hosts).toEqual([])
+    await expect(page.locator('.host-group-card')).toHaveCount(1)
+    await expect(page.locator('.host-row[data-host-id="101"]')).toBeVisible()
+    await expect(page.locator('.host-row[data-host-id="102"]')).toBeVisible()
   })
 
   test('редактор групп: стрелки плавно меняют порядок групп и хостов', async ({ page }) => {
@@ -1430,7 +1567,8 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(ghost).toContainText('ID 102')
     await expect(ghost.locator('.group-host-select select')).toHaveCount(1)
     await expect(ghost.locator('.host-drag-handle .grip-dots')).toHaveCount(1)
-    await expect(ghost.locator('.host-order-actions .icon-button')).toHaveCount(2)
+    await expect(ghost.locator('.host-order-actions .icon-button')).toHaveCount(3)
+    await expect(ghost.locator('.host-delete-button')).toHaveCount(1)
     expect((await ghost.innerText()).replace(/\s+/g, ' ').trim()).toBe(sourceText)
 
     const ghostBox = await ghost.boundingBox()

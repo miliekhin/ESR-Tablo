@@ -70,6 +70,7 @@ class IpslaHost(models.Model):
     source_interface_cli = models.CharField(max_length=128, blank=True, default="")
     is_manual = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
+    is_dismissed = models.BooleanField(default=False)
     monitoring_enabled = models.BooleanField(default=True)
     last_checked_at = models.DateTimeField(null=True, blank=True)
     first_seen_at = models.DateTimeField(default=timezone.now)

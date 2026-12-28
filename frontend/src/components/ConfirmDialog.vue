@@ -11,8 +11,15 @@ withDefaults(
     tone?: 'danger' | 'primary'
     icon?: string
     busy?: boolean
+    confirmDisabled?: boolean
   }>(),
-  { cancelLabel: 'Отмена', tone: 'primary', icon: 'alert-circle', busy: false },
+  {
+    cancelLabel: 'Отмена',
+    tone: 'primary',
+    icon: 'alert-circle',
+    busy: false,
+    confirmDisabled: false,
+  },
 )
 
 const emit = defineEmits<{ close: []; confirm: [] }>()
@@ -27,6 +34,7 @@ const emit = defineEmits<{ close: []; confirm: [] }>()
         </span>
         <p>{{ message }}</p>
       </div>
+      <slot />
     </div>
     <footer class="confirm-footer">
       <button type="button" class="btn btn-secondary" data-autofocus :disabled="busy" @click="emit('close')">
@@ -36,7 +44,7 @@ const emit = defineEmits<{ close: []; confirm: [] }>()
         type="button"
         class="btn"
         :class="tone === 'danger' ? 'btn-danger' : 'btn-primary'"
-        :disabled="busy"
+        :disabled="busy || confirmDisabled"
         @click="emit('confirm')"
       >
         <span v-if="busy" class="spinner spinner-sm" aria-hidden="true"></span>

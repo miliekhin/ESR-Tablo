@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 
 import { ApiError, apiRequest, errorMessage } from '../api/http'
 import { useErrorToasts } from '../utils/useErrorToasts'
 import type { HostGroup, HostRow } from '../types'
 import AppIcon from './AppIcon.vue'
 import BaseModal from './BaseModal.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
 
 interface DraftGroup {
   uid: string
@@ -45,6 +46,10 @@ interface HostDropTarget {
   index: number
 }
 
+type RemovalTarget =
+  | { type: 'host'; groupUid: string; host: HostRow }
+  | { type: 'group'; groupUid: string }
+
 const props = defineProps<{
   groups: HostGroup[]
 }>()
@@ -82,6 +87,10 @@ for (const group of props.groups) {
 }
 
 const busy = ref(false)
+const pendingRemoval = ref<RemovalTarget | null>(null)
+const transferHosts = ref(false)
+const transferTargetUid = ref('')
+const deletedHostIds = ref<number[]>([])
 const editorRoot = ref<HTMLElement | null>(null)
 const dragState = ref<GroupDragState | null>(null)
 const groupDrop = ref<number | null>(null)
@@ -138,17 +147,123 @@ function addGroup(): void {
   })
 }
 
-function removeGroup(index: number): void {
+const pendingGroup = computed(() => {
+  if (pendingRemoval.value?.type !== 'group') return null
+  return draft.groups.find((group) => group.uid === pendingRemoval.value?.groupUid) ?? null
+})
+
+const transferTargets = computed(() => {
+  const groupUid = pendingGroup.value?.uid
+  return draft.groups.filter((group) => group.uid !== groupUid)
+})
+
+const removalTitle = computed(() => {
+  const target = pendingRemoval.value
+  if (!target) return ''
+  if (target.type === 'host') return `Удалить хост «${target.host.name}»?`
+  return `Удалить группу «${pendingGroup.value?.name || 'без названия'}»?`
+})
+
+const removalMessage = computed(() => {
+  const target = pendingRemoval.value
+  if (!target) return ''
+  if (target.type === 'host') {
+    return `Хост «${target.host.name}» будет удалён из «Табло». Мониторинг хоста остановится, IP SLA-тест на роутере останется без изменений.`
+  }
+  const group = pendingGroup.value
+  if (!group) return ''
+  const count = group.hosts.length
+  if (!count) return `Группа «${group.name || 'Без названия'}» будет удалена.`
+  if (transferHosts.value) {
+    return `Группа «${group.name || 'Без названия'}» будет удалена. Хосты (${count}) будут перенесены в выбранную группу.`
+  }
+  return `Группа «${group.name || 'Без названия'}» и все её хосты (${count}) будут удалены из «Табло». IP SLA-тесты на роутере останутся без изменений.`
+})
+
+const removalConfirmLabel = computed(() => {
+  const target = pendingRemoval.value
+  if (!target) return ''
+  if (target.type === 'host') return 'Удалить хост'
+  const hasHosts = Boolean(pendingGroup.value?.hosts.length)
+  return hasHosts && !transferHosts.value ? 'Удалить группу и хосты' : 'Удалить группу'
+})
+
+const removalBlocked = computed(() => {
+  const group = pendingGroup.value
+  return Boolean(
+    group?.hosts.length &&
+      transferHosts.value &&
+      !transferTargets.value.some((option) => option.uid === transferTargetUid.value),
+  )
+})
+
+function requestHostRemoval(groupUid: string, host: HostRow): void {
+  if (busy.value) return
+  pendingRemoval.value = { type: 'host', groupUid, host }
+}
+
+function requestGroupRemoval(index: number): void {
+  if (busy.value || draft.groups.length <= 1) return
+  const group = draft.groups[index]
+  if (!group) return
+  transferHosts.value = false
+  transferTargetUid.value =
+    draft.groups.find((_, optionIndex) => optionIndex !== index)?.uid ?? ''
+  pendingRemoval.value = { type: 'group', groupUid: group.uid }
+  clearGroupDrag()
+}
+
+function cancelRemoval(): void {
+  if (busy.value) return
+  pendingRemoval.value = null
+  transferHosts.value = false
+  transferTargetUid.value = ''
+}
+
+function deleteHostFromDraft(groupUid: string, hostId: number): void {
+  const group = draft.groups.find((option) => option.uid === groupUid)
+  if (!group) return
+  const index = group.hosts.findIndex((host) => host.id === hostId)
+  if (index < 0) return
+  group.hosts.splice(index, 1)
+  if (!deletedHostIds.value.includes(hostId)) deletedHostIds.value.push(hostId)
+}
+
+function confirmRemoval(): void {
+  const target = pendingRemoval.value
+  if (!target || busy.value) return
+  if (target.type === 'host') {
+    deleteHostFromDraft(target.groupUid, target.host.id)
+    cancelRemoval()
+    return
+  }
   if (draft.groups.length <= 1) return
-  const [removed] = draft.groups.splice(index, 1)
+  const index = draft.groups.findIndex((group) => group.uid === target.groupUid)
+  const removed = draft.groups[index]
+  if (!removed) return
+  let transferTarget: DraftGroup | undefined
+  if (removed.hosts.length && transferHosts.value) {
+    transferTarget = draft.groups.find(
+      (group, optionIndex) =>
+        optionIndex !== index && group.uid === transferTargetUid.value,
+    )
+    if (!transferTarget) return
+    transferTarget.hosts.push(...removed.hosts)
+  } else {
+    for (const host of removed.hosts) {
+      if (!deletedHostIds.value.includes(host.id)) deletedHostIds.value.push(host.id)
+    }
+  }
+  draft.groups.splice(index, 1)
   if (removed.is_default) {
-    const nextDefault = draft.groups[0] ?? draft.groups.find((group) => group.is_default)
+    const nextDefault = transferTarget ?? draft.groups[0]
     if (nextDefault) nextDefault.is_default = true
   }
-  const target =
-    draft.groups.find((group) => group.is_default) ?? draft.groups[0]
-  target.hosts.push(...removed.hosts)
+  pendingRemoval.value = null
+  transferHosts.value = false
+  transferTargetUid.value = ''
   clearGroupDrag()
+  clearHostDrag()
 }
 
 function reorderGroup(fromIndex: number, toIndex: number): void {
@@ -578,6 +693,7 @@ async function applyChanges(): Promise<void> {
           hosts: group.hosts.map((host) => host.id),
         })),
         monitoring,
+        deleted_hosts: deletedHostIds.value,
       },
     })
     emit('saved', response.groups)
@@ -617,10 +733,9 @@ async function applyChanges(): Promise<void> {
     >
       <div class="groups-editor-body">
         <p class="groups-editor-intro">
-          Перетаскивайте группы и хосты за маркер слева. Карточка группы и строка хоста
-          перемещаются только по вертикали, а линия показывает место вставки. Чтобы перенести
-          хост в другую группу, перетащите его на блок нужной группы или выберите группу в списке.
-          Флажок «Мониторинг» включает или отключает IP SLA-тест на роутере при применении.
+          Перетаскивайте группы и хосты за маркер слева, чтобы изменить порядок.
+          Чтобы перенести хост в другую группу, перетащите его на блок нужной группы
+          или выберите группу в списке.
         </p>
 
         <div class="groups-editor-toolbar">
@@ -713,7 +828,7 @@ async function applyChanges(): Promise<void> {
                   :disabled="busy || draft.groups.length <= 1"
                   :aria-label="`Удалить группу ${group.name || 'без названия'}`"
                   :title="draft.groups.length <= 1 ? 'Нельзя удалить последнюю группу' : 'Удалить группу'"
-                  @click="removeGroup(groupIdx)"
+                  @click="requestGroupRemoval(groupIdx)"
                 >
                   <AppIcon name="trash" :size="17" />
                 </button>
@@ -822,6 +937,16 @@ async function applyChanges(): Promise<void> {
                     >
                       <AppIcon name="chevron-down" :size="15" />
                     </button>
+                    <button
+                      type="button"
+                      class="icon-button is-danger host-delete-button"
+                      :disabled="busy"
+                      :aria-label="`Удалить хост ${host.name}`"
+                      title="Удалить хост"
+                      @click="requestHostRemoval(group.uid, host)"
+                    >
+                      <AppIcon name="trash" :size="15" />
+                    </button>
                   </div>
                 </div>
                 <span
@@ -842,8 +967,8 @@ async function applyChanges(): Promise<void> {
 
       <footer class="groups-editor-footer">
         <p class="groups-editor-footer-note">
-          Группы меняют только отображение. Флажок мониторинга изменит конфигурацию IP SLA
-          на роутере после нажатия «Применить».
+          Группы не изменяют конфигурацию роутера. Флажок мониторинга включает или
+          отключает IP SLA-тест на роутере или выполнение команд ping.
         </p>
         <div class="groups-editor-buttons">
           <button type="button" class="btn btn-secondary" :disabled="busy" @click="emit('close')">
@@ -858,6 +983,37 @@ async function applyChanges(): Promise<void> {
       </footer>
     </form>
   </BaseModal>
+  <ConfirmDialog
+    v-if="pendingRemoval"
+    :title="removalTitle"
+    :message="removalMessage"
+    :confirm-label="removalConfirmLabel"
+    :confirm-disabled="removalBlocked"
+    :busy="busy"
+    tone="danger"
+    icon="trash"
+    @close="cancelRemoval"
+    @confirm="confirmRemoval"
+  >
+    <div v-if="pendingGroup && pendingGroup.hosts.length" class="group-removal-extra">
+      <label class="group-transfer-toggle">
+        <input
+          v-model="transferHosts"
+          type="checkbox"
+          :disabled="busy"
+        />
+        <span>Перенести хосты в другую группу</span>
+      </label>
+      <label v-if="transferHosts" class="field group-transfer-select">
+        <span class="field-label">Группа для переноса</span>
+        <select v-model="transferTargetUid" class="field-input" :disabled="busy">
+          <option v-for="option in transferTargets" :key="option.uid" :value="option.uid">
+            {{ option.name || 'Без названия' }}
+          </option>
+        </select>
+      </label>
+    </div>
+  </ConfirmDialog>
 </template>
 
 <style scoped>
@@ -1316,6 +1472,45 @@ async function applyChanges(): Promise<void> {
   color: var(--text-3);
   font-size: 11.5px;
   line-height: 1.4;
+}
+
+.group-removal-extra {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.group-transfer-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+  cursor: pointer;
+  user-select: none;
+}
+
+.group-transfer-toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.group-transfer-select {
+  margin: 0;
+}
+
+.group-transfer-select .field-input {
+  width: 100%;
 }
 
 .groups-editor-buttons {

@@ -404,6 +404,92 @@ class HostGroupsTests(TestCase):
         self.assertEqual(groups[1]["hosts"], [])
         self.assertEqual(HostGroup.objects.count(), 2)
 
+    def test_save_deletes_selected_hosts_and_removes_them_from_groups(self):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+        self.add_host(102, "Omsk")
+
+        groups = save_host_groups(
+            [
+                {
+                    "id": self.default.id,
+                    "name": "Общая группа",
+                    "description": "",
+                    "hosts": [101],
+                }
+            ],
+            deleted_hosts=[102],
+        )
+
+        self.assertEqual([host["id"] for host in groups[0]["hosts"]], [101])
+        deleted = IpslaHost.objects.get(test_id=102)
+        self.assertFalse(deleted.is_active)
+        self.assertTrue(deleted.is_dismissed)
+        self.assertIsNotNone(deleted.removed_at)
+        self.assertIsNone(deleted.group_id)
+        self.assertEqual(
+            [host["id"] for host in build_hosts_payload(self.now)["hosts"]], [101]
+        )
+
+    def test_save_group_delete_without_move_dismisses_group_hosts(self):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+        self.add_host(102, "Omsk")
+        branch = HostGroup.objects.create(name="Филиал", position=1)
+        IpslaHost.objects.filter(test_id=102).update(group=branch, position=0)
+
+        groups = save_host_groups(
+            [
+                {
+                    "id": self.default.id,
+                    "name": "Общая группа",
+                    "description": "",
+                    "hosts": [101],
+                }
+            ],
+            deleted_hosts=[102],
+        )
+
+        self.assertEqual([host["id"] for host in groups[0]["hosts"]], [101])
+        self.assertFalse(HostGroup.objects.filter(pk=branch.pk).exists())
+        deleted = IpslaHost.objects.get(test_id=102)
+        self.assertFalse(deleted.is_active)
+        self.assertTrue(deleted.is_dismissed)
+        self.assertIsNone(deleted.group_id)
+
+    def test_save_rejects_invalid_deleted_hosts_before_router_changes(self):
+        self.add_scanner()
+        self.add_host(101, "Rostov")
+
+        for deleted_hosts in ({"101": True}, ["101"], [True], [999], [101, 101]):
+            with self.subTest(deleted_hosts=deleted_hosts):
+                with self.assertRaises(HostGroupsValidationError):
+                    save_host_groups(
+                        [
+                            {
+                                "id": self.default.id,
+                                "name": "Общая группа",
+                                "description": "",
+                                "hosts": [101],
+                            }
+                        ],
+                        deleted_hosts=deleted_hosts,
+                    )
+
+        with self.assertRaises(HostGroupsValidationError):
+            save_host_groups(
+                [
+                    {
+                        "id": self.default.id,
+                        "name": "Общая группа",
+                        "description": "",
+                        "hosts": [101],
+                    }
+                ],
+                deleted_hosts=[101],
+            )
+        self.assertTrue(IpslaHost.objects.get(test_id=101).is_active)
+
     def test_save_deletes_group_moves_hosts_to_default_and_promotes_new_default(self):
         self.add_scanner()
         self.add_host(101, "Rostov")
@@ -833,6 +919,36 @@ class HostGroupsApiTests(ApiTestMixin, TestCase):
         self.assertEqual(response.json()["groups"][0]["name"], "Общая группа")
         self.assertEqual(response.json()["groups"][0]["hosts"][0]["id"], 101)
 
+    @mock.patch("hosts.services.apply_monitoring_changes")
+    def test_admin_deletes_host_via_groups_api_without_router_changes(self, apply):
+        self.login(self.admin.email, PASSWORD)
+
+        response = self.request(
+            "put",
+            self.url,
+            {
+                "groups": [
+                    {
+                        "id": self.default.id,
+                        "name": "Общая группа",
+                        "description": "Все хосты",
+                        "hosts": [],
+                    }
+                ],
+                "deleted_hosts": [101],
+            },
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["groups"][0]["hosts"], [])
+        host = IpslaHost.objects.get(test_id=101)
+        self.assertFalse(host.is_active)
+        self.assertTrue(host.is_dismissed)
+        apply.assert_not_called()
+        overview = self.client.get("/api/hosts/overview/").json()
+        self.assertEqual(overview["hosts"], [])
+        self.assertEqual(overview["groups"][0]["hosts"], [])
+
 
 @mock.patch("hosts.services.scan_ipsla_config")
 class RouterConfigScannerTests(TestCase):
@@ -923,6 +1039,25 @@ class RouterConfigScannerTests(TestCase):
         self.assertFalse(rostov.is_active)
         self.assertEqual(rostov.removed_at, restored)
         self.assertEqual(IpslaHost.objects.filter(router_address="10.7.33.254").count(), 3)
+
+    def test_scan_does_not_restore_host_dismissed_by_admin(self, scan):
+        now = datetime(2026, 12, 25, 15, 0, tzinfo=UTC)
+        host = IpslaHost.objects.create(
+            router_address="10.7.33.254",
+            test_id=101,
+            name="Rostov",
+            is_active=False,
+            is_dismissed=True,
+            removed_at=now,
+        )
+        scan.return_value = [config(101, "Monitoring Rostov availability")]
+
+        self.assertEqual(run_config_scan(now=now), [])
+
+        host.refresh_from_db()
+        self.assertFalse(host.is_active)
+        self.assertTrue(host.is_dismissed)
+        self.assertEqual(host.name, "Rostov")
 
     def test_scan_error_keeps_inventory_and_previous_success(self, scan):
         now = datetime(2026, 12, 25, 15, 0, tzinfo=UTC)

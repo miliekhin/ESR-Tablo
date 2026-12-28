@@ -176,6 +176,7 @@ class HostsGroupsView(APIView):
             groups = save_host_groups(
                 request.data.get("groups"),
                 request.data.get("monitoring"),
+                request.data.get("deleted_hosts"),
             )
         except HostGroupsValidationError as exc:
             return Response({"detail": str(exc)}, status=400)

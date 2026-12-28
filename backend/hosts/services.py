@@ -298,6 +298,10 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
                 # Пользовательское имя и описание ручного хоста не перезаписываем
                 # данными, полученными из описания IP SLA на роутере.
                 continue
+            if host.is_dismissed:
+                # Хост удалён администратором из «Табло». Конфигурация роутера
+                # не меняется, поэтому сканер не должен возвращать его в список.
+                continue
             was_active = host.is_active
             host.name = config.name
             host.description = config.description
@@ -607,6 +611,10 @@ def build_host_latency_payload(
     ).first()
     if scanner_ready and inventory_host is None:
         return None
+    if IpslaHost.objects.filter(
+        router_address=address, test_id=test_id, is_dismissed=True
+    ).exists():
+        return None
 
     base = HostProbeSample.objects.filter(router_address=address, test_id=test_id)
     latest = base.order_by("-recorded_at").first()
@@ -892,9 +900,18 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
                     "availability_24h": availability,
                 }
             )
-        if not scanner_ready and not any(
-            host.test_id == DEFAULT_TEST_ID and host.method == HostMethod.IP_SLA
-            for host in inventory
+        legacy_dismissed = IpslaHost.objects.filter(
+            router_address=address,
+            test_id=DEFAULT_TEST_ID,
+            is_dismissed=True,
+        ).exists()
+        if (
+            not scanner_ready
+            and not legacy_dismissed
+            and not any(
+                host.test_id == DEFAULT_TEST_ID and host.method == HostMethod.IP_SLA
+                for host in inventory
+            )
         ):
             # Пока сканер ни разу не завершился успешно для текущего адреса,
             # оставляем совместимый режим с одним тестом 101.
@@ -1074,7 +1091,40 @@ def _normalize_monitoring_states(
     return states
 
 
-def save_host_groups(raw_groups: object, monitoring: object = None) -> list[dict]:
+def _normalize_deleted_host_ids(
+    raw_deleted: object,
+    active_hosts: dict[int, IpslaHost],
+    assigned_host_ids: set[int],
+) -> set[int]:
+    if raw_deleted is None:
+        return set()
+    if not isinstance(raw_deleted, list):
+        raise HostGroupsValidationError("Список удаляемых хостов заполнен неверно.")
+    deleted: set[int] = set()
+    for raw_id in raw_deleted:
+        if isinstance(raw_id, bool) or not isinstance(raw_id, int):
+            raise HostGroupsValidationError("Некорректный идентификатор удаляемого хоста.")
+        if raw_id not in active_hosts:
+            raise HostGroupsValidationError(
+                f"Хост {raw_id} не найден среди активных хостов."
+            )
+        if raw_id in deleted:
+            raise HostGroupsValidationError(
+                f"Хост {raw_id} указан для удаления более одного раза."
+            )
+        if raw_id in assigned_host_ids:
+            raise HostGroupsValidationError(
+                f"Хост {raw_id} одновременно удаляется и указан в группе."
+            )
+        deleted.add(raw_id)
+    return deleted
+
+
+def save_host_groups(
+    raw_groups: object,
+    monitoring: object = None,
+    deleted_hosts: object = None,
+) -> list[dict]:
     """Атомарно применяет порядок, названия и состав групп из редактора."""
 
     if not isinstance(raw_groups, list) or not raw_groups:
@@ -1167,7 +1217,12 @@ def save_host_groups(raw_groups: object, monitoring: object = None) -> list[dict
             }
         )
 
-    monitoring_states = _normalize_monitoring_states(monitoring, active_hosts)
+    deleted_ids = _normalize_deleted_host_ids(deleted_hosts, active_hosts, assigned_host_ids)
+    monitoring_states = {
+        test_id: enabled
+        for test_id, enabled in _normalize_monitoring_states(monitoring, active_hosts).items()
+        if test_id not in deleted_ids
+    }
     monitoring_changes = [
         MonitoringChange(test_id=test_id, enabled=monitoring_states[test_id])
         for test_id, host in active_hosts.items()
@@ -1260,13 +1315,33 @@ def save_host_groups(raw_groups: object, monitoring: object = None) -> list[dict
             default=0,
         )
         for test_id in sorted(locked_hosts):
-            if test_id in assigned_host_ids:
+            if test_id in assigned_host_ids or test_id in deleted_ids:
                 continue
             host = locked_hosts[test_id]
             host.group = default_group
             host.position = next_position
             next_position += 1
             host.save(update_fields=("group", "position"))
+
+        deleted_at = timezone.now()
+        for test_id in deleted_ids:
+            host = locked_hosts.get(test_id)
+            if host is None:
+                continue
+            host.is_active = False
+            host.is_dismissed = True
+            host.removed_at = deleted_at
+            host.group = None
+            host.position = 0
+            host.save(
+                update_fields=(
+                    "is_active",
+                    "is_dismissed",
+                    "removed_at",
+                    "group",
+                    "position",
+                )
+            )
 
         for test_id, enabled in monitoring_states.items():
             host = locked_hosts.get(test_id)
