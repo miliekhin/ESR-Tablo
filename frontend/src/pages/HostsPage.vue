@@ -705,12 +705,13 @@ onBeforeUnmount(() => {
               <button
                 v-if="auth.isAdmin"
                 type="button"
-                class="icon-button add-host-button"
+                class="add-host-button"
                 :aria-label="`Добавить хост в группу ${group.name || 'Общая группа'}`"
                 title="Добавить хост"
                 @click="openAddHost(group)"
               >
                 <AppIcon name="plus" :size="18" />
+                <span>Добавить хост</span>
               </button>
               <button
                 type="button"
@@ -1605,6 +1606,38 @@ onBeforeUnmount(() => {
 
 .hosts-card-tools .hosts-meta {
   padding-top: 0;
+}
+
+.add-host-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.add-host-button:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.add-host-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .group-toggle-button {

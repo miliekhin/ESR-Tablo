@@ -50,7 +50,7 @@ const METHODS: Array<{
   {
     value: 'ping_router',
     title: 'PING на роутере',
-    description: 'Периодический PING с ESR-3250 через выбранный интерфейс.',
+    description: 'Периодический PING с ESR-3250 через выбранный источник.',
     icon: 'router',
   },
   {
@@ -95,6 +95,11 @@ const errors = reactive<Record<FieldName | 'general', string>>({
 
 const needsSource = computed(() => form.method !== 'ping_server')
 const needsInterval = computed(() => form.method !== 'ip_sla')
+const availableSourceGroups = computed(() =>
+  (options.value?.source_groups ?? []).filter(
+    (group) => group.key !== 'object_group' || form.method === 'ip_sla',
+  ),
+)
 const groupLabel = computed(() => props.groupName || 'Общая группа')
 
 function clearError(field: FieldName | 'general'): void {
@@ -138,12 +143,14 @@ function validate(): boolean {
   }
 
   if (needsSource.value) {
-    const values = options.value?.source_groups.flatMap((group) => group.options.map((option) => option.value)) ?? []
+    const values = availableSourceGroups.value.flatMap((group) =>
+      group.options.map((option) => option.value),
+    )
     if (!form.source_interface) {
       errors.source_interface =
         form.method === 'ping_router'
           ? 'Выберите источник PING.'
-          : 'Выберите интерфейс источника для IP SLA.'
+          : 'Выберите источник для IP SLA.'
     } else if (!values.includes(form.source_interface)) {
       errors.source_interface = 'Выбранный источник отсутствует в актуальной конфигурации роутера.'
     }
@@ -208,14 +215,16 @@ async function loadOptions(): Promise<void> {
   try {
     options.value = await apiRequest<HostCreateOptions>('/hosts/create-options/')
     if (form.source_interface) {
-      const values = options.value.source_groups.flatMap((group) => group.options.map((option) => option.value))
+      const values = availableSourceGroups.value.flatMap((group) =>
+        group.options.map((option) => option.value),
+      )
       if (!values.includes(form.source_interface)) form.source_interface = ''
     }
   } catch (caught) {
     options.value = null
     optionsError.value = errorMessage(
       caught,
-      'Не удалось получить список интерфейсов и туннелей роутера. Проверьте SSH-доступ в настройках.',
+      'Не удалось получить список источников проверки с роутера. Проверьте SSH-доступ в настройках.',
     )
     toast.error(optionsError.value)
   } finally {
@@ -228,6 +237,12 @@ function methodChanged(): void {
     form.interval_seconds = '30'
   } else if (form.interval_seconds === '30' || !form.interval_seconds) {
     form.interval_seconds = '180'
+  }
+  if (
+    form.method !== 'ip_sla' &&
+    form.source_interface.startsWith('source-ip object-group ')
+  ) {
+    form.source_interface = ''
   }
   clearError('method')
   errors.source_interface = ''
@@ -391,7 +406,7 @@ onMounted(() => {
           </label>
           <p v-if="optionsLoading" class="source-status" role="status">
             <span class="spinner spinner-sm" aria-hidden="true"></span>
-            Загружаем интерфейсы и туннели с роутера…
+            Загружаем источники проверки с роутера…
           </p>
           <p v-else-if="optionsError" class="source-error" role="alert">
             <AppIcon name="alert-circle" :size="16" />
@@ -413,8 +428,8 @@ onMounted(() => {
             :aria-describedby="errors.source_interface ? 'host-source-error' : 'host-source-hint'"
             @change="clearError('source_interface')"
           >
-            <option value="" disabled>Выберите интерфейс или туннель</option>
-            <optgroup v-for="group in options?.source_groups ?? []" :key="group.key" :label="group.label">
+            <option value="" disabled>Выберите источник проверки</option>
+            <optgroup v-for="group in availableSourceGroups" :key="group.key" :label="group.label">
               <option v-for="option in group.options" :key="option.value" :value="option.value">
                 {{ '\u00A0\u00A0'.repeat(option.depth) + option.label }}
               </option>
@@ -425,7 +440,11 @@ onMounted(() => {
             <span>{{ errors.source_interface }}</span>
           </p>
           <p v-else id="host-source-hint" class="field-hint">
-            Интерфейс или туннель роутера, с которого выполняется проверка.
+            {{
+              form.method === 'ip_sla'
+                ? 'Интерфейс, IP-адрес или группа объектов роутера, с которых выполняется проверка.'
+                : 'Интерфейс или IP-адрес роутера, с которого выполняется проверка.'
+            }}
           </p>
         </div>
 

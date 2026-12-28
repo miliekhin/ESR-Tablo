@@ -535,6 +535,22 @@ async function installCreateRoute(page: Page): Promise<void> {
             label: 'Туннели',
             options: [{ value: 'tunnel 0', label: 'GRE 0', depth: 0 }],
           },
+          {
+            key: 'source_ip',
+            label: 'IP-адреса (source-ip)',
+            options: [{ value: 'source-ip 10.0.1.1', label: '10.0.1.1', depth: 0 }],
+          },
+          {
+            key: 'object_group',
+            label: 'Группы объектов (object-group)',
+            options: [
+              {
+                value: 'source-ip object-group LAN_ADDRESSES',
+                label: 'LAN_ADDRESSES',
+                depth: 0,
+              },
+            ],
+          },
         ],
       }),
     })
@@ -1574,6 +1590,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
 
   test('форма добавления хоста: IP SLA, методы PING, валидация и создание', async ({ page }) => {
     await goToHosts(page)
+    await expect(page.locator('.add-host-button').first()).toContainText('Добавить хост')
     await page.getByRole('button', { name: 'Добавить хост в группу Общая группа' }).click()
     const dialog = page.getByRole('dialog', { name: 'Добавить хост' })
     await expect(dialog).toBeVisible()
@@ -1661,6 +1678,80 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(pingRow.locator('.host-interval')).toHaveText('1 мин')
     await expect(pingRow.locator('.host-id')).toHaveText('—')
     await expect(page.locator('.toast-info').last()).toContainText('Хост «Внешний сервер» добавлен.')
+  })
+
+  test('форма добавления хоста: source-ip и object-group как источники проверки', async ({
+    page,
+  }) => {
+    await goToHosts(page)
+    await page.getByRole('button', { name: 'Добавить хост в группу Общая группа' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Добавить хост' })
+
+    await expect(
+      dialog.locator('#host-source optgroup[label="IP-адреса (source-ip)"]'),
+    ).toHaveCount(1)
+    await expect(
+      dialog.locator('#host-source optgroup[label="Группы объектов (object-group)"]'),
+    ).toHaveCount(1)
+    await expect(
+      dialog.locator('#host-source option[value="source-ip object-group LAN_ADDRESSES"]'),
+    ).toHaveCount(1)
+    await expect(dialog.locator('.source-status')).toHaveCount(0)
+
+    await dialog.locator('.method-card').filter({ hasText: 'PING на роутере' }).click()
+    await expect(
+      dialog.locator('#host-source optgroup[label="Группы объектов (object-group)"]'),
+    ).toHaveCount(0)
+    await expect(dialog.locator('#host-source option[value="source-ip 10.0.1.1"]')).toHaveCount(1)
+    await expect(dialog.locator('#host-source-hint')).toContainText(
+      'Интерфейс или IP-адрес роутера',
+    )
+
+    await dialog.locator('#host-name').fill('Маршрут через WAN')
+    await dialog.locator('#host-destination').fill('10.10.10.40')
+    await dialog.locator('#host-interval').fill('60')
+    await dialog.locator('#host-source').selectOption('source-ip 10.0.1.1')
+    await dialog.getByRole('button', { name: 'Добавить хост', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(createRequests.at(-1)).toEqual({
+      method: 'ping_router',
+      name: 'Маршрут через WAN',
+      destination: '10.10.10.40',
+      interval_seconds: 60,
+      source_interface: 'source-ip 10.0.1.1',
+      group_id: 1,
+    })
+    await expect(page.locator('.host-row[data-host-id="1001"] .source-pill')).toHaveText(
+      'source-ip 10.0.1.1',
+    )
+
+    await page.getByRole('button', { name: 'Добавить хост в группу Общая группа' }).click()
+    const slaDialog = page.getByRole('dialog', { name: 'Добавить хост' })
+    await expect(
+      slaDialog.locator('#host-source option[value="source-ip object-group LAN_ADDRESSES"]'),
+    ).toHaveCount(1)
+    await slaDialog.locator('#host-source').selectOption('source-ip object-group LAN_ADDRESSES')
+    await slaDialog.locator('.method-card').filter({ hasText: 'PING на роутере' }).click()
+    await expect(slaDialog.locator('#host-source')).toHaveValue(
+      '',
+    )
+    await slaDialog.locator('.method-card').filter({ hasText: 'IP SLA на роутере' }).click()
+    await slaDialog.locator('#host-name').fill('Офис через object-group')
+    await slaDialog.locator('#host-destination').fill('10.10.10.50')
+    await slaDialog.locator('#host-source').selectOption('source-ip object-group LAN_ADDRESSES')
+    await expect(slaDialog.locator('#host-source-hint')).toContainText(
+      'Интерфейс, IP-адрес или группа объектов роутера',
+    )
+    await slaDialog.getByRole('button', { name: 'Добавить хост', exact: true }).click()
+    await expect(slaDialog).toHaveCount(0)
+    expect(createRequests.at(-1)).toEqual({
+      method: 'ip_sla',
+      name: 'Офис через object-group',
+      destination: '10.10.10.50',
+      interval_seconds: 30,
+      source_interface: 'source-ip object-group LAN_ADDRESSES',
+      group_id: 1,
+    })
   })
 
   test('форма добавления хоста: ошибки получения интерфейсов и применения конфигурации', async ({

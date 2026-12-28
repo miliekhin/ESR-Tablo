@@ -43,6 +43,10 @@ interface GigabitEthernet 1/0/3.4
 tunnel gre 1
  ip address 172.16.0.1 255.255.255.252
 !
+object-group network LAN_ADDRESSES
+ 10.0.0.0 255.255.255.0
+ 10.0.1.0 255.255.255.0
+!
 """
 
 
@@ -94,6 +98,48 @@ class ProvisioningParsingTests(TestCase):
         self.assertEqual(next_id, 105)
         subinterface = next(option for option in options if option["value"].endswith(".4"))
         self.assertEqual(subinterface["depth"], 1)
+
+    def test_parse_running_config_collects_source_ips_and_object_groups(self):
+        groups, _ = parse_running_config(CONFIG)
+        by_key = {group["key"]: group for group in groups}
+
+        self.assertEqual(
+            [option["value"] for option in by_key["source_ip"]["options"]],
+            [
+                "source-ip 10.0.0.1",
+                "source-ip 10.0.1.1",
+                "source-ip 10.0.3.1",
+                "source-ip 172.16.0.1",
+            ],
+        )
+        self.assertEqual(
+            [option["value"] for option in by_key["object_group"]["options"]],
+            ["source-ip object-group LAN_ADDRESSES"],
+        )
+
+    def test_parse_running_config_ignores_any_and_subnet_lines(self):
+        config = """
+interface GigabitEthernet 1/0/1
+ ip address 10.0.0.1 255.255.255.0
+!
+object-group network any
+ 10.0.0.0 255.255.255.0
+!
+object-group network OFFICE_NETS
+ 192.168.10.0 255.255.255.0
+!
+"""
+        groups, _ = parse_running_config(config)
+        by_key = {group["key"]: group for group in groups}
+
+        self.assertEqual(
+            [option["value"] for option in by_key["object_group"]["options"]],
+            ["source-ip object-group OFFICE_NETS"],
+        )
+        self.assertEqual(
+            [option["value"] for option in by_key["source_ip"]["options"]],
+            ["source-ip 10.0.0.1"],
+        )
 
     def test_parse_ping_result_supports_eltex_and_linux_output(self):
         self.assertEqual(
@@ -169,6 +215,52 @@ class ProvisioningCreateTests(TestCase):
         self.assertEqual(list(group.hosts.values_list("pk", flat=True)), [host.pk])
         with self.assertRaises(HostCreationError):
             create_host(self._payload(group_id=999999))
+
+    def test_create_ip_sla_supports_source_ip_and_object_group(self):
+        with patch("hosts.provisioning.RouterCliSession", FakeSession):
+            source_host = create_host(
+                self._payload(source_interface="source-ip 10.0.1.1")
+            )
+            group_host = create_host(
+                self._payload(source_interface="source-ip object-group LAN_ADDRESSES")
+            )
+
+        self.assertEqual(source_host.source_interface, "source-ip 10.0.1.1")
+        self.assertEqual(group_host.source_interface, "source-ip object-group LAN_ADDRESSES")
+        commands = FakeSession.instances[-1].commands
+        self.assertIn("icmp-echo 10.10.0.1 source-ip 10.0.1.1", FakeSession.instances[-2].commands)
+        self.assertIn(
+            "icmp-echo 10.10.0.1 source-ip object-group LAN_ADDRESSES",
+            commands,
+        )
+
+    def test_create_ping_router_supports_source_ip_only(self):
+        FakeSession.pong = "Success rate is 100 percent (1/1), round-trip min/avg/max = 1/2/3 ms"
+        with patch("hosts.provisioning.RouterCliSession", FakeSession):
+            host = create_host(
+                self._payload(
+                    method=HostMethod.PING_ROUTER,
+                    source_interface="source-ip 10.0.1.1",
+                    interval_seconds=60,
+                )
+            )
+            with self.assertRaises(HostCreationError) as raised:
+                create_host(
+                    self._payload(
+                        method=HostMethod.PING_ROUTER,
+                        source_interface="source-ip object-group LAN_ADDRESSES",
+                        interval_seconds=60,
+                    )
+                )
+
+        self.assertEqual(host.source_interface, "source-ip 10.0.1.1")
+        self.assertTrue(
+            any(
+                "ping 10.10.0.1 source ip 10.0.1.1" in session.commands
+                for session in FakeSession.instances
+            )
+        )
+        self.assertEqual(raised.exception.error_code, "source_not_supported")
 
     def test_create_ip_sla_reports_rollback_on_router_error(self):
         FakeSession.reject = "icmp-echo"

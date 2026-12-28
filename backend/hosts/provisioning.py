@@ -101,16 +101,26 @@ def parse_running_config(text: str) -> tuple[list[dict], int]:
 
     sources: list[tuple[str, str]] = []
     seen_sources: set[str] = set()
+    source_ips: list[str] = []
+    seen_source_ips: set[str] = set()
+    object_groups: list[str] = []
+    seen_object_groups: set[str] = set()
     next_sla_id = 1
     current: dict | None = None
+    current_object_group: str | None = None
 
     def finish_current() -> None:
         nonlocal current
-        if current is not None and current["has_ip"] and not current["shutdown"]:
-            name = str(current["name"]).strip()
-            if name and name.casefold() not in seen_sources:
-                seen_sources.add(name.casefold())
-                sources.append((name, str(current["kind"])))
+        if current is not None:
+            for address in current["ips"]:
+                if address not in seen_source_ips:
+                    seen_source_ips.add(address)
+                    source_ips.append(address)
+            if current["has_ip"] and not current["shutdown"]:
+                name = str(current["name"]).strip()
+                if name and name.casefold() not in seen_sources:
+                    seen_sources.add(name.casefold())
+                    sources.append((name, str(current["kind"])))
         current = None
 
     for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").splitlines():
@@ -122,6 +132,20 @@ def parse_running_config(text: str) -> tuple[list[dict], int]:
             if sla_match:
                 next_sla_id = max(next_sla_id, int(sla_match.group(1)) + 1)
             finish_current()
+            current_object_group = None
+            object_group_match = re.match(
+                r"^object-group\s+network\s+(\S+)\s*$", stripped, re.IGNORECASE
+            )
+            if object_group_match:
+                group_name = object_group_match.group(1).strip()
+                if (
+                    group_name.casefold() != "any"
+                    and group_name.casefold() not in seen_object_groups
+                ):
+                    seen_object_groups.add(group_name.casefold())
+                    object_groups.append(group_name)
+                    current_object_group = group_name
+                continue
             interface_match = re.match(
                 r"^interface\s+(\S+)(?:\s+(.*))?$", stripped, re.IGNORECASE
             )
@@ -136,6 +160,7 @@ def parse_running_config(text: str) -> tuple[list[dict], int]:
                     "rest": rest,
                     "has_ip": False,
                     "shutdown": False,
+                    "ips": [],
                 }
             elif tunnel_match:
                 rest = tunnel_match.group(1).strip()
@@ -145,13 +170,26 @@ def parse_running_config(text: str) -> tuple[list[dict], int]:
                     "rest": rest,
                     "has_ip": False,
                     "shutdown": False,
+                    "ips": [],
                 }
             continue
-        if current is None:
+        if current_object_group is not None or current is None:
             continue
         line = raw_line.strip()
         if re.match(r"^ip\s+address\s+\S+", line, re.IGNORECASE):
             current["has_ip"] = True
+            address_match = re.match(
+                r"^ip\s+address\s+(\d{1,3}(?:\.\d{1,3}){3})(?:/\d+)?(?:\s|$)",
+                line,
+                re.IGNORECASE,
+            )
+            if address_match:
+                try:
+                    address = str(ipaddress.IPv4Address(address_match.group(1)))
+                except ValueError:
+                    address = ""
+                if address and address not in current["ips"]:
+                    current["ips"].append(address)
         elif line.casefold() == "shutdown":
             current["shutdown"] = True
     finish_current()
@@ -184,6 +222,32 @@ def parse_running_config(text: str) -> tuple[list[dict], int]:
         }
         for kind, options in grouped.items()
     ]
+    if source_ips:
+        groups.append(
+            {
+                "key": "source_ip",
+                "label": "IP-адреса (source-ip)",
+                "options": [
+                    {"value": f"source-ip {address}", "label": address, "depth": 0}
+                    for address in source_ips
+                ],
+            }
+        )
+    if object_groups:
+        groups.append(
+            {
+                "key": "object_group",
+                "label": "Группы объектов (object-group)",
+                "options": [
+                    {
+                        "value": f"source-ip object-group {name}",
+                        "label": name,
+                        "depth": 0,
+                    }
+                    for name in object_groups
+                ],
+            }
+        )
     return groups, next_sla_id
 
 
@@ -265,7 +329,10 @@ def _apply_ip_sla_create(
         send("timeout 2000")
         send("history 60")
         send("enable")
-        send(f"icmp-echo {destination} source-interface {source_interface_cli}")
+        if source_interface_cli.startswith("source-ip "):
+            send(f"icmp-echo {destination} {source_interface_cli}")
+        else:
+            send(f"icmp-echo {destination} source-interface {source_interface_cli}")
         send("num-packets 3")
         send("interval 200")
         send("exit")
@@ -357,6 +424,20 @@ def _validate_ping_interval(raw: object) -> int:
     return seconds
 
 
+def _display_source(source_cli: str) -> str:
+    if source_cli.startswith("source-ip "):
+        return source_cli
+    return format_interface_name(source_cli)
+
+
+def _is_source_allowed(method: str, source_cli: str) -> bool:
+    if not source_cli.startswith("source-ip "):
+        return True
+    if source_cli.startswith("source-ip object-group "):
+        return method == HostMethod.IP_SLA
+    return True
+
+
 def create_host(raw: object) -> IpslaHost:
     """Создаёт IP SLA/PING хост, связанный с выбранной группой."""
 
@@ -390,7 +471,7 @@ def create_host(raw: object) -> IpslaHost:
         message = (
             "Выберите источник PING."
             if method == HostMethod.PING_ROUTER
-            else "Выберите интерфейс источника для IP SLA."
+            else "Выберите источник для IP SLA."
         )
         raise HostCreationError(message)
     if method == HostMethod.PING_SERVER:
@@ -417,6 +498,11 @@ def create_host(raw: object) -> IpslaHost:
                     for group in options_groups
                     for option in group.get("options", [])
                 }
+                if not _is_source_allowed(method, source_cli):
+                    raise HostCreationError(
+                        "Группу объектов можно выбрать только для метода «IP SLA на роутере».",
+                        error_code="source_not_supported",
+                    )
                 if source_cli not in available:
                     raise HostCreationError(
                         "Выбранный источник отсутствует в конфигурации роутера. "
@@ -441,7 +527,7 @@ def create_host(raw: object) -> IpslaHost:
                 group = HostGroup.objects.select_for_update().get(pk=target_group.pk)
             else:
                 group = get_default_host_group()
-            display_source = format_interface_name(source_cli) if source_cli else ""
+            display_source = _display_source(source_cli) if source_cli else ""
             host = IpslaHost.objects.create(
                 group=group,
                 position=_next_host_position(group),
@@ -605,11 +691,22 @@ def run_ping_hosts_cycle(now: datetime | None = None) -> list[HostProbeSample]:
                             )
                     if not ssh_available or router_session is None:
                         continue
-                    command = (
-                        f"ping {destination} source-interface {host.source_interface_cli}"
-                        if host.source_interface_cli
-                        else f"ping {destination}"
-                    )
+                    if host.source_interface_cli.startswith("source-ip object-group "):
+                        logger.warning(
+                            "PING хоста %s не выполнен: группы объектов не поддерживаются "
+                            "для метода PING на роутере.",
+                            host.test_id,
+                        )
+                        continue
+                    if host.source_interface_cli.startswith("source-ip "):
+                        source_ip = host.source_interface_cli.removeprefix("source-ip ").strip()
+                        command = f"ping {destination} source ip {source_ip}"
+                    elif host.source_interface_cli:
+                        command = (
+                            f"ping {destination} source-interface {host.source_interface_cli}"
+                        )
+                    else:
+                        command = f"ping {destination}"
                     output = router_session.run(command, timeout=12)
                     reachable, response_ms = parse_ping_result(output)
                 samples.append(
