@@ -19,6 +19,12 @@ from .services import (
     save_host_groups,
 )
 from .router_config import RouterConfigApplyError
+from .provisioning import (
+    HostCreationError,
+    create_host,
+    read_creation_options,
+)
+from .router_config import RouterCliError
 
 
 class CanViewHosts(BasePermission):
@@ -62,6 +68,77 @@ class HostLatencyView(APIView):
         if payload is None:
             return Response({"detail": "Хост не найден."}, status=404)
         response = Response(payload)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class HostCreateOptionsView(APIView):
+    """Интерфейсы и туннели роутера для формы добавления хоста."""
+
+    permission_classes = [IsAdminPrincipal]
+
+    def get(self, request):
+        try:
+            payload = read_creation_options()
+        except HostCreationError as exc:
+            return Response(
+                {"detail": exc.detail, "error_code": exc.error_code},
+                status=exc.status_code,
+            )
+        except RouterCliError as exc:
+            return Response(
+                {"detail": exc.detail, "error_code": exc.error_code},
+                status=502,
+            )
+        response = Response(payload)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class HostCreateView(APIView):
+    """Создание ручного IP SLA/PING-хоста."""
+
+    permission_classes = [IsAdminPrincipal]
+
+    def post(self, request):
+        try:
+            host = create_host(request.data)
+        except HostCreationError as exc:
+            return Response(
+                {"detail": exc.detail, "error_code": exc.error_code},
+                status=exc.status_code,
+            )
+        except RouterCliError as exc:
+            return Response(
+                {"detail": exc.detail, "error_code": exc.error_code},
+                status=502,
+            )
+        except RouterConfigApplyError as exc:
+            return Response(
+                {
+                    "detail": exc.detail,
+                    "error_code": exc.error_code,
+                    "config_lines": exc.config_lines,
+                    "rollback_succeeded": exc.rollback_succeeded,
+                },
+                status=502,
+            )
+        payload = build_hosts_payload()
+        response = Response(
+            {
+                "id": host.test_id,
+                "host": next(
+                    (
+                        item
+                        for item in payload["hosts"]
+                        if item["id"] == host.test_id
+                    ),
+                    None,
+                ),
+                "groups": payload["groups"],
+            },
+            status=201,
+        )
         response["Cache-Control"] = "no-store"
         return response
 

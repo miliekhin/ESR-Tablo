@@ -26,6 +26,7 @@ from .ipsla import (
 )
 from .models import (
     HostGroup,
+    HostMethod,
     HostProbeSample,
     HostsCollectorState,
     HostsCollectorStatus,
@@ -261,7 +262,9 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
         default_group = get_default_host_group()
         next_position = _next_host_position(default_group)
         existing = list(
-            IpslaHost.objects.select_for_update().filter(router_address=address)
+            IpslaHost.objects.select_for_update().filter(
+                router_address=address, method=HostMethod.IP_SLA
+            )
         )
         by_id = {host.test_id: host for host in existing}
         seen: set[int] = set()
@@ -291,6 +294,10 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
                 )
                 added_count += 1
                 continue
+            if host.is_manual:
+                # Пользовательское имя и описание ручного хоста не перезаписываем
+                # данными, полученными из описания IP SLA на роутере.
+                continue
             was_active = host.is_active
             host.name = config.name
             host.description = config.description
@@ -310,7 +317,7 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
                 added_count += 1
 
         for host in existing:
-            if host.is_active and host.test_id not in seen:
+            if host.is_active and host.test_id not in seen and not host.is_manual:
                 host.is_active = False
                 host.removed_at = attempted_at
                 host.save(update_fields=("is_active", "removed_at"))
@@ -334,7 +341,9 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
         removed_count,
     )
     return list(
-        IpslaHost.objects.filter(router_address=address, is_active=True).order_by("test_id")
+        IpslaHost.objects.filter(
+            router_address=address, method=HostMethod.IP_SLA, is_active=True
+        ).order_by("test_id")
     )
 
 
@@ -385,6 +394,7 @@ def run_hosts_cycle(now: datetime | None = None) -> list[HostProbeSample] | None
         test_ids = list(
             IpslaHost.objects.filter(
                 router_address=address,
+                method=HostMethod.IP_SLA,
                 is_active=True,
                 monitoring_enabled=True,
             )
@@ -592,13 +602,11 @@ def build_host_latency_payload(
         and scanner.last_address == address
         and scanner.last_success_at is not None
     )
-    inventory_host: IpslaHost | None = None
-    if scanner_ready:
-        inventory_host = IpslaHost.objects.filter(
-            router_address=address, test_id=test_id, is_active=True
-        ).first()
-        if inventory_host is None:
-            return None
+    inventory_host = IpslaHost.objects.filter(
+        router_address=address, test_id=test_id, is_active=True
+    ).first()
+    if scanner_ready and inventory_host is None:
+        return None
 
     base = HostProbeSample.objects.filter(router_address=address, test_id=test_id)
     latest = base.order_by("-recorded_at").first()
@@ -723,7 +731,9 @@ def build_host_latency_payload(
     else:
         host_status = HostStatus.UNKNOWN
         host_response_ms = None
-    if _collector_is_unavailable(state, state_matches):
+    if _collector_is_unavailable(state, state_matches) and (
+        inventory_host is None or inventory_host.method == HostMethod.IP_SLA
+    ):
         host_status = HostStatus.DOWN
         host_response_ms = None
     if inventory_host is not None and not inventory_host.monitoring_enabled:
@@ -830,13 +840,21 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
     latest_samples: list[HostProbeSample] = []
     host_group_ids: dict[int, int | None] = {}
     host_order: dict[int, tuple[int, int]] = {}
-    if address and scanner_ready:
+    if address:
         inventory = list(
             IpslaHost.objects.filter(router_address=address, is_active=True).order_by(
                 "test_id"
             )
         )
-        test_ids = [host.test_id for host in inventory]
+        if not scanner_ready:
+            inventory = [
+                host
+                for host in inventory
+                if host.method != HostMethod.IP_SLA or host.is_manual
+            ]
+        test_ids = [
+            host.test_id for host in inventory if host.method == HostMethod.IP_SLA
+        ]
         for host in inventory:
             host_group_ids[host.test_id] = host.group_id
             host_order[host.test_id] = (host.position, host.test_id)
@@ -866,50 +884,62 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
                     and latest_sample is not None
                     and latest_sample.response_ms is not None
                     else None,
+                    "method": host.method,
+                    "interval_seconds": 30
+                    if host.method == HostMethod.IP_SLA
+                    else host.interval_seconds,
+                    "sla_id": host.test_id if host.method == HostMethod.IP_SLA else None,
                     "availability_24h": availability,
                 }
             )
-    elif address:
-        # Пока сканер ни разу не завершился успешно для текущего адреса,
-        # оставляем совместимый режим с одним тестом 101.
-        test_ids = [DEFAULT_TEST_ID]
-        latest_sample, availability = samples_for(DEFAULT_TEST_ID)
-        legacy_host = (
-            IpslaHost.objects.filter(
-                router_address=address, test_id=DEFAULT_TEST_ID
+        if not scanner_ready and not any(
+            host.test_id == DEFAULT_TEST_ID and host.method == HostMethod.IP_SLA
+            for host in inventory
+        ):
+            # Пока сканер ни разу не завершился успешно для текущего адреса,
+            # оставляем совместимый режим с одним тестом 101.
+            if DEFAULT_TEST_ID not in test_ids:
+                test_ids.append(DEFAULT_TEST_ID)
+            latest_sample, availability = samples_for(DEFAULT_TEST_ID)
+            legacy_host = (
+                IpslaHost.objects.filter(
+                    router_address=address, test_id=DEFAULT_TEST_ID
+                )
+                .only("group_id", "position")
+                .first()
             )
-            .only("group_id", "position")
-            .first()
-        )
-        host_group_ids[DEFAULT_TEST_ID] = (
-            legacy_host.group_id if legacy_host is not None else None
-        )
-        host_order[DEFAULT_TEST_ID] = (
-            legacy_host.position if legacy_host is not None else 0,
-            DEFAULT_TEST_ID,
-        )
-        if latest_sample is not None:
-            latest_samples.append(latest_sample)
-            hosts.append(
-                {
-                    "id": latest_sample.test_id,
-                    "name": latest_sample.name,
-                    "description": latest_sample.description,
-                    "status": latest_sample.status,
-                    "status_code": latest_sample.status_code,
-                    "ip": latest_sample.destination or "",
-                    "source": latest_sample.source_interface or "",
-                    "response_ms": round(float(latest_sample.response_ms), 2)
-                    if latest_sample.response_ms is not None
-                    else None,
-                    "availability_24h": availability,
-                }
+            host_group_ids[DEFAULT_TEST_ID] = (
+                legacy_host.group_id if legacy_host is not None else None
             )
+            host_order[DEFAULT_TEST_ID] = (
+                legacy_host.position if legacy_host is not None else 0,
+                DEFAULT_TEST_ID,
+            )
+            if latest_sample is not None:
+                latest_samples.append(latest_sample)
+                hosts.append(
+                    {
+                        "id": latest_sample.test_id,
+                        "name": latest_sample.name,
+                        "description": latest_sample.description,
+                        "status": latest_sample.status,
+                        "status_code": latest_sample.status_code,
+                        "ip": latest_sample.destination or "",
+                        "source": latest_sample.source_interface or "",
+                        "response_ms": round(float(latest_sample.response_ms), 2)
+                        if latest_sample.response_ms is not None
+                        else None,
+                        "method": HostMethod.IP_SLA,
+                        "interval_seconds": 30,
+                        "sla_id": latest_sample.test_id,
+                        "availability_24h": availability,
+                    }
+                )
 
     timed_out = _collector_is_unavailable(state, state_matches)
     if timed_out:
         for row in hosts:
-            if row["status"] == HostStatus.DISABLED:
+            if row["status"] == HostStatus.DISABLED or row.get("method") != HostMethod.IP_SLA:
                 continue
             row["status"] = HostStatus.DOWN
             row["status_code"] = None
@@ -1143,6 +1173,7 @@ def save_host_groups(raw_groups: object, monitoring: object = None) -> list[dict
         for test_id, host in active_hosts.items()
         if test_id in monitoring_states
         and host.monitoring_enabled != monitoring_states[test_id]
+        and host.method == HostMethod.IP_SLA
     ]
     if monitoring_changes:
         router = RouterSettings.objects.filter(pk=1).first()
@@ -1237,11 +1268,11 @@ def save_host_groups(raw_groups: object, monitoring: object = None) -> list[dict
             next_position += 1
             host.save(update_fields=("group", "position"))
 
-        for change in monitoring_changes:
-            host = locked_hosts.get(change.test_id)
-            if host is None or host.monitoring_enabled == change.enabled:
+        for test_id, enabled in monitoring_states.items():
+            host = locked_hosts.get(test_id)
+            if host is None or host.monitoring_enabled == enabled:
                 continue
-            host.monitoring_enabled = change.enabled
+            host.monitoring_enabled = enabled
             host.save(update_fields=("monitoring_enabled",))
 
     return build_hosts_payload()["groups"]

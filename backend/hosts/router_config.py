@@ -200,9 +200,8 @@ class RouterCliSession:
             error_code="command_timeout",
         )
 
-    def run(self, command: str, *, timeout: float = COMMAND_TIMEOUT_SECONDS) -> str:
-        """Отправляет одну команду и возвращает её вывод без эха и приглашения."""
-
+    def run_raw(self, command: str, *, timeout: float = COMMAND_TIMEOUT_SECONDS) -> str:
+        """Отправляет команду и возвращает вывод без проверки на CLI-ошибки."""
         if self._channel is None:
             raise RouterCliError("SSH-сессия не открыта.", error_code="ssh_closed")
         try:
@@ -218,7 +217,12 @@ class RouterCliSession:
                 f"Роутер не ответил на команду «{command}»: {exc.detail}",
                 error_code=exc.error_code,
             ) from exc
-        output = _command_output(raw, command)
+        return _command_output(raw, command)
+
+    def run(self, command: str, *, timeout: float = COMMAND_TIMEOUT_SECONDS) -> str:
+        """Отправляет одну команду и возвращает её вывод без эха и приглашения."""
+
+        output = self.run_raw(command, timeout=timeout)
         if CLI_ERROR_RE.search(output):
             raise RouterCliError(
                 f"Команда «{command}» отклонена роутером: {_short_error_line(output)}",

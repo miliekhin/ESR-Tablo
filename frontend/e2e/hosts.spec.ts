@@ -55,6 +55,33 @@ let groupMonitoringError: {
 } | null = null
 let groupSaveDelayMs = 0
 let monitoringState: Record<number, boolean> = {}
+let createRequests: Array<{
+  method: 'ip_sla' | 'ping_router' | 'ping_server'
+  name: string
+  destination: string
+  interval_seconds: number
+  source_interface?: string
+  group_id?: number
+}> = []
+let createOptionsRequests = 0
+let createOptionsError = ''
+let createSubmitError: { status: number; body: Record<string, unknown> } | null = null
+type CreatedHost = {
+  id: number
+  method: 'ip_sla' | 'ping_router' | 'ping_server'
+  interval_seconds: number
+  sla_id: number | null
+  name: string
+  description: string
+  status: 'unknown'
+  status_code: null
+  ip: string
+  source: string
+  response_ms: null
+  availability_24h: ReturnType<typeof buckets>
+}
+let createdHosts: CreatedHost[] = []
+let nextCreatedId = 1001
 
 function iso(ms: number): string {
   return new Date(ms).toISOString()
@@ -95,6 +122,9 @@ const ROSTOV_PATTERN: Array<'up' | 'down' | null> = [
 
 const UP_HOST = {
   id: 101,
+  method: 'ip_sla',
+  interval_seconds: 30,
+  sla_id: 101,
   name: 'Ростов',
   description: 'Monitoring Rostov availability',
   status: 'up',
@@ -107,6 +137,9 @@ const UP_HOST = {
 
 const DOWN_HOST = {
   id: 102,
+  method: 'ip_sla',
+  interval_seconds: 30,
+  sla_id: 102,
   name: 'Филиал Москва',
   description: 'Monitoring Moscow availability',
   status: 'down',
@@ -119,6 +152,9 @@ const DOWN_HOST = {
 
 const NEW_HOST = {
   id: 102,
+  method: 'ip_sla',
+  interval_seconds: 30,
+  sla_id: 102,
   name: 'Новый хост',
   description: 'Monitoring new host availability',
   status: 'unknown',
@@ -131,6 +167,9 @@ const NEW_HOST = {
 
 const DISABLED_HOST = {
   id: 102,
+  method: 'ip_sla',
+  interval_seconds: 30,
+  sla_id: 102,
   name: 'Филиал Омск',
   description: 'Monitoring Omsk availability',
   status: 'disabled',
@@ -241,12 +280,18 @@ function buildPayload() {
   const hasHosts = ['ok', 'multi', 'stale', 'new-host', 'scanner-error', 'disabled-monitoring'].includes(mode)
   const hasCollectorSuccess = hasHosts || ['no-tests', 'scanner-empty-error'].includes(mode)
   const hasScannerSuccess = hasCollectorSuccess
-  const testIds =
+  const baseTestIds =
     mode === 'multi' || mode === 'new-host' || mode === 'disabled-monitoring'
       ? [101, 102]
       : hasHosts
         ? [101]
         : []
+  const testIds = [
+    ...baseTestIds,
+    ...createdHosts
+      .filter((host) => host.method === 'ip_sla')
+      .map((host) => host.id),
+  ]
   const rawHosts = hasHosts
     ? mode === 'new-host'
       ? [
@@ -259,6 +304,7 @@ function buildPayload() {
         ...(mode === 'disabled-monitoring' ? [DISABLED_HOST] : []),
       ]
     : []
+  rawHosts.push(...createdHosts)
   const hosts = rawHosts.map((host) =>
     monitoringState[host.id] === false
       ? { ...host, status: 'disabled', status_code: null, response_ms: null }
@@ -454,6 +500,85 @@ async function installGroupsRoute(page: Page): Promise<void> {
   })
 }
 
+async function installCreateRoute(page: Page): Promise<void> {
+  await page.route('**/api/hosts/create-options/', async (route) => {
+    createOptionsRequests += 1
+    if (createOptionsError) {
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          detail: createOptionsError,
+          error_code: 'router_cli_error',
+        }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        router_address: '192.168.10.20',
+        next_sla_id: 103,
+        default_ping_interval_seconds: 180,
+        source_groups: [
+          {
+            key: 'gigabitethernet',
+            label: 'GigabitEthernet',
+            options: [
+              { value: 'GigabitEthernet 1/0/1', label: 'GE 1/0/1', depth: 0 },
+              { value: 'GigabitEthernet 1/0/2', label: 'GE 1/0/2', depth: 0 },
+            ],
+          },
+          {
+            key: 'tunnel',
+            label: 'Туннели',
+            options: [{ value: 'tunnel 0', label: 'GRE 0', depth: 0 }],
+          },
+        ],
+      }),
+    })
+  })
+  await page.route('**/api/hosts/create/', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue()
+      return
+    }
+    const body = route.request().postDataJSON() as (typeof createRequests)[number]
+    createRequests.push(body)
+    if (createSubmitError) {
+      await route.fulfill({
+        status: createSubmitError.status,
+        contentType: 'application/json',
+        body: JSON.stringify(createSubmitError.body),
+      })
+      return
+    }
+    const id = nextCreatedId++
+    const host: CreatedHost = {
+      id,
+      method: body.method,
+      interval_seconds: body.interval_seconds,
+      sla_id: body.method === 'ip_sla' ? id : null,
+      name: body.name,
+      description: '',
+      status: 'unknown',
+      status_code: null,
+      ip: body.destination,
+      source: body.source_interface ?? '',
+      response_ms: null,
+      availability_24h: buckets([]),
+    }
+    createdHosts.push(host)
+    const payload = buildPayload()
+    await route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({ id, host, groups: payload.groups }),
+    })
+  })
+}
+
 async function goToHosts(page: Page): Promise<void> {
   await loginAs(page, ROOT_LOGIN, ROOT_PASSWORD)
   if ((page.viewportSize()?.width ?? 1440) <= 960) {
@@ -490,9 +615,16 @@ test.describe('Хосты — доступность по IP SLA', () => {
     groupMonitoringError = null
     groupSaveDelayMs = 0
     monitoringState = {}
+    createRequests = []
+    createOptionsRequests = 0
+    createOptionsError = ''
+    createSubmitError = null
+    createdHosts = []
+    nextCreatedId = 1001
     await installHostsRoute(page)
     await installLatencyRoute(page)
     await installGroupsRoute(page)
+    await installCreateRoute(page)
   })
 
   test('root видит таблицу доступности, 24-часовую шкалу и обновляет показания', async ({
@@ -506,7 +638,6 @@ test.describe('Хосты — доступность по IP SLA', () => {
     const summary = page.locator('.hosts-summary')
     await expect(summary).toHaveClass(/is-ok/)
     await expect(summary).toContainText('Хосты доступны')
-    await expect(summary).toContainText('IP SLA тест 101')
     await expect(summary).toContainText('каждые 30 с')
 
     const table = page.locator('.hosts-table')
@@ -516,7 +647,8 @@ test.describe('Хосты — доступность по IP SLA', () => {
       'Источник',
       'Ответ (мс)',
       'Доступность 24ч',
-      'Id',
+      'Интервал',
+      'SLA id',
       'График задержки ответов',
     ])
     const row = page.locator('.host-row[data-host-id="101"]')
@@ -527,6 +659,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(row.locator('.host-ip')).toHaveText('31.47.144.196')
     await expect(row.locator('.source-pill')).toHaveText('GE1/0/1')
     await expect(row.locator('.host-response')).toHaveText('46,8')
+    await expect(row.locator('.host-interval')).toHaveText('30 с')
     await expect(row.locator('.host-id')).toHaveText('101')
     await expect(row.getByText('Доступен', { exact: true })).toHaveCount(1)
     const dotSize = await row.locator('.host-status-dot').evaluate((element) => {
@@ -853,7 +986,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     mode = 'new-host'
     await goToHosts(page)
     const summary = page.locator('.hosts-summary')
-    await expect(summary).toContainText('IP SLA тесты: 101, 102')
+    await expect(summary).toContainText('Статус хостов неизвестен')
     await expect(summary.locator('.auto-refresh-note')).toContainText('данные каждые 30 с')
     await expect(summary.locator('.auto-refresh-note')).toContainText('список каждые 5 мин')
     await expect(page.locator('.host-row')).toHaveCount(2)
@@ -879,7 +1012,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(page.locator('.host-row')).toHaveCount(1)
     await expect(page.locator('.host-row[data-host-id="102"]')).toHaveCount(0)
     await expect(page.locator('#host-latency-102')).toHaveCount(0)
-    await expect(summary).toContainText('IP SLA тест 101')
+    await expect(page.locator('.host-row[data-host-id="101"]')).toBeVisible()
     await expect(page.locator('.hosts-scanner-notice')).toHaveCount(0)
 
     mode = 'scanner-error'
@@ -888,16 +1021,19 @@ test.describe('Хосты — доступность по IP SLA', () => {
     const notice = page.locator('.hosts-scanner-notice')
     await expect(notice).toContainText('Не удалось обновить список IP SLA тестов')
     await expect(notice).toContainText('Показан список от')
-    await expect(summary).toContainText('IP SLA тест 101')
+    await expect(page.locator('.host-row[data-host-id="101"]')).toBeVisible()
 
     mode = 'no-tests'
     await refreshHosts(page)
     const empty = page.locator('.hosts-empty')
-    await expect(summary).toContainText('IP SLA тесты не найдены')
-    await expect(summary.locator('.summary-chip')).toHaveText('IP SLA тесты не найдены')
-    await expect(summary.locator('.auto-refresh-note')).toHaveCount(0)
-    await expect(empty.getByRole('heading', { name: 'IP SLA тесты не найдены' })).toBeVisible()
-    await expect(empty).toContainText('Сканер проверяет конфигурацию каждые 5 мин')
+    await expect(summary).toContainText('Хосты ещё не добавлены')
+    await expect(summary.locator('.summary-chip')).toHaveCount(0)
+    await expect(summary.locator('.auto-refresh-note')).toContainText('данные каждые 30 с')
+    await expect(summary.locator('.auto-refresh-note')).toContainText('список каждые 5 мин')
+    await expect(empty.getByRole('heading', { name: 'Хосты ещё не добавлены' })).toBeVisible()
+    await expect(empty).toContainText('Добавьте хост вручную или дождитесь синхронизации')
+    await expect(empty).toContainText('конфигурация проверяется каждые 5 мин')
+    await expect(empty.getByRole('button', { name: 'Добавить хост' })).toBeVisible()
     await expect(empty.getByRole('link')).toHaveCount(0)
     await expect(page.locator('.hosts-scanner-notice')).toHaveCount(0)
 
@@ -930,8 +1066,8 @@ test.describe('Хосты — доступность по IP SLA', () => {
 
     mode = 'no-tests'
     await refreshHosts(page)
-    await expect(summary).toContainText('IP SLA тесты не найдены')
-    await expect(empty).toContainText('Автосинхронизация отключена')
+    await expect(summary).toContainText('Хосты ещё не добавлены')
+    await expect(empty).toContainText('запустите синхронизацию в настройках роутера')
     await expect(empty.getByRole('link', { name: 'Настроить синхронизацию' })).toHaveAttribute(
       'href',
       '/settings/router',
@@ -1436,6 +1572,139 @@ test.describe('Хосты — доступность по IP SLA', () => {
     expect(groupSaveRequests).toHaveLength(0)
   })
 
+  test('форма добавления хоста: IP SLA, методы PING, валидация и создание', async ({ page }) => {
+    await goToHosts(page)
+    await page.getByRole('button', { name: 'Добавить хост в группу Общая группа' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Добавить хост' })
+    await expect(dialog).toBeVisible()
+    await expect.poll(() => createOptionsRequests).toBe(1)
+
+    await expect(dialog.locator('input[name="method"][value="ip_sla"]')).toBeChecked()
+    await expect(dialog.locator('#host-source')).toBeVisible()
+    await expect(dialog.locator('#host-interval')).toHaveCount(0)
+    await expect(dialog.locator('.method-note')).toContainText('№ 103')
+
+    await dialog.locator('.method-card').filter({ hasText: 'PING на роутере' }).click()
+    await expect(dialog.locator('#host-source')).toBeVisible()
+    await expect(dialog.locator('#host-interval')).toHaveValue('180')
+    await expect(dialog.locator('#host-source')).toHaveValue('')
+    await expect(dialog.locator('.method-note')).toContainText('Конфигурация роутера не изменяется')
+
+    await dialog.locator('.method-card').filter({ hasText: 'PING на текущем сервере' }).click()
+    await expect(dialog.locator('#host-source')).toHaveCount(0)
+    await expect(dialog.locator('#host-interval')).toBeVisible()
+
+    await dialog.getByRole('button', { name: 'Добавить хост', exact: true }).click()
+    await expect(dialog.locator('.field-error')).toHaveCount(2)
+    await expect(dialog.locator('#host-name-error')).toContainText('Укажите название хоста.')
+    await expect(dialog.locator('#host-destination-error')).toContainText('Укажите IPv4-адрес назначения.')
+    await expect(page.locator('.toast-error').last()).toContainText('Укажите название хоста.')
+    expect(createRequests).toHaveLength(0)
+
+    await dialog.locator('#host-name').fill('Сервер касс')
+    await dialog.locator('#host-destination').fill('10.10.10.300')
+    await dialog.locator('#host-interval').fill('60')
+    await dialog.getByRole('button', { name: 'Добавить хост', exact: true }).click()
+    await expect(dialog.locator('#host-destination-error')).toContainText(
+      'Введите корректный IPv4-адрес',
+    )
+    await expect(page.locator('.toast-error').last()).toContainText('Введите корректный IPv4-адрес')
+    expect(createRequests).toHaveLength(0)
+
+    await dialog.locator('.method-card').filter({ hasText: 'IP SLA на роутере' }).click()
+    await dialog.locator('#host-source').selectOption('GigabitEthernet 1/0/1')
+    await dialog.locator('#host-destination').fill('10.10.10.15')
+    await expect(dialog.locator('#host-name')).toHaveValue('Сервер касс')
+    await screenshot(page, 'hosts-add-dialog')
+
+    await dialog.getByRole('button', { name: 'Добавить хост', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(createRequests).toEqual([
+      {
+        method: 'ip_sla',
+        name: 'Сервер касс',
+        destination: '10.10.10.15',
+        interval_seconds: 30,
+        source_interface: 'GigabitEthernet 1/0/1',
+        group_id: 1,
+      },
+    ])
+    await expect(page.locator('.toast-info').last()).toContainText('Хост «Сервер касс» добавлен.')
+    const createdRow = page.locator('.host-row[data-host-id="1001"]')
+    await expect(createdRow).toBeVisible()
+    await expect(createdRow.locator('.host-name')).toHaveText('Сервер касс')
+    await expect(createdRow.locator('.host-ip')).toHaveText('10.10.10.15')
+    await expect(createdRow.locator('.source-pill')).toHaveText('GigabitEthernet 1/0/1')
+    await expect(createdRow.locator('.host-interval')).toHaveText('30 с')
+    await expect(createdRow.locator('.host-id')).toHaveText('1001')
+    await expect(createdRow.locator('.host-status-dot')).toHaveClass(/is-unknown/)
+
+    await page.getByRole('button', { name: 'Добавить хост в группу Общая группа' }).click()
+    const again = page.getByRole('dialog', { name: 'Добавить хост' })
+    await expect(again).toBeVisible()
+    await again.locator('.method-card').filter({ hasText: 'PING на текущем сервере' }).click()
+    await again.locator('#host-name').fill('Внешний сервер')
+    await again.locator('#host-destination').fill('10.10.10.25')
+    await again.locator('#host-interval').fill('60')
+    await again.getByRole('button', { name: 'Добавить хост', exact: true }).click()
+    await expect(again).toHaveCount(0)
+    expect(createRequests.at(-1)).toEqual({
+      method: 'ping_server',
+      name: 'Внешний сервер',
+      destination: '10.10.10.25',
+      interval_seconds: 60,
+      group_id: 1,
+    })
+    const pingRow = page.locator('.host-row[data-host-id="1002"]')
+    await expect(pingRow).toBeVisible()
+    await expect(pingRow.locator('.source-pill')).toHaveCount(0)
+    await expect(pingRow.locator('.host-interval')).toHaveText('1 мин')
+    await expect(pingRow.locator('.host-id')).toHaveText('—')
+    await expect(page.locator('.toast-info').last()).toContainText('Хост «Внешний сервер» добавлен.')
+  })
+
+  test('форма добавления хоста: ошибки получения интерфейсов и применения конфигурации', async ({
+    page,
+  }) => {
+    createOptionsError =
+      'Не удалось получить список интерфейсов и туннелей роутера. Проверьте SSH-доступ в настройках.'
+    await goToHosts(page)
+    await page.getByRole('button', { name: 'Добавить хост в группу Общая группа' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Добавить хост' })
+    await expect(dialog.locator('.source-error')).toContainText('Проверьте SSH-доступ в настройках')
+    await expect(page.locator('.toast-error').last()).toContainText('Проверьте SSH-доступ в настройках')
+
+    createOptionsError = ''
+    await dialog.getByRole('button', { name: 'Повторить', exact: true }).click()
+    await expect(dialog.locator('#host-source')).toBeVisible()
+    await expect(dialog.locator('.source-error')).toHaveCount(0)
+
+    createSubmitError = {
+      status: 502,
+      body: {
+        detail: 'Команда на роутере отклонена. Изменения отменены.',
+        error_code: 'router_cli_error',
+        config_lines: ['configure', 'ip sla 103', 'icmp-echo 10.10.10.15', 'rollback'],
+        rollback_succeeded: true,
+      },
+    }
+    await dialog.locator('#host-name').fill('Сервер бухгалтерии')
+    await dialog.locator('#host-destination').fill('10.10.10.15')
+    await dialog.locator('#host-source').selectOption('GigabitEthernet 1/0/2')
+    await dialog.getByRole('button', { name: 'Добавить хост', exact: true }).click()
+    await expect(dialog).toBeVisible()
+    await expect(dialog.locator('.form-alert')).toContainText('Команда на роутере отклонена')
+    await expect(dialog.locator('.host-form-commands')).toContainText('rollback')
+    await expect(page.locator('.toast-error').last()).toContainText('Команда на роутере отклонена')
+    expect(createRequests).toHaveLength(1)
+    expect(createRequests[0].source_interface).toBe('GigabitEthernet 1/0/2')
+
+    createSubmitError = null
+    await dialog.getByRole('button', { name: 'Добавить хост', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.locator('.host-row[data-host-id="1001"]')).toBeVisible()
+  })
+
   test('мобильная версия показывает карточки без горизонтальной прокрутки', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await goToHosts(page)
@@ -1451,7 +1720,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(card).toContainText('46,8')
     await expect(card).toContainText('Доступен')
     await expect(card.locator('.availability-hour')).toHaveCount(24)
-    await expect(card.locator('.host-card-id')).toHaveText('Id 101')
+    await expect(card.locator('.host-card-id')).toHaveText('SLA id 101')
     const mobileDotSize = await card.locator('.host-status-dot').evaluate((element) => {
       const style = getComputedStyle(element)
       return { width: style.width, height: style.height }

@@ -13,6 +13,12 @@ class HostStatus(models.TextChoices):
     DISABLED = "disabled", "Мониторинг отключен"
 
 
+class HostMethod(models.TextChoices):
+    IP_SLA = "ip_sla", "IP SLA на роутере"
+    PING_ROUTER = "ping_router", "PING на роутере"
+    PING_SERVER = "ping_server", "PING на текущем сервере"
+
+
 class HostsCollectorStatus(models.TextChoices):
     UNKNOWN = "unknown", "Нет данных"
     OK = "ok", "Работает"
@@ -40,7 +46,7 @@ class HostGroup(models.Model):
 
 
 class IpslaHost(models.Model):
-    """Настроенный на роутере IP SLA тест, синхронизированный сканером."""
+    """Узел мониторинга: IP SLA-тест роутера, ручной IP SLA или PING-хост."""
 
     group = models.ForeignKey(
         HostGroup,
@@ -51,14 +57,21 @@ class IpslaHost(models.Model):
     )
     position = models.PositiveIntegerField(default=0)
     router_address = models.CharField(max_length=253)
-    test_id = models.PositiveSmallIntegerField()
+    test_id = models.PositiveIntegerField()
+    method = models.CharField(
+        max_length=24, choices=HostMethod.choices, default=HostMethod.IP_SLA
+    )
+    interval_seconds = models.PositiveIntegerField(default=30)
     name = models.CharField(max_length=128)
     description = models.CharField(max_length=255, blank=True, default="")
     destination = models.GenericIPAddressField(protocol="both", null=True, blank=True)
     source_interface_index = models.PositiveIntegerField(null=True, blank=True)
     source_interface = models.CharField(max_length=128, blank=True, default="")
+    source_interface_cli = models.CharField(max_length=128, blank=True, default="")
+    is_manual = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     monitoring_enabled = models.BooleanField(default=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
     first_seen_at = models.DateTimeField(default=timezone.now)
     last_seen_at = models.DateTimeField(default=timezone.now)
     removed_at = models.DateTimeField(null=True, blank=True)
@@ -77,18 +90,18 @@ class IpslaHost(models.Model):
                 name="ipsla_host_active_idx",
             ),
         ]
-        verbose_name = "Хост IP SLA"
-        verbose_name_plural = "Хосты IP SLA"
+        verbose_name = "Хост мониторинга"
+        verbose_name_plural = "Хосты мониторинга"
 
     def __str__(self) -> str:
         return f"IpslaHost<{self.test_id}: {self.name}>"
 
 
 class HostProbeSample(models.Model):
-    """Результат одного опроса IP SLA теста через SNMP."""
+    """Результат одной проверки доступности хоста."""
 
     router_address = models.CharField(max_length=253)
-    test_id = models.PositiveSmallIntegerField(default=DEFAULT_TEST_ID)
+    test_id = models.PositiveIntegerField(default=DEFAULT_TEST_ID)
     recorded_at = models.DateTimeField(default=timezone.now, db_index=True)
     name = models.CharField(max_length=128)
     description = models.CharField(max_length=255, blank=True, default="")

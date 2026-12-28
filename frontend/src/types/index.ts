@@ -232,6 +232,7 @@ export interface ResourceMetrics {
 }
 
 export type HostStatus = 'up' | 'down' | 'unknown' | 'disabled'
+export type HostMethod = 'ip_sla' | 'ping_router' | 'ping_server'
 
 export interface HostAvailabilityBucket {
   at: string
@@ -242,6 +243,9 @@ export interface HostAvailabilityBucket {
 
 export interface HostRow {
   id: number
+  method: HostMethod
+  interval_seconds: number
+  sla_id: number | null
   name: string
   description: string
   status: HostStatus
@@ -250,6 +254,25 @@ export interface HostRow {
   source: string
   response_ms: number | null
   availability_24h: HostAvailabilityBucket[]
+}
+
+export interface HostSourceOption {
+  value: string
+  label: string
+  depth: number
+}
+
+export interface HostSourceGroup {
+  key: string
+  label: string
+  options: HostSourceOption[]
+}
+
+export interface HostCreateOptions {
+  router_address: string
+  source_groups: HostSourceGroup[]
+  next_sla_id: number
+  default_ping_interval_seconds: number
 }
 
 export interface HostGroup {

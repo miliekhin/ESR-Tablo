@@ -9,6 +9,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from hosts.models import HostProbeSample, HostsCollectorState, HostsCollectorStatus
+from hosts.provisioning import run_ping_hosts_cycle
 from hosts.services import prune_old_host_samples, run_hosts_cycle
 from monitoring.services import get_poll_interval_seconds
 
@@ -38,9 +39,14 @@ class Command(BaseCommand):
 
     def _report_once(self) -> None:
         samples = run_hosts_cycle()
+        ping_samples = run_ping_hosts_cycle()
+        if ping_samples:
+            text = " ".join(self._sample_text(sample) for sample in ping_samples)
+            self.stdout.write(self.style.SUCCESS(f"PING: {text}"))
         if samples:
             text = " ".join(self._sample_text(sample) for sample in samples)
             self.stdout.write(self.style.SUCCESS(f"IP SLA: {text}"))
+        if samples or ping_samples:
             return
         state = HostsCollectorState.objects.filter(pk=1).first()
         if state is None:
@@ -76,6 +82,7 @@ class Command(BaseCommand):
             cycle_started = time.monotonic()
             try:
                 samples = run_hosts_cycle()
+                ping_samples = run_ping_hosts_cycle()
                 state = HostsCollectorState.objects.filter(pk=1).first()
                 signature = (
                     state.status if state else "unknown",
@@ -105,6 +112,12 @@ class Command(BaseCommand):
                     else:
                         self.stderr.write(f"[{label}] Состояние сборщика хостов недоступно.")
                     last_signature = signature
+                if ping_samples:
+                    label = timezone.localtime().strftime("%H:%M:%S")
+                    text = " ".join(
+                        self._sample_text(sample) for sample in ping_samples
+                    )
+                    self.stdout.write(f"[{label}] PING: {text}")
                 if cycle_started - last_prune_at >= 3600:
                     prune_old_host_samples()
                     last_prune_at = cycle_started

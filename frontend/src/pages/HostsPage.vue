@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { apiRequest, errorMessage } from '../api/http'
+import AddHostModal from '../components/AddHostModal.vue'
 import AppIcon from '../components/AppIcon.vue'
 import HostAvailability24h from '../components/HostAvailability24h.vue'
 import HostGroupsEditorModal from '../components/HostGroupsEditorModal.vue'
@@ -10,7 +11,7 @@ import HostLatencyPanel from '../components/HostLatencyPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
-import type { HostGroup, HostStatus, HostsOverview } from '../types'
+import type { HostGroup, HostRow, HostStatus, HostsOverview } from '../types'
 import { formatDayTime } from '../utils/metrics'
 import { useErrorToasts } from '../utils/useErrorToasts'
 
@@ -27,6 +28,9 @@ const expandedHostId = ref<number | null>(null)
 const overviewVersion = ref(0)
 const isMobile = ref(false)
 const groupsEditorOpen = ref(false)
+const addHostOpen = ref(false)
+const addHostGroupId = ref<number | null>(null)
+const addHostGroupName = ref('')
 const collapsedGroupIds = ref<number[]>([])
 
 let mounted = false
@@ -54,16 +58,6 @@ const groups = computed<HostGroup[]>(() => {
   ]
 })
 const testIds = computed(() => data.value?.test_ids ?? [])
-const testsSummaryLabel = computed(() => {
-  const ids = testIds.value
-  if (!ids.length) return 'IP SLA тесты не найдены'
-  if (ids.length === 1) return `IP SLA тест ${ids[0]}`
-  const shown = ids.slice(0, 4).join(', ')
-  return ids.length > 4
-    ? `IP SLA тесты: ${shown} и ещё ${ids.length - 4}`
-    : `IP SLA тесты: ${shown}`
-})
-
 const statusLabels: Record<HostStatus, string> = {
   up: 'Доступен',
   down: 'Недоступен',
@@ -147,9 +141,9 @@ const emptyState = computed<{
     if (!autoSyncEnabled.value) {
       return {
         icon: 'server',
-        title: 'IP SLA тесты не найдены',
+        title: 'Хосты ещё не добавлены',
         detail:
-          'На роутере нет настроенных IP SLA тестов. Автосинхронизация отключена — запустите синхронизацию в настройках роутера.',
+          'На роутере нет IP SLA-тестов. Добавьте хост вручную или запустите синхронизацию в настройках роутера.',
         settings: true,
         actionLabel: 'Настроить синхронизацию',
         tone: 'neutral',
@@ -157,8 +151,8 @@ const emptyState = computed<{
     }
     return {
       icon: 'server',
-      title: 'IP SLA тесты не найдены',
-      detail: `На роутере нет настроенных IP SLA тестов. Сканер проверяет конфигурацию каждые ${scanInterval}; новые тесты появятся здесь автоматически.`,
+      title: 'Хосты ещё не добавлены',
+      detail: `На роутере нет IP SLA-тестов. Добавьте хост вручную или дождитесь синхронизации: конфигурация проверяется каждые ${scanInterval}.`,
       settings: false,
       actionLabel: '',
       tone: 'neutral',
@@ -170,7 +164,7 @@ const emptyState = computed<{
       icon: 'shield',
       title: 'SNMP не настроен',
       detail:
-        'Укажите логин и пароль SNMP-сервера в настройках роутера. После сохранения сборщик начнёт проверять IP SLA автоматически.',
+        'Укажите логин и пароль SNMP-сервера в настройках роутера, чтобы собирать данные IP SLA, или добавьте хост с методом PING.',
       settings: true,
       actionLabel: 'Настроить SNMP',
       tone: 'error',
@@ -211,7 +205,7 @@ const emptyState = computed<{
   return {
     icon: 'server',
     title: 'Данные о хостах ещё не собраны',
-    detail: `Сборщик опрашивает IP SLA каждые ${interval} с. Первая строка таблицы появится после успешного ответа роутера.`,
+    detail: `IP SLA-хосты опрашиваются каждые ${interval} с, PING-хосты — с выбранным интервалом. Первая строка таблицы появится после успешной проверки.`,
     settings: false,
     actionLabel: '',
     tone: 'neutral',
@@ -233,7 +227,7 @@ const overview = computed<{
       tone: 'neutral',
       icon: 'router',
       title: 'Адрес роутера не задан',
-      detail: 'Укажите адрес ESR-3250 в настройках, чтобы начать сбор данных IP SLA.',
+      detail: 'Укажите адрес ESR-3250 в настройках, чтобы начать сбор данных IP SLA и PING.',
     }
   }
   const collector = current.collector
@@ -439,6 +433,48 @@ function openGroupsEditor(): void {
   groupsEditorOpen.value = true
 }
 
+function openAddHost(group?: HostGroup): void {
+  const target = group ?? groups.value[0]
+  addHostGroupId.value = target?.id ?? null
+  addHostGroupName.value = target?.name || 'Общая группа'
+  addHostOpen.value = true
+}
+
+interface HostCreateResult {
+  id: number
+  host: HostRow | null
+  groups: HostGroup[]
+}
+
+function handleHostCreated(result: HostCreateResult): void {
+  addHostOpen.value = false
+  const current = data.value
+  if (current && result.groups?.length) {
+    const groupWithHost = result.groups.find((group) =>
+      group.hosts.some((host) => host.id === result.id),
+    )
+    if (groupWithHost) {
+      collapsedGroupIds.value = collapsedGroupIds.value.filter((id) => id !== groupWithHost.id)
+    }
+    const nextTestIds = [...current.test_ids]
+    if (
+      result.host?.method === 'ip_sla' &&
+      !nextTestIds.includes(result.id)
+    ) {
+      nextTestIds.push(result.id)
+      nextTestIds.sort((left, right) => left - right)
+    }
+    data.value = {
+      ...current,
+      groups: result.groups,
+      hosts: result.groups.flatMap((group) => group.hosts),
+      test_ids: nextTestIds,
+    }
+  }
+  toast.success(`Хост «${result.host?.name || 'Новый хост'}» добавлен.`)
+  void loadHosts('refresh')
+}
+
 function handleGroupsSaved(savedGroups: HostGroup[]): void {
   groupsEditorOpen.value = false
   const current = data.value
@@ -496,7 +532,7 @@ onBeforeUnmount(() => {
   <div class="hosts-page">
     <PageHeader
       title="Хосты"
-      description="Доступность удалённых узлов по данным IP SLA роутера Eltex ESR-3250."
+      description="Доступность удалённых узлов по данным IP SLA и PING-проверок Eltex ESR-3250."
     >
       <template #actions>
         <button
@@ -560,18 +596,6 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="data.router_address" class="summary-controls">
           <span
-            class="summary-chip"
-            :title="
-              data.scanner?.last_success_at
-                ? `Список IP SLA обновлён ${formatDayTime(data.scanner.last_success_at)}`
-                : 'Список IP SLA ещё не синхронизирован'
-            "
-          >
-            <AppIcon name="server" :size="14" />
-            {{ testsSummaryLabel }}
-          </span>
-          <span
-            v-if="testIds.length"
             class="auto-refresh-note"
             :title="
               autoSyncEnabled
@@ -605,12 +629,18 @@ onBeforeUnmount(() => {
         <h2>Адрес роутера не задан</h2>
         <p>
           Укажите адрес Eltex ESR-3250 в настройках роутера — после этого сборщик начнёт
-          проверять IP SLA и показывать доступность хостов.
+          проверять IP SLA, PING и показывать доступность хостов.
         </p>
-        <RouterLink v-if="auth.isAdmin" :to="{ name: 'settings-router' }" class="btn btn-primary">
-          <AppIcon name="settings" :size="17" />
-          Перейти в настройки
-        </RouterLink>
+        <div v-if="auth.isAdmin" class="hosts-empty-actions">
+          <button type="button" class="btn btn-primary" @click="openAddHost()">
+            <AppIcon name="plus" :size="17" />
+            Добавить хост
+          </button>
+          <RouterLink :to="{ name: 'settings-router' }" class="btn btn-secondary">
+            <AppIcon name="settings" :size="17" />
+            Перейти в настройки
+          </RouterLink>
+        </div>
       </section>
 
       <section v-else-if="!hosts.length" class="hosts-empty">
@@ -619,14 +649,20 @@ onBeforeUnmount(() => {
         </span>
         <h2>{{ emptyState.title }}</h2>
         <p>{{ emptyState.detail }}</p>
-        <RouterLink
-          v-if="emptyState.settings && auth.isAdmin"
-          :to="{ name: 'settings-router' }"
-          class="btn btn-primary"
-        >
-          <AppIcon name="settings" :size="17" />
-          {{ emptyState.actionLabel }}
-        </RouterLink>
+        <div v-if="auth.isAdmin" class="hosts-empty-actions">
+          <button type="button" class="btn btn-primary" @click="openAddHost()">
+            <AppIcon name="plus" :size="17" />
+            Добавить хост
+          </button>
+          <RouterLink
+            v-if="emptyState.settings"
+            :to="{ name: 'settings-router' }"
+            class="btn btn-secondary"
+          >
+            <AppIcon name="settings" :size="17" />
+            {{ emptyState.actionLabel }}
+          </RouterLink>
+        </div>
       </section>
 
       <HostGroupsEditorModal
@@ -634,6 +670,13 @@ onBeforeUnmount(() => {
         :groups="groups"
         @close="groupsEditorOpen = false"
         @saved="handleGroupsSaved"
+      />
+      <AddHostModal
+        v-if="addHostOpen && data"
+        :group-id="addHostGroupId"
+        :group-name="addHostGroupName"
+        @close="addHostOpen = false"
+        @created="handleHostCreated"
       />
 
       <div class="hosts-groups">
@@ -656,13 +699,19 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="hosts-card-tools">
-              <p class="hosts-meta">
-                <span>{{ testsSummaryLabel }}</span>
-                <span class="hosts-meta-dot" aria-hidden="true"></span>
-                <span v-if="data.collector.last_success_at">
-                  обновлено {{ formatDayTime(data.collector.last_success_at) }}
-                </span>
+              <p v-if="data.collector.last_success_at" class="hosts-meta">
+                <span>обновлено {{ formatDayTime(data.collector.last_success_at) }}</span>
               </p>
+              <button
+                v-if="auth.isAdmin"
+                type="button"
+                class="icon-button add-host-button"
+                :aria-label="`Добавить хост в группу ${group.name || 'Общая группа'}`"
+                title="Добавить хост"
+                @click="openAddHost(group)"
+              >
+                <AppIcon name="plus" :size="18" />
+              </button>
               <button
                 type="button"
                 class="icon-button group-toggle-button"
@@ -714,7 +763,7 @@ onBeforeUnmount(() => {
                   <table class="hosts-table">
                     <caption class="sr-only">
                       Доступность хостов группы {{ group.name || 'Общая группа' }} по данным IP SLA
-                      роутера {{ data.router_address }}
+                      и PING-проверок роутера {{ data.router_address }}
                     </caption>
                     <thead>
                       <tr>
@@ -723,7 +772,8 @@ onBeforeUnmount(() => {
                         <th scope="col">Источник</th>
                         <th scope="col" class="col-response">Ответ (мс)</th>
                         <th scope="col" class="col-availability">Доступность 24ч</th>
-                        <th scope="col" class="col-id">Id</th>
+                        <th scope="col" class="col-interval">Интервал</th>
+                        <th scope="col" class="col-id">SLA id</th>
                         <th scope="col" class="col-expand">
                           <span class="sr-only">График задержки ответов</span>
                         </th>
@@ -765,7 +815,8 @@ onBeforeUnmount(() => {
                           <td class="host-availability-cell">
                             <HostAvailability24h :buckets="host.availability_24h" />
                           </td>
-                          <td class="host-id">{{ host.id }}</td>
+                          <td class="host-interval">{{ formatInterval(host.interval_seconds) }}</td>
+                          <td class="host-id">{{ host.sla_id ?? '—' }}</td>
                           <td class="host-expand-cell">
                             <button
                               v-if="host.status !== 'disabled'"
@@ -788,7 +839,7 @@ onBeforeUnmount(() => {
                           v-if="!isMobile && host.status !== 'disabled' && expandedHostId === host.id"
                           class="host-latency-row"
                         >
-                          <td colspan="7">
+                          <td colspan="8">
                             <HostLatencyPanel
                               :key="`host-latency-${host.id}`"
                               :host-id="host.id"
@@ -829,7 +880,7 @@ onBeforeUnmount(() => {
                           <span class="sr-only">{{ statusLabel(host.status) }}</span>
                         </div>
                         <div class="host-card-tools">
-                          <span class="host-card-id">Id {{ host.id }}</span>
+                          <span class="host-card-id">SLA id {{ host.sla_id ?? '—' }}</span>
                           <button
                             v-if="host.status !== 'disabled'"
                             type="button"
@@ -870,6 +921,10 @@ onBeforeUnmount(() => {
                             {{ formatResponse(host.response_ms) }}
                             <span v-if="host.response_ms !== null" class="response-unit">мс</span>
                           </dd>
+                        </div>
+                        <div>
+                          <dt>Интервал</dt>
+                          <dd>{{ formatInterval(host.interval_seconds) }}</dd>
                         </div>
                       </dl>
 

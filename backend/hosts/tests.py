@@ -1816,6 +1816,9 @@ class HostsPayloadTests(TestCase):
                 "ip",
                 "source",
                 "response_ms",
+                "method",
+                "interval_seconds",
+                "sla_id",
                 "availability_24h",
             ],
         )
