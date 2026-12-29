@@ -24,6 +24,8 @@ from .router_config import (
     CONFIRM_DELAY_SECONDS,
     COMMIT_TIMEOUT_SECONDS,
     COMMAND_TIMEOUT_SECONDS,
+    MonitoringChange,
+    apply_monitoring_changes_with_session,
     RouterCliError,
     RouterCliSession,
     RouterConfigApplyError,
@@ -426,6 +428,7 @@ def _apply_ip_sla_create(
     test_id: int,
     destination: str,
     source_interface_cli: str,
+    replace_existing: bool = False,
 ) -> list[str]:
     """Создаёт и включает IP SLA тест; при сбое откатывает неподтверждённые изменения."""
 
@@ -446,6 +449,8 @@ def _apply_ip_sla_create(
 
     try:
         send("configure")
+        if replace_existing:
+            send(f"no ip sla test {test_id}")
         send(f"ip sla test {test_id}")
         send("frequency 30")
         send("timeout 2000")
@@ -673,6 +678,179 @@ def create_host(raw: object) -> IpslaHost:
     finally:
         if session is not None:
             session.close()
+
+    if method in (HostMethod.PING_ROUTER, HostMethod.PING_SERVER):
+        run_ping_hosts_cycle()
+        host.refresh_from_db()
+    return host
+
+
+def update_host(test_id: int, raw: object) -> IpslaHost:
+    """Изменяет ручной хост и синхронизирует связанный IP SLA-тест на роутере."""
+
+    if not isinstance(raw, dict):
+        raise HostCreationError("Некорректные данные хоста.")
+    raw_method = raw.get("method")
+    method = raw_method.strip() if isinstance(raw_method, str) else ""
+    if method not in HostMethod.values:
+        raise HostCreationError("Выберите допустимый метод проверки хоста.")
+    name = _validate_name(raw.get("name"))
+    destination = _validate_destination(raw.get("destination"))
+    interval = DEFAULT_IP_SLA_INTERVAL_SECONDS
+    if method != HostMethod.IP_SLA:
+        interval = _validate_ping_interval(raw.get("interval_seconds"))
+
+    raw_source = raw.get("source_interface")
+    source_cli = raw_source.strip() if isinstance(raw_source, str) else ""
+    if method in (HostMethod.IP_SLA, HostMethod.PING_ROUTER) and not source_cli:
+        message = (
+            "Выберите источник PING."
+            if method == HostMethod.PING_ROUTER
+            else "Выберите источник для IP SLA."
+        )
+        raise HostCreationError(message)
+    if method == HostMethod.PING_SERVER:
+        source_cli = ""
+
+    with transaction.atomic():
+        locked_router = (
+            RouterSettings.objects.select_for_update().filter(pk=1).first()
+        )
+        address = _require_address(locked_router)
+        host = (
+            IpslaHost.objects.select_for_update()
+            .filter(router_address=address, test_id=test_id, is_active=True)
+            .first()
+        )
+        if host is None:
+            raise HostCreationError(
+                "Хост не найден или уже удалён.",
+                error_code="host_not_found",
+                status_code=404,
+            )
+
+        old_method = host.method
+        old_destination = str(host.destination or "")
+        old_source = host.source_interface_cli or ""
+        old_is_sla = old_method == HostMethod.IP_SLA
+        new_is_sla = method == HostMethod.IP_SLA
+        new_uses_router = method in (HostMethod.IP_SLA, HostMethod.PING_ROUTER)
+        method_changed = method != old_method
+        source_changed = source_cli.casefold() != old_source.casefold()
+        destination_changed = destination != old_destination
+
+        needs_router_change = (
+            old_is_sla and not new_is_sla
+        ) or (
+            new_is_sla
+            and (not old_is_sla or destination_changed or source_changed)
+        )
+        needs_source_validation = new_uses_router and (method_changed or source_changed)
+        needs_session = needs_router_change or needs_source_validation
+
+        session: RouterCliSession | None = None
+        new_test_id = host.test_id
+        try:
+            if needs_session:
+                _require_ssh(locked_router)
+                session = _open_session(locked_router)
+
+            options_groups: list[dict] = []
+            config_next: int | None = None
+            if needs_source_validation or (new_is_sla and not old_is_sla):
+                options_groups, config_next = _load_options(session)
+
+            if needs_source_validation:
+                available = {
+                    option["value"]: option["value"]
+                    for group in options_groups
+                    for option in group.get("options", [])
+                }
+                canonical_source = available.get(source_cli) or next(
+                    (
+                        value
+                        for value in available
+                        if value.casefold() == source_cli.casefold()
+                    ),
+                    None,
+                )
+                if not _is_source_allowed(method, source_cli):
+                    raise HostCreationError(
+                        "Группу объектов можно выбрать только для метода «IP SLA на роутере».",
+                        error_code="source_not_supported",
+                    )
+                if canonical_source is None:
+                    raise HostCreationError(
+                        "Выбранный источник отсутствует в конфигурации роутера. "
+                        "Обновите список источников и повторите попытку.",
+                        error_code="source_not_found",
+                    )
+                source_cli = canonical_source
+
+            if new_is_sla:
+                if old_is_sla:
+                    if destination_changed or source_changed:
+                        assert session is not None
+                        _apply_ip_sla_create(
+                            session,
+                            test_id=host.test_id,
+                            destination=destination,
+                            source_interface_cli=source_cli,
+                            replace_existing=True,
+                        )
+                else:
+                    assert session is not None and config_next is not None
+                    new_test_id = _next_sla_id(address, config_next)
+                    _apply_ip_sla_create(
+                        session,
+                        test_id=new_test_id,
+                        destination=destination,
+                        source_interface_cli=source_cli,
+                    )
+            elif old_is_sla:
+                assert session is not None
+                apply_monitoring_changes_with_session(
+                    session,
+                    [
+                        MonitoringChange(
+                            test_id=host.test_id,
+                            enabled=False,
+                            delete=True,
+                        )
+                    ],
+                )
+                new_test_id = _allocate_ping_id()
+
+            host.test_id = new_test_id
+            host.method = method
+            host.interval_seconds = interval
+            host.name = name
+            host.destination = destination
+            host.source_interface = _display_source(source_cli) if source_cli else ""
+            host.source_interface_cli = source_cli
+            host.is_manual = True
+            host.is_active = True
+            host.is_dismissed = False
+            if method != HostMethod.IP_SLA:
+                host.last_checked_at = None
+            host.save(
+                update_fields=[
+                    "test_id",
+                    "method",
+                    "interval_seconds",
+                    "name",
+                    "destination",
+                    "source_interface",
+                    "source_interface_cli",
+                    "is_manual",
+                    "is_active",
+                    "is_dismissed",
+                    "last_checked_at",
+                ]
+            )
+        finally:
+            if session is not None:
+                session.close()
 
     if method in (HostMethod.PING_ROUTER, HostMethod.PING_SERVER):
         run_ping_hosts_cycle()

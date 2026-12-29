@@ -23,6 +23,7 @@ from .provisioning import (
     HostCreationError,
     create_host,
     read_creation_options,
+    update_host,
 )
 from .router_config import RouterCliError
 
@@ -138,6 +139,53 @@ class HostCreateView(APIView):
                 "groups": payload["groups"],
             },
             status=201,
+        )
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class HostUpdateView(APIView):
+    """Изменение ручного хоста и связанного IP SLA-теста."""
+
+    permission_classes = [IsAdminPrincipal]
+
+    def patch(self, request, test_id: int):
+        try:
+            host = update_host(test_id, request.data)
+        except HostCreationError as exc:
+            return Response(
+                {"detail": exc.detail, "error_code": exc.error_code},
+                status=exc.status_code,
+            )
+        except RouterCliError as exc:
+            return Response(
+                {"detail": exc.detail, "error_code": exc.error_code},
+                status=502,
+            )
+        except RouterConfigApplyError as exc:
+            return Response(
+                {
+                    "detail": exc.detail,
+                    "error_code": exc.error_code,
+                    "config_lines": exc.config_lines,
+                    "rollback_succeeded": exc.rollback_succeeded,
+                },
+                status=502,
+            )
+        payload = build_hosts_payload()
+        response = Response(
+            {
+                "id": host.test_id,
+                "host": next(
+                    (
+                        item
+                        for item in payload["hosts"]
+                        if item["id"] == host.test_id
+                    ),
+                    None,
+                ),
+                "groups": payload["groups"],
+            }
         )
         response["Cache-Control"] = "no-store"
         return response

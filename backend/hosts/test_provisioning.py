@@ -18,6 +18,7 @@ from .provisioning import (
     read_creation_options,
     read_running_config_sources,
     run_ping_hosts_cycle,
+    update_host,
 )
 from .router_config import RouterCliError, RouterConfigApplyError
 from .services import get_default_host_group
@@ -444,6 +445,135 @@ class ProvisioningCreateTests(TestCase):
             any(command.startswith("ping 10.10.0.8 source-interface ") for command in FakeSession.instances[-1].commands)
         )
         self.assertIsNotNone(host.last_checked_at)
+
+
+class ProvisioningUpdateTests(TestCase):
+    def setUp(self):
+        FakeSession.instances = []
+        FakeSession.reject = None
+        self.router = RouterSettings.objects.create(
+            pk=1,
+            address="192.168.10.20",
+            snmp_username="snmp-user",
+            snmp_password="snmp-password",
+            ssh_username="admin",
+            ssh_password="ssh-password",
+        )
+        self.group = get_default_host_group()
+        self.host = IpslaHost.objects.create(
+            group=self.group,
+            router_address="192.168.10.20",
+            test_id=101,
+            method=HostMethod.IP_SLA,
+            name="Старое имя",
+            destination="10.10.0.1",
+            source_interface="GE1/0/1",
+            source_interface_cli="gigabitethernet 1/0/1",
+            is_active=True,
+        )
+
+    def _payload(self, **overrides):
+        data = {
+            "method": HostMethod.IP_SLA,
+            "name": "Новое имя",
+            "destination": "10.10.0.1",
+            "source_interface": "GigabitEthernet 1/0/1",
+            "interval_seconds": 30,
+        }
+        data.update(overrides)
+        return data
+
+    def test_update_ip_sla_name_only_does_not_touch_router(self):
+        with patch("hosts.provisioning.RouterCliSession", FakeSession):
+            host = update_host(101, self._payload())
+
+        self.assertEqual(host.test_id, 101)
+        self.assertEqual(host.name, "Новое имя")
+        self.assertTrue(host.is_manual)
+        self.assertEqual(host.source_interface, "GE1/0/1")
+        self.assertEqual(FakeSession.instances, [])
+
+    def test_update_ip_sla_destination_replaces_test_with_same_id(self):
+        with patch("hosts.provisioning.RouterCliSession", FakeSession):
+            host = update_host(101, self._payload(destination="10.10.0.2"))
+
+        self.assertEqual(host.test_id, 101)
+        self.assertEqual(str(host.destination), "10.10.0.2")
+        commands = FakeSession.instances[0].commands
+        self.assertIn("no ip sla test 101", commands)
+        self.assertIn("ip sla test 101", commands)
+        self.assertIn(
+            "icmp-echo 10.10.0.2 source-interface GigabitEthernet 1/0/1",
+            commands,
+        )
+        self.assertIn("commit", commands)
+        self.assertIn("confirm", commands)
+
+    def test_switch_ip_sla_to_ping_server_deletes_router_test(self):
+        with patch("hosts.provisioning.RouterCliSession", FakeSession), patch(
+            "hosts.provisioning.run_ping_hosts_cycle", return_value=[]
+        ):
+            host = update_host(
+                101,
+                self._payload(
+                    method=HostMethod.PING_SERVER,
+                    destination="10.10.0.8",
+                    source_interface="",
+                    interval_seconds=180,
+                ),
+            )
+
+        self.assertEqual(host.method, HostMethod.PING_SERVER)
+        self.assertGreaterEqual(host.test_id, 1_000_000)
+        self.assertFalse(IpslaHost.objects.filter(test_id=101).exists())
+        self.assertEqual(host.source_interface_cli, "")
+        self.assertEqual(host.source_interface, "")
+        commands = FakeSession.instances[0].commands
+        self.assertIn("no ip sla test 101", commands)
+        self.assertNotIn("ip sla test 101", commands)
+        self.assertIn("commit", commands)
+        self.assertIn("confirm", commands)
+
+    def test_switch_ip_sla_to_ping_router_deletes_router_test(self):
+        with patch("hosts.provisioning.RouterCliSession", FakeSession), patch(
+            "hosts.provisioning.run_ping_hosts_cycle", return_value=[]
+        ):
+            host = update_host(
+                101,
+                self._payload(
+                    method=HostMethod.PING_ROUTER,
+                    destination="10.10.0.8",
+                    source_interface="source-ip 10.0.1.1",
+                    interval_seconds=60,
+                ),
+            )
+
+        self.assertEqual(host.method, HostMethod.PING_ROUTER)
+        self.assertGreaterEqual(host.test_id, 1_000_000)
+        self.assertFalse(IpslaHost.objects.filter(test_id=101).exists())
+        self.assertEqual(host.source_interface, "source-ip 10.0.1.1")
+        commands = FakeSession.instances[0].commands
+        self.assertIn("no ip sla test 101", commands)
+        self.assertNotIn("ip sla test 101", commands)
+
+    def test_update_rejects_unknown_source_and_keeps_host_unchanged(self):
+        with patch("hosts.provisioning.RouterCliSession", FakeSession):
+            with self.assertRaises(HostCreationError):
+                update_host(
+                    101,
+                    self._payload(source_interface="GigabitEthernet 9/9/9"),
+                )
+
+        self.host.refresh_from_db()
+        self.assertEqual(self.host.name, "Старое имя")
+        self.assertEqual(self.host.test_id, 101)
+        self.assertNotIn("no ip sla test 101", FakeSession.instances[0].commands)
+
+    def test_update_unknown_host_reports_not_found(self):
+        with self.assertRaises(HostCreationError) as raised:
+            update_host(999, self._payload())
+
+        self.assertEqual(raised.exception.error_code, "host_not_found")
 
 
 class ProvisioningPayloadTests(TestCase):

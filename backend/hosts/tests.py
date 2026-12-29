@@ -2049,6 +2049,7 @@ class HostsPayloadTests(TestCase):
                 "status_code",
                 "ip",
                 "source",
+                "source_interface_cli",
                 "response_ms",
                 "method",
                 "interval_seconds",
@@ -2229,6 +2230,31 @@ class HostsApiTests(ApiTestMixin, TestCase):
         self.login(self.monitoring_only.email, PASSWORD)
         response = self.client.get("/api/hosts/overview/")
         self.assertEqual(response.status_code, 403)
+
+    def test_host_update_is_admin_only_and_returns_updated_payload(self):
+        url = "/api/hosts/101/"
+        self.assertEqual(
+            self.client.patch(url, data={}, content_type="application/json").status_code,
+            401,
+        )
+        self.login(self.viewer.email, PASSWORD)
+        self.assertEqual(
+            self.client.patch(url, data={}, content_type="application/json").status_code,
+            403,
+        )
+
+        admin_client = Client(enforce_csrf_checks=True)
+        self.login(self.admin.email, PASSWORD, client=admin_client)
+        fake_host = mock.Mock(test_id=101)
+        with mock.patch("hosts.views.update_host", return_value=fake_host) as update:
+            response = self.request(
+                "patch", url, {"name": "Обновлённый"}, client=admin_client
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["id"], 101)
+        self.assertIn("groups", response.json())
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(update.call_args.args[0], 101)
 
     def test_overview_never_exposes_snmp_credentials(self):
         router = RouterSettings.objects.get(pk=1)

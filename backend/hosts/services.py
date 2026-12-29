@@ -913,6 +913,7 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
                     else None,
                     "ip": host.destination or "",
                     "source": host.source_interface or "",
+                    "source_interface_cli": host.source_interface_cli or "",
                     "response_ms": round(float(latest_sample.response_ms), 2)
                     if not disabled
                     and latest_sample is not None
@@ -948,7 +949,7 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
                 IpslaHost.objects.filter(
                     router_address=address, test_id=DEFAULT_TEST_ID
                 )
-                .only("group_id", "position")
+                .only("group_id", "position", "source_interface_cli")
                 .first()
             )
             host_group_ids[DEFAULT_TEST_ID] = (
@@ -969,6 +970,11 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
                         "status_code": latest_sample.status_code,
                         "ip": latest_sample.destination or "",
                         "source": latest_sample.source_interface or "",
+                        "source_interface_cli": (
+                            legacy_host.source_interface_cli or ""
+                            if legacy_host is not None
+                            else ""
+                        ),
                         "response_ms": round(float(latest_sample.response_ms), 2)
                         if latest_sample.response_ms is not None
                         else None,

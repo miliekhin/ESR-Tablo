@@ -29,11 +29,21 @@ interface HostCreateErrorData {
 const props = defineProps<{
   groupId?: number | null
   groupName?: string
+  host?: HostRow | null
 }>()
 
-const emit = defineEmits<{ close: []; created: [result: HostCreateResult] }>()
+const emit = defineEmits<{ close: []; created: [result: HostCreateResult]; updated: [result: HostCreateResult] }>()
 const toast = useToastStore()
 const formToasts = useErrorToasts()
+const isEditing = computed(() => Boolean(props.host))
+const originalWasIpSla = computed(() => props.host?.method === 'ip_sla')
+const editingSlaId = computed(() => props.host?.sla_id ?? props.host?.id ?? '')
+const modalTitle = computed(() => (isEditing.value ? 'Редактировать хост' : 'Добавить хост'))
+const modalKicker = computed(() => (isEditing.value ? 'ХОСТЫ · РЕДАКТИРОВАНИЕ ХОСТА' : 'ХОСТЫ · НОВЫЙ ХОСТ'))
+const submitLabel = computed(() => {
+  if (isEditing.value) return submitting.value ? 'Применяем…' : 'Применить'
+  return submitting.value ? 'Добавляем…' : 'Добавить хост'
+})
 
 const METHODS: Array<{
   value: HostMethod
@@ -75,11 +85,14 @@ const form = reactive<{
   source_interface: string
   interval_seconds: string
 }>({
-  method: 'ip_sla',
-  name: '',
-  destination: '',
-  source_interface: '',
-  interval_seconds: '180',
+  method: props.host?.method ?? 'ip_sla',
+  name: props.host?.name ?? '',
+  destination: props.host?.ip ?? '',
+  source_interface: props.host?.source_interface_cli || props.host?.source || '',
+  interval_seconds: String(
+    props.host?.interval_seconds ??
+      (props.host?.method === 'ip_sla' || !props.host ? 30 : 180),
+  ),
 })
 
 type FieldName = 'method' | 'name' | 'destination' | 'source_interface' | 'interval_seconds'
@@ -101,6 +114,11 @@ const availableSourceGroups = computed(() =>
   ),
 )
 const groupLabel = computed(() => props.groupName || 'Общая группа')
+const formIntro = computed(() =>
+  isEditing.value
+    ? 'Измените параметры хоста. Поля, отмеченные *, обязательны.'
+    : `Новый хост появится в группе «${groupLabel.value}». Поля, отмеченные *, обязательны.`,
+)
 
 function clearError(field: FieldName | 'general'): void {
   errors[field] = ''
@@ -184,7 +202,9 @@ async function focusFirstInvalid(): Promise<void> {
 }
 
 function serverError(caught: unknown): { message: string; lines: string[] } {
-  const fallback = 'Не удалось добавить хост. Проверьте соединение с роутером и повторите попытку.'
+  const fallback = isEditing.value
+    ? 'Не удалось сохранить хост. Проверьте соединение с роутером и повторите попытку.'
+    : 'Не удалось добавить хост. Проверьте соединение с роутером и повторите попытку.'
   const message = errorMessage(caught, fallback)
   let lines: string[] = []
   if (caught instanceof ApiError && caught.data && typeof caught.data === 'object') {
@@ -218,7 +238,11 @@ async function loadOptions(): Promise<void> {
       const values = availableSourceGroups.value.flatMap((group) =>
         group.options.map((option) => option.value),
       )
-      if (!values.includes(form.source_interface)) form.source_interface = ''
+      const current = form.source_interface
+      const match =
+        values.find((value) => value === current) ??
+        values.find((value) => value.toLocaleLowerCase() === current.toLocaleLowerCase())
+      form.source_interface = match ?? ''
     }
   } catch (caught) {
     options.value = null
@@ -273,8 +297,11 @@ async function submit(): Promise<void> {
     if (needsSource.value) payload.source_interface = form.source_interface
     if (props.groupId !== null && props.groupId !== undefined) payload.group_id = props.groupId
 
-    const result = await apiRequest<HostCreateResult>('/hosts/create/', { method: 'POST', body: payload })
-    emit('created', result)
+    const result = isEditing.value && props.host
+      ? await apiRequest<HostCreateResult>(`/hosts/${props.host.id}/`, { method: 'PATCH', body: payload })
+      : await apiRequest<HostCreateResult>('/hosts/create/', { method: 'POST', body: payload })
+    if (isEditing.value) emit('updated', result)
+    else emit('created', result)
   } catch (caught) {
     const problem = serverError(caught)
     errors.general = problem.message
@@ -292,8 +319,8 @@ onMounted(() => {
 
 <template>
   <BaseModal
-    title="Добавить хост"
-    kicker="ХОСТЫ · НОВЫЙ ХОСТ"
+    :title="modalTitle"
+    :kicker="modalKicker"
     size="lg"
     :busy="submitting"
     @close="emit('close')"
@@ -301,8 +328,7 @@ onMounted(() => {
     <form ref="formEl" class="host-form" novalidate @submit.prevent="submit">
       <div class="host-form-scroll">
         <p class="host-form-intro">
-          Новый хост появится в группе «{{ groupLabel }}». Поля, отмеченные
-          <span aria-hidden="true">*</span>, обязательны.
+          {{ formIntro }}
         </p>
 
         <p v-if="errors.general" class="form-alert" role="alert">
@@ -483,14 +509,25 @@ onMounted(() => {
         <div class="method-note" :class="`is-${form.method}`">
           <AppIcon :name="form.method === 'ping_server' ? 'server' : form.method === 'ip_sla' ? 'activity' : 'terminal'" :size="17" />
           <p v-if="form.method === 'ip_sla'">
-            На роутере будет создан IP SLA-тест
-            <template v-if="options?.next_sla_id"> № {{ options.next_sla_id }}</template>
-            с интервалом 30 секунд. Для изменения конфигурации используются SSH-доступ и сохранённые настройки.
+            <template v-if="isEditing && originalWasIpSla">
+              IP SLA-тест № {{ editingSlaId }} уже настроен на роутере. При изменении адреса или источника тест будет пересоздан с тем же номером.
+            </template>
+            <template v-else>
+              На роутере будет создан IP SLA-тест
+              <template v-if="options?.next_sla_id"> № {{ options.next_sla_id }}</template>
+              с интервалом 30 секунд. Для изменения конфигурации используются SSH-доступ и сохранённые настройки.
+            </template>
           </p>
           <p v-else-if="form.method === 'ping_router'">
+            <template v-if="isEditing && originalWasIpSla">
+              После применения IP SLA-тест № {{ editingSlaId }} на роутере будет удалён.
+            </template>
             Проверка выполняется по SSH с ESR-3250. Конфигурация роутера не изменяется.
           </p>
           <p v-else>
+            <template v-if="isEditing && originalWasIpSla">
+              После применения IP SLA-тест № {{ editingSlaId }} на роутере будет удалён.
+            </template>
             Проверка выполняется командой PING с текущего сервера Табло. Конфигурация роутера не изменяется.
           </p>
         </div>
@@ -500,7 +537,7 @@ onMounted(() => {
         <button type="button" class="btn btn-secondary" :disabled="submitting" @click="emit('close')">Отмена</button>
         <button type="submit" class="btn btn-primary" :disabled="submitting || optionsLoading">
           <span v-if="submitting" class="spinner spinner-sm" aria-hidden="true"></span>
-          {{ submitting ? 'Добавляем…' : 'Добавить хост' }}
+          {{ submitLabel }}
         </button>
       </footer>
     </form>

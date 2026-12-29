@@ -30,6 +30,7 @@ const overviewVersion = ref(0)
 const isMobile = ref(false)
 const groupsEditorOpen = ref(false)
 const addHostOpen = ref(false)
+const editingHost = ref<HostRow | null>(null)
 const addHostGroupId = ref<number | null>(null)
 const addHostGroupName = ref('')
 const collapsedGroupIds = ref<number[]>([])
@@ -436,9 +437,25 @@ function openGroupsEditor(): void {
 
 function openAddHost(group?: HostGroup): void {
   const target = group ?? groups.value[0]
+  editingHost.value = null
   addHostGroupId.value = target?.id ?? null
   addHostGroupName.value = target?.name || 'Общая группа'
   addHostOpen.value = true
+}
+
+function openEditHost(host: HostRow): void {
+  const group = groups.value.find((item) =>
+    item.hosts.some((itemHost) => itemHost.id === host.id),
+  )
+  editingHost.value = host
+  addHostGroupId.value = group?.id ?? null
+  addHostGroupName.value = group?.name || 'Общая группа'
+  addHostOpen.value = true
+}
+
+function closeHostModal(): void {
+  addHostOpen.value = false
+  editingHost.value = null
 }
 
 interface HostCreateResult {
@@ -449,6 +466,7 @@ interface HostCreateResult {
 
 function handleHostCreated(result: HostCreateResult): void {
   addHostOpen.value = false
+  editingHost.value = null
   const current = data.value
   if (current && result.groups?.length) {
     const groupWithHost = result.groups.find((group) =>
@@ -473,6 +491,27 @@ function handleHostCreated(result: HostCreateResult): void {
     }
   }
   toast.success(`Хост «${result.host?.name || 'Новый хост'}» добавлен.`)
+  void loadHosts('refresh')
+}
+
+function handleHostUpdated(result: HostCreateResult): void {
+  closeHostModal()
+  expandedHostId.value = null
+  const current = data.value
+  if (current && result.groups?.length) {
+    const nextTestIds = result.groups
+      .flatMap((group) => group.hosts)
+      .filter((host) => host.method === 'ip_sla')
+      .map((host) => host.id)
+      .sort((left, right) => left - right)
+    data.value = {
+      ...current,
+      groups: result.groups,
+      hosts: result.groups.flatMap((group) => group.hosts),
+      test_ids: nextTestIds,
+    }
+  }
+  toast.success(`Хост «${result.host?.name || 'Хост'}» сохранён.`)
   void loadHosts('refresh')
 }
 
@@ -676,8 +715,10 @@ onBeforeUnmount(() => {
         v-if="addHostOpen && data"
         :group-id="addHostGroupId"
         :group-name="addHostGroupName"
-        @close="addHostOpen = false"
+        :host="editingHost"
+        @close="closeHostModal"
         @created="handleHostCreated"
+        @updated="handleHostUpdated"
       />
 
       <div class="hosts-groups">
@@ -822,21 +863,33 @@ onBeforeUnmount(() => {
                             {{ hostTypeCode(host) }}
                           </td>
                           <td class="host-expand-cell">
-                            <button
-                              v-if="host.status !== 'disabled'"
-                              type="button"
-                              class="expand-button"
-                              :aria-label="`${expandedHostId === host.id ? 'Скрыть' : 'Показать'} график задержки для ${host.name}`"
-                              :title="expandedHostId === host.id ? 'Скрыть график' : 'Показать график задержки'"
-                              :aria-expanded="expandedHostId === host.id"
-                              :aria-controls="`host-latency-${host.id}`"
-                              @click.stop="toggleHost(host.id)"
-                            >
-                              <AppIcon
-                                :name="expandedHostId === host.id ? 'chevron-up' : 'chevron-down'"
-                                :size="17"
-                              />
-                            </button>
+                            <div class="host-row-actions">
+                              <button
+                                v-if="auth.isAdmin"
+                                type="button"
+                                class="expand-button edit-host-button"
+                                :aria-label="`Редактировать хост ${host.name}`"
+                                title="Редактировать хост"
+                                @click.stop="openEditHost(host)"
+                              >
+                                <AppIcon name="edit" :size="16" />
+                              </button>
+                              <button
+                                v-if="host.status !== 'disabled'"
+                                type="button"
+                                class="expand-button"
+                                :aria-label="`${expandedHostId === host.id ? 'Скрыть' : 'Показать'} график задержки для ${host.name}`"
+                                :title="expandedHostId === host.id ? 'Скрыть график' : 'Показать график задержки'"
+                                :aria-expanded="expandedHostId === host.id"
+                                :aria-controls="`host-latency-${host.id}`"
+                                @click.stop="toggleHost(host.id)"
+                              >
+                                <AppIcon
+                                  :name="expandedHostId === host.id ? 'chevron-up' : 'chevron-down'"
+                                  :size="17"
+                                />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                         <tr
@@ -887,6 +940,16 @@ onBeforeUnmount(() => {
                           <span class="host-card-id" :title="hostTypeHint(host)">
                             {{ hostTypeCode(host) }}
                           </span>
+                          <button
+                            v-if="auth.isAdmin"
+                            type="button"
+                            class="expand-button edit-host-button"
+                            :aria-label="`Редактировать хост ${host.name}`"
+                            title="Редактировать хост"
+                            @click.stop="openEditHost(host)"
+                          >
+                            <AppIcon name="edit" :size="16" />
+                          </button>
                           <button
                             v-if="host.status !== 'disabled'"
                             type="button"
@@ -1341,10 +1404,17 @@ onBeforeUnmount(() => {
 
 .hosts-table .col-expand,
 .hosts-table .host-expand-cell {
-  width: 64px;
+  width: 108px;
   padding-left: 6px;
   padding-right: 20px;
   text-align: right;
+}
+
+.host-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .expand-button {

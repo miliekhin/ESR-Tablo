@@ -79,6 +79,7 @@ type CreatedHost = {
   status_code: null
   ip: string
   source: string
+  source_interface_cli: string
   response_ms: null
   availability_24h: ReturnType<typeof buckets>
 }
@@ -133,6 +134,7 @@ const UP_HOST = {
   status_code: 2,
   ip: '31.47.144.196',
   source: 'GE1/0/1',
+  source_interface_cli: 'GigabitEthernet 1/0/1',
   response_ms: 46.8,
   availability_24h: buckets(ROSTOV_PATTERN),
 }
@@ -590,6 +592,7 @@ async function installCreateRoute(page: Page): Promise<void> {
       status_code: null,
       ip: body.destination,
       source: body.source_interface ?? '',
+      source_interface_cli: body.source_interface ?? '',
       response_ms: null,
       availability_24h: buckets([]),
     }
@@ -711,7 +714,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(page.locator('.hosts-legend')).toHaveCount(0)
     await expect(page.locator('.hosts-card').first()).not.toContainText('Каждый столбец — один час')
 
-    const expandButton = row.locator('.expand-button')
+    const expandButton = row.locator('.expand-button[aria-expanded]')
     await expect(expandButton).toHaveCount(1)
     await expect(expandButton).toHaveAttribute('aria-expanded', 'false')
     await expect(expandButton).toHaveAccessibleName('Показать график задержки для Ростов')
@@ -792,7 +795,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
   test('переключение периода не скрывает график и не меняет высоту блока', async ({ page }) => {
     await goToHosts(page)
     const row = page.locator('.host-row[data-host-id="101"]')
-    await row.locator('.expand-button').click()
+    await row.locator('.expand-button[aria-expanded]').click()
 
     const panel = page.locator('#host-latency-101')
     const chartWrap = panel.locator('.latency-chart-wrap')
@@ -846,7 +849,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     latencyMode = 'http-error'
     await goToHosts(page)
     const row = page.locator('.host-row[data-host-id="101"]')
-    await row.locator('.expand-button').click()
+    await row.locator('.expand-button[aria-expanded]').click()
 
     const panel = page.locator('#host-latency-101')
     await expect(panel).toBeVisible()
@@ -872,7 +875,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await panel.getByRole('button', { name: '1 час', exact: true }).click()
     await expect(panel.locator('canvas')).toBeVisible()
 
-    await row.locator('.expand-button').click()
+    await row.locator('.expand-button[aria-expanded]').click()
     await expect(panel).toHaveCount(0)
   })
 
@@ -1026,7 +1029,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(newRow.locator('.host-status-dot')).toHaveClass(/is-unknown/)
     await expect(newRow.locator('.host-identity')).toHaveAttribute('title', 'Статус неизвестен')
 
-    await newRow.locator('.expand-button').click()
+    await newRow.locator('.expand-button[aria-expanded]').click()
     const newPanel = page.locator('#host-latency-102')
     await expect(newPanel.locator('.latency-no-data')).toBeVisible()
     await expect(newPanel.locator('.latency-no-data')).toContainText(
@@ -1631,7 +1634,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     mode = 'multi'
     await goToHosts(page)
     const initiallyMonitored = page.locator('.host-row[data-host-id="102"]')
-    await initiallyMonitored.locator('.expand-button').click()
+    await initiallyMonitored.locator('.expand-button[aria-expanded]').click()
     await expect(page.locator('#host-latency-102')).toBeVisible()
     await page.getByRole('button', { name: 'Изменить', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Редактор групп' })
@@ -1696,7 +1699,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(disabledRow).toHaveAttribute('data-host-status', 'disabled')
     await expect(disabledRow).toContainText('Мониторинг отключен')
     await expect(disabledRow.locator('.availability-hour')).toHaveCount(24)
-    await expect(disabledRow.locator('.expand-button')).toHaveCount(0)
+    await expect(disabledRow.locator('.expand-button[aria-expanded]')).toHaveCount(0)
     await expect(disabledRow).not.toHaveClass(/is-expanded/)
     await expect(page.locator('#host-latency-102')).toHaveCount(0)
     await expect(page.locator('.hosts-summary')).toContainText('отключено: 1')
@@ -1856,6 +1859,120 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
   })
 
+  test('редактор хоста: меняет параметры IP SLA и переключает на PING с удалением теста', async ({
+    page,
+  }) => {
+    type EditableHost = typeof UP_HOST & { id: number }
+    let editedHost: EditableHost | null = null
+    const patchRequests: Array<Record<string, unknown>> = []
+
+    await page.route('**/api/hosts/overview/**', async (route) => {
+      const payload = buildPayload()
+      if (editedHost) {
+        const host = payload.hosts.find((item) => item.id === 101)
+        if (host) {
+          Object.assign(host, editedHost)
+          payload.test_ids = payload.test_ids.filter((id) => id !== 101)
+          if (editedHost.method === 'ip_sla') payload.test_ids.push(editedHost.id)
+        }
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Cache-Control': 'no-store' },
+        body: JSON.stringify(payload),
+      })
+    })
+
+    await page.route('**/api/hosts/101/', async (route) => {
+      if (route.request().method() !== 'PATCH') {
+        await route.continue()
+        return
+      }
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      patchRequests.push(body)
+      const method = body.method as EditableHost['method']
+      const next: EditableHost = {
+        ...(editedHost ?? UP_HOST),
+        id: method === 'ip_sla' ? 101 : 1000001,
+        method,
+        name: String(body.name),
+        ip: String(body.destination),
+        interval_seconds: Number(body.interval_seconds),
+        source: body.source_interface ? 'GE1/0/1' : '',
+        source_interface_cli: body.source_interface ? String(body.source_interface) : '',
+        sla_id: method === 'ip_sla' ? 101 : null,
+      }
+      editedHost = next
+      const payload = buildPayload()
+      const host = payload.hosts.find((item) => item.id === 101)
+      if (host) Object.assign(host, next)
+      payload.test_ids = payload.test_ids.filter((id) => id !== 101)
+      if (method === 'ip_sla') payload.test_ids.push(next.id)
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: next.id, host: next, groups: payload.groups }),
+      })
+    })
+
+    await goToHosts(page)
+    await page.getByRole('button', { name: 'Редактировать хост Ростов' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Редактировать хост' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.locator('#host-name')).toHaveValue('Ростов')
+    await expect(dialog.locator('#host-destination')).toHaveValue('31.47.144.196')
+    await expect(dialog.locator('#host-source')).toHaveValue('GigabitEthernet 1/0/1')
+    await expect(dialog.locator('.method-note')).toContainText(
+      'IP SLA-тест № 101 уже настроен на роутере',
+    )
+    await screenshot(page, 'hosts-edit-dialog')
+
+    await dialog.locator('#host-name').fill('Ростов обновлён')
+    await dialog.locator('#host-destination').fill('31.47.144.197')
+    await dialog.getByRole('button', { name: 'Применить', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(patchRequests).toHaveLength(1)
+    expect(patchRequests[0]).toMatchObject({
+      method: 'ip_sla',
+      name: 'Ростов обновлён',
+      destination: '31.47.144.197',
+      interval_seconds: 30,
+      source_interface: 'GigabitEthernet 1/0/1',
+    })
+    const updatedRow = page.locator('.host-row[data-host-id="101"]')
+    await expect(updatedRow.locator('.host-name')).toHaveText('Ростов обновлён')
+    await expect(updatedRow.locator('.host-ip')).toHaveText('31.47.144.197')
+    await expect(updatedRow.locator('.host-id')).toHaveText('sla 101')
+    await expect(page.locator('.toast-info').last()).toContainText(
+      'Хост «Ростов обновлён» сохранён.',
+    )
+
+    await page.getByRole('button', { name: 'Редактировать хост Ростов обновлён' }).click()
+    const secondDialog = page.getByRole('dialog', { name: 'Редактировать хост' })
+    await secondDialog.locator('.method-card').filter({ hasText: 'PING на текущем сервере' }).click()
+    await expect(secondDialog.locator('.method-note')).toContainText(
+      'После применения IP SLA-тест № 101 на роутере будет удалён.',
+    )
+    await expect(secondDialog.locator('#host-source')).toHaveCount(0)
+    await expect(secondDialog.locator('#host-interval')).toHaveValue('180')
+    await secondDialog.locator('#host-name').fill('Ростов — PING')
+    await secondDialog.getByRole('button', { name: 'Применить', exact: true }).click()
+    await expect(secondDialog).toHaveCount(0)
+    expect(patchRequests[1]).toMatchObject({
+      method: 'ping_server',
+      name: 'Ростов — PING',
+      destination: '31.47.144.197',
+      interval_seconds: 180,
+    })
+    expect(patchRequests[1]).not.toHaveProperty('source_interface')
+    const pingRow = page.locator('.host-row[data-host-id="1000001"]')
+    await expect(pingRow.locator('.host-name')).toHaveText('Ростов — PING')
+    await expect(pingRow.locator('.host-id')).toHaveText('lc ping')
+    await expect(pingRow.locator('.host-id')).toHaveAttribute('title', 'PING с текущего сервера')
+    await expect(pingRow.locator('.host-interval')).toHaveText('3 мин')
+  })
+
   test('форма добавления хоста: source-ip и object-group как источники проверки', async ({
     page,
   }) => {
@@ -1999,7 +2116,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
       return { width: style.width, height: style.height }
     })
     expect(mobileDotSize).toEqual({ width: '13px', height: '13px' })
-    const cardButton = card.locator('.expand-button')
+    const cardButton = card.locator('.expand-button[aria-expanded]')
     await expect(cardButton).toHaveAttribute('aria-expanded', 'false')
     expect((await cardButton.innerText()).trim()).toBe('')
 

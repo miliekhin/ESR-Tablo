@@ -252,6 +252,7 @@ export interface HostRow {
   status_code: number | null
   ip: string
   source: string
+  source_interface_cli?: string
   response_ms: number | null
   availability_24h: HostAvailabilityBucket[]
 }
