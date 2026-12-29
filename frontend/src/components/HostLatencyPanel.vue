@@ -163,7 +163,9 @@ function renderChart(restoreZoom?: ZoomWindow | null): void {
       borderWidth: 2.2,
       tension: 0.25,
       cubicInterpolationMode: 'monotone',
-      spanGaps: false,
+      // Пустые бакеты между опросами не должны разрывать график: иначе при
+      // интервале опроса больше шага шкалы линия исчезает и остаются только точки.
+      spanGaps: true,
       pointRadius: showResponsePoints ? 3.4 : 0,
       pointHoverRadius: 5.5,
       pointBorderWidth: 2,

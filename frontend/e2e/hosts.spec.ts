@@ -19,7 +19,7 @@ type HostsMode =
   | 'new-host'
   | 'disabled-monitoring'
 
-type LatencyMode = 'ok' | 'empty' | 'http-error'
+type LatencyMode = 'ok' | 'empty' | 'http-error' | 'sparse'
 type AvailabilityScale = '5m' | '10m' | '30m' | '1h'
 
 const AVAILABILITY_SCALE_SECONDS: Record<AvailabilityScale, number> = {
@@ -238,25 +238,42 @@ function buildLatencyPayload(hostId: number, range: string) {
             : DOWN_HOST
         : UP_HOST
   const empty = latencyMode === 'empty' || (mode === 'new-host' && hostId === 102)
-  const hasFailure = !empty && range !== '6h'
+  const sparse = latencyMode === 'sparse'
+  const hasFailure = !empty && !sparse && range !== '6h'
   const rangeScale = LATENCY_RANGE_SCALE[range] ?? 1
-  const rawPoints = Array.from({ length: 12 }, (_, index) => {
+  const pointCount = sparse ? Math.floor(rangeSeconds / stepSeconds) + 1 : 12
+  const sparseStride = range === '1h' ? 4 : 10
+  const rawPoints = Array.from({ length: pointCount }, (_, index) => {
     const isDown = hasFailure && index === 7
-    const response = isDown ? null : Math.round((40 + index) * rangeScale * 100) / 100
+    const isGap = sparse && index % sparseStride !== 0 && index !== pointCount - 1
+    const response =
+      isDown || isGap ? null : Math.round((40 + index) * rangeScale * 100) / 100
     return {
-      t: iso(now - (11 - index) * stepSeconds * 1000),
-      response_ms: empty || isDown ? null : response,
-      status: empty ? 'unknown' : isDown ? 'down' : 'up',
-      successful_checks: empty ? 0 : isDown ? 0 : 1,
+      t: iso(now - (pointCount - 1 - index) * stepSeconds * 1000),
+      response_ms: empty || isDown || isGap ? null : response,
+      status: empty || isGap ? 'unknown' : isDown ? 'down' : 'up',
+      successful_checks: empty || isDown || isGap ? 0 : 1,
       failed_checks: empty ? 0 : isDown ? 1 : 0,
-      _response: empty || isDown ? null : response,
+      _response: empty || isDown || isGap ? null : response,
     }
   })
   const responses = rawPoints
     .map((point) => point._response)
     .filter((value): value is number => value !== null)
   const points = rawPoints.map(({ _response: _discard, ...point }) => point)
-  const checks = range === '1h' ? 12 : range === '6h' ? 13 : range === '24h' ? 14 : 15
+  const successfulChecks = rawPoints.reduce(
+    (total, point) => total + point.successful_checks,
+    0,
+  )
+  const checks = sparse
+    ? successfulChecks + (hasFailure ? 1 : 0)
+    : range === '1h'
+      ? 12
+      : range === '6h'
+        ? 13
+        : range === '24h'
+          ? 14
+          : 15
   const summary = empty
     ? {
         min_ms: null,
@@ -271,7 +288,7 @@ function buildLatencyPayload(hostId: number, range: string) {
         avg_ms: Number((responses.reduce((sum, value) => sum + value, 0) / responses.length).toFixed(2)),
         max_ms: Math.max(...responses),
         checks,
-        successful_checks: checks - (hasFailure ? 1 : 0),
+        successful_checks: sparse ? successfulChecks : checks - (hasFailure ? 1 : 0),
         failed_checks: hasFailure ? 1 : 0,
       }
   return {
@@ -1033,6 +1050,51 @@ test.describe('Хосты — доступность по IP SLA', () => {
 
     await row.locator('.expand-button[aria-expanded]').click()
     await expect(panel).toHaveCount(0)
+  })
+
+  test('рисует линию графика при разреженных проверках во всех масштабах', async ({
+    page,
+  }) => {
+    latencyMode = 'sparse'
+    await goToHosts(page)
+    const row = page.locator('.host-row[data-host-id="101"]')
+    await row.locator('.expand-button[aria-expanded]').click()
+
+    const panel = page.locator('#host-latency-101')
+    const canvas = panel.locator('canvas')
+    await expect(canvas).toBeVisible()
+
+    const linePixels = async () =>
+      canvas.evaluate((element) => {
+        const context = (element as HTMLCanvasElement).getContext('2d')
+        if (!context) return 0
+        const pixels = context.getImageData(0, 0, element.width, element.height).data
+        let count = 0
+        for (let index = 0; index < pixels.length; index += 4) {
+          const red = pixels[index]
+          const green = pixels[index + 1]
+          const blue = pixels[index + 2]
+          const alpha = pixels[index + 3]
+          if (alpha > 128 && blue - red > 80 && blue - green > 40) count += 1
+        }
+        return count
+      })
+
+    const scales = [
+      { label: '1 час', range: '1h' },
+      { label: '6 часов', range: '6h' },
+      { label: '24 часа', range: '24h' },
+      { label: '7 дней', range: '7d' },
+    ]
+    for (const scale of scales) {
+      if (scale.range !== '1h') {
+        await panel.getByRole('button', { name: scale.label, exact: true }).click()
+      }
+      await expect(panel).toHaveAttribute('aria-busy', 'false')
+      await expect(canvas).toBeVisible()
+      await expect.poll(linePixels, { message: `линия графика ${scale.range}` }).toBeGreaterThan(100)
+    }
+    await screenshot(page, 'hosts-latency-sparse')
   })
 
   test('показывает несколько хостов, недоступный хост и устаревшие данные', async ({ page }) => {
