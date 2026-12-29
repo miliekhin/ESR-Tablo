@@ -369,15 +369,20 @@ def _load_options(session: RouterCliSession) -> tuple[list[dict], int]:
     return parse_running_config(config_text)
 
 
-def read_running_config_sources(router: RouterSettings) -> dict[int, str]:
-    """Читает source-ip/source-interface IP SLA тестов из конфигурации роутера."""
-
+def read_running_config_text(router: RouterSettings) -> str:
+    """Читает полный running-config роутера по SSH."""
     session = _open_session(router)
     try:
         session.run("terminal datadump", timeout=8)
-        config_text = session.run_raw("show running-config", timeout=25)
+        return session.run_raw("show running-config", timeout=25)
     finally:
         session.close()
+
+
+def read_running_config_sources(router: RouterSettings) -> dict[int, str]:
+    """Читает source-ip/source-interface IP SLA тестов из конфигурации роутера."""
+
+    config_text = read_running_config_text(router)
     return parse_ipsla_sources(config_text)
 
 

@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     "accounts.apps.AccountsConfig",
     "monitoring.apps.MonitoringConfig",
     "hosts.apps.HostsConfig",
+    "routing.apps.RoutingConfig",
 ]
 
 MIDDLEWARE = [

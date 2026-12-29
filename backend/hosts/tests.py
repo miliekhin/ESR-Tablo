@@ -1109,16 +1109,22 @@ class RouterConfigScannerTests(TestCase):
             config(102, "Monitoring Omsk availability"),
         ]
 
+        running_config = "\n".join(
+            (
+                "ip route 0.0.0.0/0 192.0.2.1",
+                "ip sla test 101",
+                " icmp-echo 10.10.10.15 source-ip 192.0.2.25",
+                "ip sla test 102",
+                " icmp-echo 10.10.10.16 source-ip object-group MGMT_CLIENTS",
+            )
+        )
         with mock.patch(
-            "hosts.services.read_running_config_sources",
-            return_value={
-                101: "source-ip 192.0.2.25",
-                102: "source-ip object-group MGMT_CLIENTS",
-            },
-        ) as read_sources:
+            "hosts.services.read_running_config_text",
+            return_value=running_config,
+        ) as read_config:
             run_config_scan(now=now)
 
-        read_sources.assert_called_once()
+        read_config.assert_called_once()
         rostov = IpslaHost.objects.get(test_id=101)
         omsk = IpslaHost.objects.get(test_id=102)
         self.assertEqual(rostov.source_interface, "source-ip 192.0.2.25")
@@ -1130,7 +1136,7 @@ class RouterConfigScannerTests(TestCase):
         later = now + timedelta(minutes=5)
         scan.return_value = [config(101, "Monitoring Rostov availability")]
         with mock.patch(
-            "hosts.services.read_running_config_sources",
+            "hosts.services.read_running_config_text",
             side_effect=RouterCliError("SSH недоступен"),
         ):
             self.assertIsNotNone(run_config_scan(now=later))

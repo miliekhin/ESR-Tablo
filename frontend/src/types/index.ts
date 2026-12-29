@@ -345,3 +345,51 @@ export interface HostLatencyPayload {
   summary: HostLatencySummary
   collector: CollectorInfo
 }
+
+export type StaticRouteFamily = 'ipv4' | 'ipv6'
+export type StaticRouteType =
+  | 'gateway'
+  | 'interface'
+  | 'tunnel'
+  | 'blackhole'
+  | 'unreachable'
+  | 'prohibit'
+  | 'load_balance'
+
+export interface StaticRouteRow {
+  id: number
+  address_family: StaticRouteFamily
+  destination: string
+  vrf: string
+  route_type: StaticRouteType
+  gateway: string
+  interface: string
+  tunnel: string
+  metric: number | null
+  track_id: number | null
+  name: string
+  flags: string[]
+  raw: string
+  last_seen_at: string
+}
+
+export interface RoutesScannerInfo {
+  status: CollectorInfo['status']
+  reason: string | null
+  detail: string
+  last_attempt_at: string | null
+  last_success_at: string | null
+  interval_seconds: number
+  auto_sync_enabled: boolean
+  stale: boolean
+  routes_found: number
+  added_count: number
+  removed_count: number
+}
+
+export interface RoutesOverview {
+  router_address: string
+  routes: StaticRouteRow[]
+  total: number
+  scanner: RoutesScannerInfo
+}

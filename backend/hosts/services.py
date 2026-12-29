@@ -15,6 +15,12 @@ from accounts.models import (
     RouterSettings,
 )
 from monitoring.services import get_poll_interval_seconds, get_stale_after_seconds, iso_utc
+from routing.services import (
+    SSH_ERROR as ROUTES_SSH_ERROR,
+    SSH_NOT_CONFIGURED as ROUTES_SSH_NOT_CONFIGURED,
+    mark_static_routes_unavailable,
+    sync_static_routes_from_config,
+)
 
 from .ipsla import (
     DEFAULT_TEST_ID,
@@ -34,10 +40,15 @@ from .models import (
     IpslaHost,
     RouterConfigScannerState,
 )
-from .provisioning import _display_source, read_running_config_sources
+from .provisioning import (
+    _display_source,
+    parse_ipsla_sources,
+    read_running_config_text,
+)
 from .router_config import (
     MonitoringChange,
     RouterConfigApplyError,
+    RouterCliError,
     apply_monitoring_changes,
 )
 
@@ -210,7 +221,63 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
             reason=ROUTER_NOT_CONFIGURED,
             detail="Адрес роутера не указан.",
         )
+        mark_static_routes_unavailable(
+            status="not_configured",
+            attempted_at=attempted_at,
+            address="",
+            reason=ROUTER_NOT_CONFIGURED,
+            detail="Адрес роутера не указан.",
+        )
         return None
+
+    # Маршруты читаются из running-config, поэтому синхронизируем их до
+    # SNMP-опроса IP SLA: недоступность SNMP не должна отменять эту часть.
+    config_text: str | None = None
+    ssh_username = (router.ssh_username.strip() if router is not None else "")[:128]
+    ssh_password = router.ssh_password if router is not None else ""
+    if ssh_username and ssh_password:
+        try:
+            config_text = read_running_config_text(router)
+        except RouterCliError as exc:
+            mark_static_routes_unavailable(
+                status="error",
+                attempted_at=attempted_at,
+                address=address,
+                reason=exc.error_code,
+                detail=exc.detail,
+            )
+            logger.warning(
+                "Чтение running-config для маршрутов с %s не выполнено: %s.",
+                address,
+                exc.error_code,
+            )
+        except Exception as exc:  # Защита фонового процесса.
+            mark_static_routes_unavailable(
+                status="error",
+                attempted_at=attempted_at,
+                address=address,
+                reason=ROUTES_SSH_ERROR,
+                detail="Непредвиденная ошибка синхронизации маршрутов.",
+            )
+            logger.exception(
+                "Непредвиденная ошибка синхронизации маршрутов с %s (%s).",
+                address,
+                type(exc).__name__,
+            )
+        else:
+            sync_static_routes_from_config(
+                address=address,
+                config_text=config_text,
+                attempted_at=attempted_at,
+            )
+    else:
+        mark_static_routes_unavailable(
+            status="not_configured",
+            attempted_at=attempted_at,
+            address=address,
+            reason=ROUTES_SSH_NOT_CONFIGURED,
+            detail="Логин или пароль SSH не указаны.",
+        )
 
     username = (router.snmp_username.strip() if router is not None else "")[:32]
     password = router.snmp_password if router is not None else ""
@@ -258,18 +325,11 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
         return None
 
     # SNMP не отдаёт source-ip из строки icmp-echo, поэтому для полноты
-    # описания хоста читаем источник из running-config. Это вспомогательный
-    # шаг: недоступность SSH не должна отменять уже успешное SNMP-сканирование.
+    # описания хоста используем уже прочитанный running-config. Недоступность
+    # SSH не должна отменять уже успешное SNMP-сканирование.
     configured_sources: dict[int, str] | None = None
-    if router is not None and router.ssh_username and router.ssh_password:
-        try:
-            configured_sources = read_running_config_sources(router)
-        except Exception as exc:  # Защита фонового процесса.
-            logger.warning(
-                "Источники IP SLA с %s не прочитаны из конфигурации (%s).",
-                address,
-                type(exc).__name__,
-            )
+    if config_text is not None:
+        configured_sources = parse_ipsla_sources(config_text)
 
     added_count = 0
     removed_count = 0

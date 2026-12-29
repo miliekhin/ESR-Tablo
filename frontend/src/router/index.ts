@@ -54,8 +54,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'routes',
         name: 'routes',
-        component: () => import('../pages/SectionPage.vue'),
-        props: { title: 'Маршруты', section: 'routes' },
+        component: () => import('../pages/RoutesPage.vue'),
         meta: { section: 'routes', title: 'Маршруты' },
       },
       {
