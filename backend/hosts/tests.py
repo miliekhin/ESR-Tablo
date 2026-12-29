@@ -53,6 +53,7 @@ from .router_config import (
 )
 from .services import (
     AVAILABILITY_HOURS,
+    AVAILABILITY_SCALE_OPTIONS,
     DEFAULT_GROUP_DESCRIPTION,
     HostGroupsValidationError,
     LATENCY_RANGE_OPTIONS,
@@ -61,6 +62,7 @@ from .services import (
     build_hosts_payload,
     get_default_host_group,
     get_config_scan_interval_seconds,
+    iso_utc,
     prune_old_host_samples,
     run_config_scan,
     run_hosts_cycle,
@@ -2020,7 +2022,7 @@ class HostsPayloadTests(TestCase):
             self.add_sample(datetime(2026, 12, 25, 9, 5, tzinfo=UTC), status=HostStatus.DOWN),
             self.add_sample(datetime(2026, 12, 24, 12, 0, tzinfo=UTC), status=HostStatus.UP),
         ]
-        buckets = build_availability_24h(samples, now)
+        buckets = build_availability_24h(samples, now, "1h")
         self.assertEqual(len(buckets), AVAILABILITY_HOURS)
         self.assertEqual(buckets[0]["at"], "2026-12-24T13:00:00Z")
         self.assertEqual(buckets[23]["at"], "2026-12-25T12:00:00Z")
@@ -2041,7 +2043,7 @@ class HostsPayloadTests(TestCase):
         self.assertEqual(buckets[0]["successful_checks"], 0)
 
     def test_payload_contains_exact_columns_status_and_zero_profile(self):
-        now = datetime(2026, 12, 25, 10, 20, tzinfo=UTC)
+        now = datetime(2026, 12, 25, 10, 21, tzinfo=UTC)
         self.add_sample(now - timedelta(seconds=20), response="47.89")
         sample = HostProbeSample.objects.first()
         sample.response_ms = "47.89"
@@ -2083,8 +2085,11 @@ class HostsPayloadTests(TestCase):
         self.assertEqual(host["ip"], "31.47.144.196")
         self.assertEqual(host["source"], "GE1/0/1")
         self.assertEqual(host["response_ms"], 47.89)
-        self.assertEqual(len(host["availability_24h"]), 24)
-        self.assertEqual(host["availability_24h"][23]["state"], "up")
+        self.assertEqual(len(host["availability_24h"]), 288)
+        self.assertEqual(host["availability_24h"][-1]["state"], "up")
+        self.assertEqual(host["availability_24h"][-1]["at"], "2026-12-25T10:20:00Z")
+        self.assertEqual(payload["availability_scale"], "5m")
+        self.assertEqual(payload["availability_bucket_seconds"], 300)
         self.assertEqual(payload["collector"]["status"], "ok")
         self.assertFalse(payload["collector"]["stale"])
         self.assertNotIn("password", str(payload).lower())
@@ -2105,13 +2110,39 @@ class HostsPayloadTests(TestCase):
         self.assertTrue(payload["collector"]["stale"])
 
     def test_payload_marks_down_host_without_response(self):
-        now = datetime(2026, 12, 25, 10, 20, tzinfo=UTC)
+        now = datetime(2026, 12, 25, 10, 21, tzinfo=UTC)
         self.add_sample(now - timedelta(seconds=20), status=HostStatus.DOWN)
         payload = build_hosts_payload(now)
         host = payload["hosts"][0]
         self.assertEqual(host["status"], "down")
         self.assertIsNone(host["response_ms"])
-        self.assertEqual(host["availability_24h"][23]["state"], "down")
+        self.assertEqual(host["availability_24h"][-1]["state"], "down")
+
+    def test_availability_supports_all_scales_with_same_24_hour_window(self):
+        now = datetime(2026, 12, 25, 12, 33, 30, tzinfo=UTC)
+        sample = self.add_sample(now - timedelta(minutes=1), status=HostStatus.UP)
+        expected = {"5m": (288, 300), "10m": (144, 600), "30m": (48, 1800), "1h": (24, 3600)}
+        self.assertEqual(list(AVAILABILITY_SCALE_OPTIONS), list(expected))
+
+        for scale, (count, step) in expected.items():
+            with self.subTest(scale=scale):
+                buckets = build_availability_24h([sample], now, scale)
+                self.assertEqual(len(buckets), count)
+                self.assertEqual(len({bucket["at"] for bucket in buckets}), count)
+                self.assertEqual(buckets[-1]["state"], "up")
+                self.assertEqual(buckets[-1]["successful_checks"], 1)
+                self.assertEqual(
+                    buckets[0]["at"],
+                    iso_utc(
+                        datetime.fromtimestamp(
+                            int(now.timestamp() // step) * step - (count - 1) * step,
+                            tz=UTC,
+                        )
+                    ),
+                )
+
+        with self.assertRaises(ValueError):
+            build_availability_24h([sample], now, "2h")
 
     def test_latency_payload_aggregates_buckets_and_summary(self):
         now = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
@@ -2250,6 +2281,25 @@ class HostsApiTests(ApiTestMixin, TestCase):
         self.login(self.monitoring_only.email, PASSWORD)
         response = self.client.get("/api/hosts/overview/")
         self.assertEqual(response.status_code, 403)
+
+    def test_overview_availability_scale_query_and_validation(self):
+        self.login(self.viewer.email, PASSWORD)
+        expected_counts = {"5m": 288, "10m": 144, "30m": 48, "1h": 24}
+
+        for scale, count in expected_counts.items():
+            with self.subTest(scale=scale):
+                response = self.client.get(
+                    f"/api/hosts/overview/?availability_scale={scale}"
+                )
+                self.assertEqual(response.status_code, 200)
+                payload = response.json()
+                self.assertEqual(payload["availability_scale"], scale)
+                self.assertEqual(payload["availability_bucket_seconds"], AVAILABILITY_SCALE_OPTIONS[scale])
+                self.assertEqual(len(payload["hosts"]), 0)
+
+        invalid = self.client.get("/api/hosts/overview/?availability_scale=2h")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("Недопустимый масштаб доступности", invalid.json()["detail"])
 
     def test_host_update_is_admin_only_and_returns_updated_payload(self):
         url = "/api/hosts/101/"

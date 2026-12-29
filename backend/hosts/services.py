@@ -64,6 +64,15 @@ MAX_HOST_GROUP_DESCRIPTION_LENGTH = 255
 MAX_HOST_GROUPS_COUNT = 50
 UNAVAILABLE_COLLECTOR_REASONS = frozenset({"timeout", "unreachable"})
 AVAILABILITY_HOURS = 24
+# Ключ масштаба индикации → длительность одной ячейки доступности в секундах.
+# Окно всегда составляет 24 часа, поэтому число ячеек равно 86400 / step.
+AVAILABILITY_SCALE_OPTIONS: dict[str, int] = {
+    "5m": 5 * 60,
+    "10m": 10 * 60,
+    "30m": 30 * 60,
+    "1h": 60 * 60,
+}
+DEFAULT_AVAILABILITY_SCALE = "5m"
 DEFAULT_LATENCY_RANGE = "1h"
 DEFAULT_CONFIG_SCAN_INTERVAL_SECONDS = 300
 # Ключ → (длина периода в секундах, размер бакета в секундах).
@@ -593,29 +602,46 @@ def _utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
-def build_availability_24h(
-    samples: list[HostProbeSample], now: datetime | None = None
-) -> list[dict]:
-    """24 состояния: по большинству проверок в часе.
+def _availability_window(
+    now_utc: datetime, scale: str = DEFAULT_AVAILABILITY_SCALE
+) -> tuple[int, int, int]:
+    """Возвращает (начало окна, число ячеек, шаг ячейки) для 24-часового окна."""
 
-    Час считается доступным, только когда успешных проверок больше, чем
-    неуспешных. При равенстве и при отсутствии успешных проверок час
-    считается недоступным, чтобы одиночный сбой в пустом часе не выглядел
-    как благополучный.
+    if scale not in AVAILABILITY_SCALE_OPTIONS:
+        raise ValueError(f"Неизвестный масштаб доступности: {scale}")
+    step_seconds = AVAILABILITY_SCALE_OPTIONS[scale]
+    window_seconds = AVAILABILITY_HOURS * 60 * 60
+    bucket_count = window_seconds // step_seconds
+    end_ts = math.floor(now_utc.timestamp() / step_seconds) * step_seconds
+    start_ts = end_ts - (bucket_count - 1) * step_seconds
+    return start_ts, bucket_count, step_seconds
+
+
+def build_availability_24h(
+    samples: list[HostProbeSample],
+    now: datetime | None = None,
+    scale: str = DEFAULT_AVAILABILITY_SCALE,
+) -> list[dict]:
+    """Состояния за 24 часа: по большинству проверок внутри выбранного масштаба.
+
+    Масштаб задаёт длительность одной ячейки: 5 минут (288 ячеек), 10 минут
+    (144), 30 минут (48) или 1 час (24). Ячейка считается доступной, только
+    когда успешных проверок больше, чем неуспешных. При равенстве голосов
+    она считается недоступной; при отсутствии проверок — «нет данных».
     """
 
     now_utc = _utc(now or timezone.now())
-    end_hour = now_utc.replace(minute=0, second=0, microsecond=0)
-    start_hour = end_hour - timedelta(hours=AVAILABILITY_HOURS - 1)
-    successes = [0] * AVAILABILITY_HOURS
-    failures = [0] * AVAILABILITY_HOURS
+    start_ts, bucket_count, step_seconds = _availability_window(now_utc, scale)
+    successes = [0] * bucket_count
+    failures = [0] * bucket_count
 
     for sample in samples:
         sample_at = _utc(sample.recorded_at)
-        if sample_at < start_hour or sample_at > now_utc:
+        sample_ts = sample_at.timestamp()
+        if sample_at > now_utc or sample_ts < start_ts:
             continue
-        index = int((sample_at - start_hour).total_seconds() // 3600)
-        if not 0 <= index < AVAILABILITY_HOURS:
+        index = int((sample_ts - start_ts) // step_seconds)
+        if not 0 <= index < bucket_count:
             continue
         if sample.status == HostStatus.UP:
             successes[index] += 1
@@ -623,16 +649,19 @@ def build_availability_24h(
             failures[index] += 1
 
     result: list[dict] = []
-    for index in range(AVAILABILITY_HOURS):
+    for index in range(bucket_count):
         if successes[index] > failures[index]:
             state = HostStatus.UP
         elif failures[index] > 0:
             state = HostStatus.DOWN
         else:
             state = HostStatus.UNKNOWN
+        bucket_start = datetime.fromtimestamp(
+            start_ts + index * step_seconds, tz=UTC
+        )
         result.append(
             {
-                "at": iso_utc(start_hour + timedelta(hours=index)),
+                "at": iso_utc(bucket_start),
                 "state": state,
                 "successful_checks": successes[index],
                 "failed_checks": failures[index],
@@ -907,10 +936,17 @@ def _build_host_groups(
     return result
 
 
-def build_hosts_payload(now: datetime | None = None) -> dict:
+def build_hosts_payload(
+    now: datetime | None = None,
+    availability_scale: str = DEFAULT_AVAILABILITY_SCALE,
+) -> dict:
     """Формирует ответ API раздела «Хосты» из инвентаря и последних снимков IP SLA."""
 
     now_utc = _utc(now or timezone.now())
+    window_start_ts, _, bucket_seconds = _availability_window(
+        now_utc, availability_scale
+    )
+    window_start = datetime.fromtimestamp(window_start_ts, tz=UTC)
     address = _current_router_address()
     state = HostsCollectorState.objects.filter(pk=1).first()
     state_matches = state is not None and state.last_address == address
@@ -925,15 +961,14 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
             router_address=address, test_id=test_id
         )
         latest_sample = base.order_by("-recorded_at").first()
-        start_hour = now_utc.replace(minute=0, second=0, microsecond=0) - timedelta(
-            hours=AVAILABILITY_HOURS - 1
-        )
         history = list(
             base.filter(
-                recorded_at__gte=start_hour, recorded_at__lte=now_utc
+                recorded_at__gte=window_start, recorded_at__lte=now_utc
             ).order_by("recorded_at")
         )
-        return latest_sample, build_availability_24h(history, now_utc)
+        return latest_sample, build_availability_24h(
+            history, now_utc, availability_scale
+        )
 
     hosts: list[dict] = []
     test_ids: list[int] = []
@@ -1082,6 +1117,8 @@ def build_hosts_payload(now: datetime | None = None) -> dict:
         "groups": _build_host_groups(hosts, host_group_ids, host_order),
         "collector": collector,
         "scanner": _scanner_info(scanner, address, scanner_matches, now_utc),
+        "availability_scale": availability_scale,
+        "availability_bucket_seconds": bucket_seconds,
     }
 
 

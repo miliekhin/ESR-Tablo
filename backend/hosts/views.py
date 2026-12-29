@@ -9,6 +9,8 @@ from accounts.principals import Principal
 from accounts.sections import SECTION_HOSTS
 
 from .services import (
+    AVAILABILITY_SCALE_OPTIONS,
+    DEFAULT_AVAILABILITY_SCALE,
     DEFAULT_LATENCY_RANGE,
     HostGroupsValidationError,
     LATENCY_RANGE_OPTIONS,
@@ -42,7 +44,21 @@ class HostsOverviewView(APIView):
     permission_classes = [CanViewHosts]
 
     def get(self, request):
-        response = Response(build_hosts_payload())
+        availability_scale = request.query_params.get(
+            "availability_scale", DEFAULT_AVAILABILITY_SCALE
+        )
+        if availability_scale not in AVAILABILITY_SCALE_OPTIONS:
+            return Response(
+                {
+                    "detail": (
+                        "Недопустимый масштаб доступности. Доступны: "
+                        + ", ".join(AVAILABILITY_SCALE_OPTIONS)
+                        + "."
+                    )
+                },
+                status=400,
+            )
+        response = Response(build_hosts_payload(availability_scale=availability_scale))
         response["Cache-Control"] = "no-store"
         return response
 

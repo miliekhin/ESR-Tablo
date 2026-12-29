@@ -233,6 +233,7 @@ export interface ResourceMetrics {
 
 export type HostStatus = 'up' | 'down' | 'unknown' | 'disabled'
 export type HostMethod = 'ip_sla' | 'ping_router' | 'ping_server'
+export type HostAvailabilityScale = '5m' | '10m' | '30m' | '1h'
 
 export interface HostAvailabilityBucket {
   at: string
@@ -312,6 +313,8 @@ export interface HostsOverview {
   groups: HostGroup[]
   collector: CollectorInfo
   scanner: HostsScannerInfo
+  availability_scale: HostAvailabilityScale
+  availability_bucket_seconds: number
 }
 
 export interface HostLatencyPoint {

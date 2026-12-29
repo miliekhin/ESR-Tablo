@@ -11,12 +11,23 @@ import HostLatencyPanel from '../components/HostLatencyPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
-import type { HostGroup, HostRow, HostStatus, HostsOverview } from '../types'
+import type {
+  HostAvailabilityScale,
+  HostGroup,
+  HostRow,
+  HostStatus,
+  HostsOverview,
+} from '../types'
+import {
+  DEFAULT_HOST_AVAILABILITY_SCALE,
+  HOST_AVAILABILITY_SCALE_OPTIONS,
+  getHostAvailabilityScaleOption,
+} from '../utils/availability'
 import { hostTypeCode, hostTypeHint } from '../utils/hostTypes'
 import { formatDayTime } from '../utils/metrics'
 import { useErrorToasts } from '../utils/useErrorToasts'
 
-type LoadingKind = 'initial' | 'refresh' | 'poll'
+type LoadingKind = 'initial' | 'refresh' | 'poll' | 'scale'
 type SummaryTone = 'ok' | 'warning' | 'error' | 'neutral'
 
 const auth = useAuthStore()
@@ -34,6 +45,10 @@ const editingHost = ref<HostRow | null>(null)
 const addHostGroupId = ref<number | null>(null)
 const addHostGroupName = ref('')
 const collapsedGroupIds = ref<number[]>([])
+const availabilityScale = ref<HostAvailabilityScale>(DEFAULT_HOST_AVAILABILITY_SCALE)
+const availabilityScaleOption = computed(() =>
+  getHostAvailabilityScaleOption(availabilityScale.value),
+)
 
 let mounted = false
 let pollTimer: number | undefined
@@ -355,20 +370,29 @@ function schedulePoll(): void {
   }, seconds * 1000)
 }
 
-async function loadHosts(kind: LoadingKind): Promise<void> {
+async function loadHosts(
+  kind: LoadingKind,
+  scale: HostAvailabilityScale = availabilityScale.value,
+): Promise<void> {
   const seq = ++requestSeq
   controller?.abort()
   const nextController = new AbortController()
   controller = nextController
   activeRequest.value = kind
   if (kind === 'refresh') error.value = ''
+  const previousScale = data.value?.availability_scale ?? availabilityScale.value
+  if (kind === 'scale') availabilityScale.value = scale
 
   try {
-    const payload = await apiRequest<HostsOverview>('/hosts/overview/', {
-      signal: nextController.signal,
-    })
+    const payload = await apiRequest<HostsOverview>(
+      `/hosts/overview/?availability_scale=${encodeURIComponent(scale)}`,
+      { signal: nextController.signal },
+    )
     if (!mounted || seq !== requestSeq) return
     data.value = payload
+    if (kind === 'scale') {
+      availabilityScale.value = payload.availability_scale ?? scale
+    }
     error.value = ''
     errorToasts.resolve('overview')
     if (expandedHostId.value !== null) {
@@ -380,6 +404,7 @@ async function loadHosts(kind: LoadingKind): Promise<void> {
     overviewVersion.value += 1
   } catch (caught) {
     if (!mounted || seq !== requestSeq || nextController.signal.aborted) return
+    if (kind === 'scale') availabilityScale.value = previousScale
     const message = errorMessage(
       caught,
       'Не удалось загрузить данные о хостах. Проверьте соединение и попробуйте ещё раз.',
@@ -395,9 +420,35 @@ async function loadHosts(kind: LoadingKind): Promise<void> {
   }
 }
 
+function selectAvailabilityScale(scale: HostAvailabilityScale): void {
+  if (scale === availabilityScale.value || loading.value) return
+  availabilityScale.value = scale
+  void loadHosts('scale', scale)
+}
+
 function refreshNow(): void {
   if (loading.value) return
   void loadHosts(data.value ? 'refresh' : 'initial')
+}
+
+function groupsWithPreservedAvailability(groups: HostGroup[]): HostGroup[] {
+  const previousById = new Map(hosts.value.map((host) => [host.id, host]))
+  return groups.map((group) => ({
+    ...group,
+    hosts: group.hosts.map((host) => {
+      const previous = previousById.get(host.id)
+      if (previous) {
+        return { ...host, availability_24h: previous.availability_24h }
+      }
+      return {
+        ...host,
+        availability_24h:
+          availabilityScale.value === DEFAULT_HOST_AVAILABILITY_SCALE
+            ? host.availability_24h
+            : [],
+      }
+    }),
+  }))
 }
 
 function toggleHost(hostId: number): void {
@@ -469,6 +520,7 @@ function handleHostCreated(result: HostCreateResult): void {
   editingHost.value = null
   const current = data.value
   if (current && result.groups?.length) {
+    const nextGroups = groupsWithPreservedAvailability(result.groups)
     const groupWithHost = result.groups.find((group) =>
       group.hosts.some((host) => host.id === result.id),
     )
@@ -485,8 +537,8 @@ function handleHostCreated(result: HostCreateResult): void {
     }
     data.value = {
       ...current,
-      groups: result.groups,
-      hosts: result.groups.flatMap((group) => group.hosts),
+      groups: nextGroups,
+      hosts: nextGroups.flatMap((group) => group.hosts),
       test_ids: nextTestIds,
     }
   }
@@ -499,6 +551,7 @@ function handleHostUpdated(result: HostCreateResult): void {
   expandedHostId.value = null
   const current = data.value
   if (current && result.groups?.length) {
+    const nextGroups = groupsWithPreservedAvailability(result.groups)
     const nextTestIds = result.groups
       .flatMap((group) => group.hosts)
       .filter((host) => host.method === 'ip_sla')
@@ -506,8 +559,8 @@ function handleHostUpdated(result: HostCreateResult): void {
       .sort((left, right) => left - right)
     data.value = {
       ...current,
-      groups: result.groups,
-      hosts: result.groups.flatMap((group) => group.hosts),
+      groups: nextGroups,
+      hosts: nextGroups.flatMap((group) => group.hosts),
       test_ids: nextTestIds,
     }
   }
@@ -519,10 +572,11 @@ function handleGroupsSaved(savedGroups: HostGroup[]): void {
   groupsEditorOpen.value = false
   const current = data.value
   if (current) {
+    const mergedGroups = groupsWithPreservedAvailability(savedGroups)
     data.value = {
       ...current,
-      groups: savedGroups,
-      hosts: savedGroups.flatMap((group) => group.hosts),
+      groups: mergedGroups,
+      hosts: mergedGroups.flatMap((group) => group.hosts),
     }
   }
   const savedIds = new Set(savedGroups.map((group) => group.id))
@@ -536,6 +590,7 @@ function handleGroupsSaved(savedGroups: HostGroup[]): void {
     }
   }
   toast.success('Группы хостов сохранены.')
+  void loadHosts('refresh')
 }
 
 function handleMobileChange(event: MediaQueryListEvent): void {
@@ -654,6 +709,27 @@ onBeforeUnmount(() => {
               список вручную
             </template>
           </span>
+          <div class="availability-scale-picker" role="group" aria-labelledby="availability-scale-label">
+            <span id="availability-scale-label" class="availability-scale-label">
+              Масштаб индикации доступности:
+            </span>
+            <div class="availability-scale-buttons">
+              <button
+                v-for="option in HOST_AVAILABILITY_SCALE_OPTIONS"
+                :key="option.value"
+                type="button"
+                class="availability-scale-button"
+                :class="{ 'is-active': availabilityScale === option.value }"
+                :aria-pressed="availabilityScale === option.value"
+                :aria-label="`${option.label}: одна ячейка — ${option.tooltipLabel}`"
+                :title="`Одна ячейка — ${option.tooltipLabel}`"
+                :disabled="activeRequest === 'scale'"
+                @click="selectAvailabilityScale(option.value)"
+              >
+                {{ option.label }}
+              </button>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -814,7 +890,7 @@ onBeforeUnmount(() => {
                         <th scope="col">IP</th>
                         <th scope="col">Источник</th>
                         <th scope="col" class="col-response">Ответ (мс)</th>
-                        <th scope="col" class="col-availability">Доступность 24ч</th>
+                        <th scope="col" class="col-availability">Доступность {{ availabilityScaleOption.label }}</th>
                         <th scope="col" class="col-interval">Интервал</th>
                         <th scope="col" class="col-id">Тип</th>
                         <th scope="col" class="col-expand">
@@ -856,7 +932,10 @@ onBeforeUnmount(() => {
                           </td>
                           <td class="host-response">{{ formatResponse(host.response_ms) }}</td>
                           <td class="host-availability-cell">
-                            <HostAvailability24h :buckets="host.availability_24h" />
+                            <HostAvailability24h
+                              :buckets="host.availability_24h"
+                              :scale="availabilityScale"
+                            />
                           </td>
                           <td class="host-interval">{{ formatInterval(host.interval_seconds) }}</td>
                           <td class="host-id" :title="hostTypeHint(host)">
@@ -999,10 +1078,13 @@ onBeforeUnmount(() => {
 
                       <div class="host-card-availability">
                         <div class="host-card-availability-head">
-                          <span>Доступность 24ч</span>
+                          <span>Доступность {{ availabilityScaleOption.label }}</span>
                           <span>последние 24 часа</span>
                         </div>
-                        <HostAvailability24h :buckets="host.availability_24h" />
+                        <HostAvailability24h
+                          :buckets="host.availability_24h"
+                          :scale="availabilityScale"
+                        />
                       </div>
                     </article>
 
@@ -1111,9 +1193,10 @@ onBeforeUnmount(() => {
 
 .summary-controls {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-end;
   flex-wrap: wrap;
-  gap: 10px 14px;
+  gap: 6px;
 }
 
 .summary-chip {
@@ -1152,6 +1235,73 @@ onBeforeUnmount(() => {
 .auto-refresh-sep {
   color: var(--text-3);
   opacity: 0.65;
+}
+
+.availability-scale-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.availability-scale-label {
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.availability-scale-buttons {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+
+.availability-scale-button {
+  min-width: 32px;
+  min-height: 26px;
+  padding: 2px 7px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.availability-scale-button:first-child {
+  border-left: 0;
+}
+
+.availability-scale-button:hover:not(:disabled):not(.is-active) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.availability-scale-button.is-active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.availability-scale-button:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.availability-scale-button:disabled {
+  cursor: default;
+  opacity: 0.7;
 }
 
 .hosts-card {
@@ -1804,8 +1954,13 @@ onBeforeUnmount(() => {
   }
 
   .summary-controls {
+    align-items: flex-start;
     width: 100%;
-    justify-content: space-between;
+    justify-content: flex-start;
+  }
+
+  .availability-scale-picker {
+    justify-content: flex-start;
   }
 
   .hosts-card {
