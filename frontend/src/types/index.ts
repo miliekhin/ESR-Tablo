@@ -159,6 +159,8 @@ export interface NetworkPortSnapshot extends NetworkPortIdentity {
   admin_status: string
   oper_status: NetworkPortOperStatus
   speed_mbps: number | null
+  rx_octets: number | null
+  tx_octets: number | null
   rx_bps: number | null
   tx_bps: number | null
   rx_bytes_delta: number | null
@@ -395,4 +397,18 @@ export interface RoutesOverview {
   routes: StaticRouteRow[]
   total: number
   scanner: RoutesScannerInfo
+}
+
+export interface TunnelSnapshot extends NetworkPortSnapshot {
+  mtu: number | null
+  tunnel_encapsulation: string
+}
+
+export interface TunnelsOverview {
+  router_address: string
+  generated_at: string
+  tunnels: TunnelSnapshot[]
+  collector: NetworkPortsCollectorInfo
+  auto_sync_enabled: boolean
+  sync_interval_seconds: number
 }

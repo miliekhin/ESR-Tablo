@@ -285,18 +285,14 @@ test.describe('Аутентификация, макет и темы', () => {
     expect(topbarBox && userBox).toBeTruthy()
     expect(userBox!.x).toBeLessThan(topbarBox!.x + topbarBox!.width / 2)
     await expect(topbar.getByRole('button', { name: 'Выйти из системы' })).toHaveCount(0)
-    // Заглушка осталась только у раздела, который ещё не реализован.
-    const pages: Array<{ link: string; path: string; heading: string }> = [
-      { link: 'Туннели', path: '/tunnels', heading: 'Туннели' },
-    ]
-    for (const item of pages) {
-      await sidebar.getByRole('link', { name: item.link, exact: true }).click()
-      await expect(page).toHaveURL(new RegExp(`${item.path}$`))
-      await expect(page.getByRole('heading', { level: 1, name: item.heading })).toBeVisible()
-      await expect(
-        page.getByRole('heading', { name: 'Находится в разработке', exact: true }),
-      ).toBeVisible()
-    }
+    // «Туннели» уже показывают туннельные интерфейсы из SNMP, а не заглушку.
+    await sidebar.getByRole('link', { name: 'Туннели', exact: true }).click()
+    await expect(page).toHaveURL(/\/tunnels$/)
+    await expect(page.getByRole('heading', { level: 1, name: 'Туннели' })).toBeVisible()
+    await expect(page.locator('.tunnels-page')).toBeVisible()
+    await expect(
+      page.getByRole('heading', { name: 'Находится в разработке', exact: true }),
+    ).toHaveCount(0)
 
     // «Маршруты» уже показывают статические маршруты из конфигурации роутера.
     await sidebar.getByRole('link', { name: 'Маршруты', exact: true }).click()

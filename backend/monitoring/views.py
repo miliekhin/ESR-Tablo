@@ -16,6 +16,8 @@ from .services import (
     NetworkInterfaceNotFound,
     build_metrics_payload,
     build_port_traffic_payload,
+    build_tunnel_traffic_payload,
+    build_tunnels_payload,
     update_network_port_description,
 )
 
@@ -66,6 +68,33 @@ class MonitoringPortTrafficView(APIView):
             payload = build_port_traffic_payload(interface_id, range_key)
         except NetworkInterfaceNotFound as exc:
             raise NotFound("Сетевой порт не найден.") from exc
+        response = Response(payload)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class MonitoringTunnelsView(APIView):
+    """Последний снимок туннельных интерфейсов ESR-3250 по данным SNMP."""
+
+    permission_classes = [CanViewMonitoring]
+
+    def get(self, request):
+        response = Response(build_tunnels_payload())
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class MonitoringTunnelTrafficView(APIView):
+    """История входящего и исходящего трафика одного туннеля."""
+
+    permission_classes = [CanViewMonitoring]
+
+    def get(self, request, tunnel_id: int):
+        range_key = _validated_range(request)
+        try:
+            payload = build_tunnel_traffic_payload(tunnel_id, range_key)
+        except NetworkInterfaceNotFound as exc:
+            raise NotFound("Туннель не найден.") from exc
         response = Response(payload)
         response["Cache-Control"] = "no-store"
         return response

@@ -19,7 +19,14 @@ from .models import (
     NetworkInterface,
     NetworkInterfaceSample,
 )
-from .snmp_metrics import InterfaceReading, SnmpMetricsError, collect_snmp_metrics
+from .snmp_metrics import (
+    PHYSICAL_ETHERNET_IF_TYPES,
+    TUNNEL_IF_TYPE,
+    InterfaceReading,
+    SnmpMetricsError,
+    TunnelReading,
+    collect_snmp_metrics,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +134,7 @@ def _utilization_percent(rate_bps: float | None, speed_mbps: int | None) -> Deci
 
 def _interface_sample_values(
     previous: NetworkInterfaceSample | None,
-    reading: InterfaceReading,
+    reading: InterfaceReading | TunnelReading,
     recorded_at: datetime,
 ) -> dict:
     """Считает дельты и скорости по двум последовательным опросам.
@@ -139,6 +146,7 @@ def _interface_sample_values(
     base = {
         "admin_status": reading.admin_status,
         "oper_status": reading.oper_status,
+        "mtu": getattr(reading, "mtu", None),
         "speed_mbps": reading.speed_mbps,
         "rx_octets": reading.rx_octets,
         "tx_octets": reading.tx_octets,
@@ -226,7 +234,8 @@ def _save_interface_reading(
 
     try:
         with transaction.atomic():
-            for item in reading.interfaces:
+            for item in (*reading.interfaces, *reading.tunnels):
+                encapsulation = getattr(item, "encapsulation", "")
                 interface, created = NetworkInterface.objects.get_or_create(
                     router_address=address,
                     if_index=item.if_index,
@@ -235,6 +244,7 @@ def _save_interface_reading(
                     defaults={
                         "if_description": item.description,
                         "custom_description": item.description[:255],
+                        "tunnel_encapsulation": encapsulation,
                         "first_seen_at": recorded_at,
                         "last_seen_at": recorded_at,
                     },
@@ -242,9 +252,14 @@ def _save_interface_reading(
                 if not created:
                     interface.if_description = item.description
                     interface.last_seen_at = recorded_at
-                    interface.save(
-                        update_fields=["if_description", "last_seen_at"]
-                    )
+                    update_fields = ["if_description", "last_seen_at"]
+                    if (
+                        encapsulation not in ("", "unknown")
+                        and interface.tunnel_encapsulation != encapsulation
+                    ):
+                        interface.tunnel_encapsulation = encapsulation
+                        update_fields.append("tunnel_encapsulation")
+                    interface.save(update_fields=update_fields)
                 previous = (
                     NetworkInterfaceSample.objects.filter(interface=interface)
                     .order_by("-recorded_at")
@@ -262,7 +277,7 @@ def _save_interface_reading(
                 address=address,
                 success_at=recorded_at,
             )
-        return len(reading.interfaces)
+        return len(reading.interfaces) + len(reading.tunnels)
     except Exception:
         logger.exception("Не удалось сохранить данные сетевых портов %s.", address)
         _save_interface_state(
@@ -442,7 +457,11 @@ def update_network_port_description(interface_id: int, raw_description: object) 
         raise ValueError("Описание порта не должно превышать 255 символов.")
     address = _current_router_address()
     interface = (
-        NetworkInterface.objects.filter(pk=interface_id, router_address=address).first()
+        NetworkInterface.objects.filter(
+            pk=interface_id,
+            router_address=address,
+            if_type__in=PHYSICAL_ETHERNET_IF_TYPES,
+        ).first()
         if address
         else None
     )
@@ -466,6 +485,8 @@ def _port_snapshot_payload(sample: NetworkInterfaceSample) -> dict:
         "admin_status": sample.admin_status,
         "oper_status": sample.oper_status,
         "speed_mbps": sample.speed_mbps,
+        "rx_octets": sample.rx_octets,
+        "tx_octets": sample.tx_octets,
         "rx_bps": round(sample.rx_bps, 2) if sample.rx_bps is not None else None,
         "tx_bps": round(sample.tx_bps, 2) if sample.tx_bps is not None else None,
         "rx_bytes_delta": sample.rx_bytes_delta,
@@ -496,7 +517,9 @@ def _latest_port_samples(
         return [], None
     latest_sample = (
         NetworkInterfaceSample.objects.filter(
-            interface__router_address=address, recorded_at__lte=now
+            interface__router_address=address,
+            interface__if_type__in=PHYSICAL_ETHERNET_IF_TYPES,
+            recorded_at__lte=now,
         )
         .only("recorded_at")
         .order_by("-recorded_at")
@@ -507,6 +530,7 @@ def _latest_port_samples(
     samples = (
         NetworkInterfaceSample.objects.filter(
             interface__router_address=address,
+            interface__if_type__in=PHYSICAL_ETHERNET_IF_TYPES,
             recorded_at=latest_sample.recorded_at,
         )
         .select_related("interface")
@@ -563,6 +587,73 @@ def build_ports_payload(now: datetime | None = None) -> dict:
     }
 
 
+def _tunnel_snapshot_payload(sample: NetworkInterfaceSample) -> dict:
+    payload = _port_snapshot_payload(sample)
+    payload["mtu"] = sample.mtu
+    payload["tunnel_encapsulation"] = sample.interface.tunnel_encapsulation or "unknown"
+    return payload
+
+
+def _latest_tunnel_samples(
+    address: str, now: datetime
+) -> tuple[list[dict], datetime | None]:
+    if not address:
+        return [], None
+    latest_sample = (
+        NetworkInterfaceSample.objects.filter(
+            interface__router_address=address,
+            interface__if_type=TUNNEL_IF_TYPE,
+            recorded_at__lte=now,
+        )
+        .only("recorded_at")
+        .order_by("-recorded_at")
+        .first()
+    )
+    if latest_sample is None:
+        return [], None
+    samples = (
+        NetworkInterfaceSample.objects.filter(
+            interface__router_address=address,
+            interface__if_type=TUNNEL_IF_TYPE,
+            recorded_at=latest_sample.recorded_at,
+        )
+        .select_related("interface")
+        .order_by("interface__if_index", "interface__pk")
+    )
+    return [_tunnel_snapshot_payload(sample) for sample in samples], latest_sample.recorded_at
+
+
+def build_tunnels_payload(now: datetime | None = None) -> dict:
+    """Последний снимок туннельных интерфейсов текущего роутера."""
+
+    from hosts.services import get_config_scan_settings
+
+    now = now or timezone.now()
+    if timezone.is_naive(now):
+        now = timezone.make_aware(now, UTC)
+    now_utc = now.astimezone(UTC)
+    address = _current_router_address()
+    tunnels, latest_at = _latest_tunnel_samples(address, now_utc)
+    observer_at = latest_at
+    if observer_at is None:
+        state = InterfaceCollectorState.objects.filter(pk=1).first()
+        if (
+            state is not None
+            and state.last_address == address
+            and state.status == CollectorStatus.OK
+        ):
+            observer_at = state.last_success_at
+    auto_sync_enabled, sync_interval_seconds = get_config_scan_settings()
+    return {
+        "router_address": address,
+        "generated_at": iso_utc(now_utc),
+        "tunnels": tunnels,
+        "collector": _interface_collector_payload(address, now_utc, observer_at),
+        "auto_sync_enabled": auto_sync_enabled,
+        "sync_interval_seconds": sync_interval_seconds,
+    }
+
+
 def _series_summary(values: list[float]) -> dict:
     if not values:
         return {"min_bps": None, "avg_bps": None, "max_bps": None}
@@ -573,11 +664,13 @@ def _series_summary(values: list[float]) -> dict:
     }
 
 
-def build_port_traffic_payload(
-    interface_id: int, range_key: str, now: datetime | None = None
+def _build_interface_traffic_payload(
+    interface_id: int,
+    range_key: str,
+    now: datetime | None,
+    allowed_if_types: tuple[int, ...],
+    not_found_message: str,
 ) -> dict:
-    """История RX/TX-скоростей одного порта, выровненная по бакетам периода."""
-
     if range_key not in RANGE_OPTIONS:
         raise ValueError(f"Неизвестный период: {range_key}")
     now = now or timezone.now()
@@ -586,12 +679,16 @@ def build_port_traffic_payload(
     now_utc = now.astimezone(UTC)
     address = _current_router_address()
     interface = (
-        NetworkInterface.objects.filter(pk=interface_id, router_address=address).first()
+        NetworkInterface.objects.filter(
+            pk=interface_id,
+            router_address=address,
+            if_type__in=allowed_if_types,
+        ).first()
         if address
         else None
     )
     if interface is None:
-        raise NetworkInterfaceNotFound("Сетевой порт не найден.")
+        raise NetworkInterfaceNotFound(not_found_message)
 
     range_seconds, step_seconds = RANGE_OPTIONS[range_key]
     start_ts = math.floor((now_utc.timestamp() - range_seconds) / step_seconds) * step_seconds
@@ -644,8 +741,9 @@ def build_port_traffic_payload(
         .first()
     )
     latest_at = latest.recorded_at if latest is not None else None
+    is_tunnel_view = allowed_if_types == (TUNNEL_IF_TYPE,)
     return {
-        "port": _port_snapshot_payload(latest)
+        "port": (_tunnel_snapshot_payload(latest) if is_tunnel_view else _port_snapshot_payload(latest))
         if latest is not None
         else {
             "id": interface.pk,
@@ -654,6 +752,11 @@ def build_port_traffic_payload(
             "description": interface.if_description,
             "custom_description": interface.custom_description,
             "if_type": interface.if_type,
+            **(
+                {"mtu": None, "tunnel_encapsulation": interface.tunnel_encapsulation or "unknown"}
+                if is_tunnel_view
+                else {}
+            ),
         },
         "range": range_key,
         "step_seconds": step_seconds,
@@ -689,6 +792,34 @@ def build_port_traffic_payload(
         },
         "collector": _interface_collector_payload(address, now_utc, latest_at),
     }
+
+
+def build_port_traffic_payload(
+    interface_id: int, range_key: str, now: datetime | None = None
+) -> dict:
+    """История RX/TX-скоростей одного порта, выровненная по бакетам периода."""
+
+    return _build_interface_traffic_payload(
+        interface_id,
+        range_key,
+        now,
+        PHYSICAL_ETHERNET_IF_TYPES,
+        "Сетевой порт не найден.",
+    )
+
+
+def build_tunnel_traffic_payload(
+    interface_id: int, range_key: str, now: datetime | None = None
+) -> dict:
+    """История RX/TX-скоростей одного туннеля (тот же формат, что у порта)."""
+
+    return _build_interface_traffic_payload(
+        interface_id,
+        range_key,
+        now,
+        (TUNNEL_IF_TYPE,),
+        "Туннель не найден.",
+    )
 
 
 def build_metrics_payload(range_key: str, now: datetime | None = None) -> dict:

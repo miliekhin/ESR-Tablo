@@ -355,7 +355,9 @@ test.describe('Пользователи: управление доступом',
     expect(createApiStatus).toBe(403)
     await page.goto('/tunnels')
     await expect(page).toHaveURL(/\/tunnels$/)
-    await expect(page.getByRole('heading', { name: 'Находится в разработке' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Туннели', exact: true })).toBeVisible()
+    await expect(page.locator('.tunnels-page')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Находится в разработке', exact: true })).toHaveCount(0)
   })
 
   test('администратор: самозащита, отключение и завершение сессии, поиск/фильтры, включение и удаление', async ({

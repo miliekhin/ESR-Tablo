@@ -51,20 +51,33 @@ FAN_STATUS_LABELS = {
 IF_INDEX_OID = "1.3.6.1.2.1.2.2.1.1"
 IF_DESCR_OID = "1.3.6.1.2.1.2.2.1.2"
 IF_TYPE_OID = "1.3.6.1.2.1.2.2.1.3"
+IF_MTU_OID = "1.3.6.1.2.1.2.2.1.4"
 IF_SPEED_OID = "1.3.6.1.2.1.2.2.1.5"
 IF_ADMIN_STATUS_OID = "1.3.6.1.2.1.2.2.1.7"
 IF_OPER_STATUS_OID = "1.3.6.1.2.1.2.2.1.8"
+IF_IN_OCTETS_OID = "1.3.6.1.2.1.2.2.1.10"
 IF_IN_ERRORS_OID = "1.3.6.1.2.1.2.2.1.14"
+IF_OUT_OCTETS_OID = "1.3.6.1.2.1.2.2.1.16"
 IF_OUT_ERRORS_OID = "1.3.6.1.2.1.2.2.1.20"
 IF_NAME_OID = "1.3.6.1.2.1.31.1.1.1.1"
 IF_HC_IN_OCTETS_OID = "1.3.6.1.2.1.31.1.1.1.6"
 IF_HC_OUT_OCTETS_OID = "1.3.6.1.2.1.31.1.1.1.10"
 IF_HIGH_SPEED_OID = "1.3.6.1.2.1.31.1.1.1.15"
 IF_ALIAS_OID = "1.3.6.1.2.1.31.1.1.1.18"
+# TUNNEL-MIB: tunnelIfEncapsMethod (1 other, 2 direct, 3 gre, 4 minimal, 5 l2tp).
+TUNNEL_ENCAPSULATION_OID = "1.3.6.1.2.1.10.131.1.1.1.1.3"
 
 # ethernetCsmacd, fastEthernet, fastEthernetFX, gigabitEthernet, tenGigabitEthernet.
 # VLAN, loopback, tunnel и LAG (ieee8023adLag=161) в таблицу физических портов не попадают.
 PHYSICAL_ETHERNET_IF_TYPES = frozenset({6, 62, 69, 117, 118})
+TUNNEL_IF_TYPE = 131
+TUNNEL_ENCAPSULATION_LABELS = {
+    1: "other",
+    2: "direct",
+    3: "gre",
+    4: "minimal",
+    5: "l2tp",
+}
 IF_ADMIN_STATUS_LABELS = {"1": "up", "2": "down", "3": "testing"}
 IF_OPER_STATUS_LABELS = {
     "1": "up",
@@ -125,6 +138,25 @@ class InterfaceReading:
 
 
 @dataclass(frozen=True)
+class TunnelReading:
+    """Показания туннельного интерфейса (ifType=tunnel) из IF-MIB/TUNNEL-MIB."""
+
+    if_index: int
+    name: str
+    description: str
+    if_type: int
+    admin_status: str
+    oper_status: str
+    encapsulation: str = "unknown"
+    mtu: int | None = None
+    speed_mbps: int | None = None
+    rx_octets: int | None = None
+    tx_octets: int | None = None
+    rx_errors: int | None = None
+    tx_errors: int | None = None
+
+
+@dataclass(frozen=True)
 class SnmpResourceReading:
     cpu_percent: float
     ram_percent: float
@@ -134,6 +166,7 @@ class SnmpResourceReading:
     fans: tuple[FanReading, ...] = ()
     interfaces: tuple[InterfaceReading, ...] = ()
     interfaces_error: SnmpMetricsError | None = None
+    tunnels: tuple[TunnelReading, ...] = ()
 
 
 def _reason_from_error_status(error_status) -> str:
@@ -216,6 +249,7 @@ def _calculate_resources(
     fans: tuple[FanReading, ...] | list[FanReading] = (),
     interfaces: tuple[InterfaceReading, ...] | list[InterfaceReading] = (),
     interfaces_error: SnmpMetricsError | None = None,
+    tunnels: tuple[TunnelReading, ...] | list[TunnelReading] = (),
 ) -> SnmpResourceReading:
     if not cpu_values:
         raise SnmpMetricsError("snmp_error", "Роутер не вернул значения CPU.")
@@ -233,6 +267,7 @@ def _calculate_resources(
         fans=tuple(fans),
         interfaces=tuple(interfaces),
         interfaces_error=interfaces_error,
+        tunnels=tuple(tunnels),
     )
 
 
@@ -364,6 +399,69 @@ def _parse_interfaces(columns: dict[str, dict[int, str]]) -> tuple[InterfaceRead
     return tuple(interfaces)
 
 
+def _parse_tunnels(columns: dict[str, dict[int, str]]) -> tuple[TunnelReading, ...]:
+    """Обнаруживает туннельные интерфейсы по ifType=tunnel (131).
+
+    MTU берётся из IF-MIB, способ инкапсуляции — из TUNNEL-MIB. Если 64-битный
+    счётчик недоступен, используется классический 32-битный счётчик octets.
+    """
+
+    descriptions = columns.get("descr", {})
+    names = columns.get("name", {})
+    aliases = columns.get("alias", {})
+    types = columns.get("type", {})
+    admin_statuses = columns.get("admin", {})
+    oper_statuses = columns.get("oper", {})
+    mtu_values = columns.get("mtu", {})
+    encapsulations = columns.get("tunnel_encap", {})
+    rx_hc_octets = columns.get("rx_octets", {})
+    tx_hc_octets = columns.get("tx_octets", {})
+    rx_octets = columns.get("rx_octets32", {})
+    tx_octets = columns.get("tx_octets32", {})
+    rx_errors = columns.get("rx_errors", {})
+    tx_errors = columns.get("tx_errors", {})
+    candidates = set(types) | set(descriptions) | set(names)
+
+    def status(table: dict[int, str], index: int, labels: dict[str, str]) -> str:
+        code = _parse_positive_int(table.get(index))
+        return labels.get(str(code), "unknown") if code is not None else "unknown"
+
+    def counter(
+        preferred: dict[int, str], fallback: dict[int, str], index: int
+    ) -> int | None:
+        value = _parse_positive_int(preferred.get(index))
+        return value if value is not None else _parse_positive_int(fallback.get(index))
+
+    tunnels: list[TunnelReading] = []
+    for index in sorted(candidates):
+        if_type = _parse_positive_int(types.get(index))
+        if if_type != TUNNEL_IF_TYPE:
+            continue
+        descr = descriptions.get(index, "").strip()
+        name = names.get(index, "").strip() or descr or f"ifIndex {index}"
+        description = aliases.get(index, "").strip() or descr
+        encap_code = _parse_positive_int(encapsulations.get(index))
+        encapsulation = TUNNEL_ENCAPSULATION_LABELS.get(encap_code, "unknown")
+        mtu = _parse_positive_int(mtu_values.get(index))
+        tunnels.append(
+            TunnelReading(
+                if_index=index,
+                name=name[:128],
+                description=description[:255],
+                if_type=if_type,
+                admin_status=status(admin_statuses, index, IF_ADMIN_STATUS_LABELS),
+                oper_status=status(oper_statuses, index, IF_OPER_STATUS_LABELS),
+                encapsulation=encapsulation,
+                mtu=mtu if mtu and mtu > 0 else None,
+                rx_octets=counter(rx_hc_octets, rx_octets, index),
+                tx_octets=counter(tx_hc_octets, tx_octets, index),
+                rx_errors=_parse_positive_int(rx_errors.get(index)),
+                tx_errors=_parse_positive_int(tx_errors.get(index)),
+            )
+        )
+    return tuple(tunnels)
+
+
 async def _walk_interface_column(engine, credentials, target, oid: str) -> dict[int, str]:
     """Читает один столбец IF-MIB через GETBULK и возвращает значения по ifIndex."""
 
@@ -384,12 +482,15 @@ async def _walk_interface_column(engine, credentials, target, oid: str) -> dict[
     return _walk_table(entries, oid)
 
 
-async def _read_network_interfaces(engine, credentials, target) -> tuple[InterfaceReading, ...]:
-    """Читает IF-MIB: статусы, скорости, 64-битные счётчики и ошибки."""
+async def _read_interface_columns(
+    engine, credentials, target
+) -> dict[str, dict[int, str]]:
+    """Читает столбцы IF-MIB/TUNNEL-MIB для физических портов и туннелей."""
 
     columns_spec = {
         "descr": IF_DESCR_OID,
         "type": IF_TYPE_OID,
+        "mtu": IF_MTU_OID,
         "admin": IF_ADMIN_STATUS_OID,
         "oper": IF_OPER_STATUS_OID,
         "speed": IF_SPEED_OID,
@@ -402,6 +503,9 @@ async def _read_network_interfaces(engine, credentials, target) -> tuple[Interfa
     optional_columns = {
         "name": IF_NAME_OID,
         "alias": IF_ALIAS_OID,
+        "tunnel_encap": TUNNEL_ENCAPSULATION_OID,
+        "rx_octets32": IF_IN_OCTETS_OID,
+        "tx_octets32": IF_OUT_OCTETS_OID,
     }
     columns: dict[str, dict[int, str]] = {}
     for key, oid in columns_spec.items():
@@ -416,7 +520,13 @@ async def _read_network_interfaces(engine, credentials, target) -> tuple[Interfa
                 exc.reason,
             )
             columns[key] = {}
-    return _parse_interfaces(columns)
+    return columns
+
+
+async def _read_network_interfaces(engine, credentials, target) -> tuple[InterfaceReading, ...]:
+    """Читает IF-MIB: статусы, скорости, 64-битные счётчики и ошибки."""
+
+    return _parse_interfaces(await _read_interface_columns(engine, credentials, target))
 
 
 async def _read_fan_statuses(engine, credentials, target) -> tuple[FanReading, ...]:
@@ -535,10 +645,13 @@ async def _collect_resources(
         stage["current"] = STAGE_FANS
         fans = await _read_fan_statuses(engine, credentials, target)
         interfaces: tuple[InterfaceReading, ...] = ()
+        tunnels: tuple[TunnelReading, ...] = ()
         interfaces_error: SnmpMetricsError | None = None
         stage["current"] = STAGE_INTERFACES
         try:
-            interfaces = await _read_network_interfaces(engine, credentials, target)
+            columns = await _read_interface_columns(engine, credentials, target)
+            interfaces = _parse_interfaces(columns)
+            tunnels = _parse_tunnels(columns)
         except SnmpMetricsError as exc:
             interfaces_error = exc
             logger.warning(
@@ -564,13 +677,14 @@ async def _collect_resources(
             fans,
             interfaces,
             interfaces_error,
+            tunnels,
         )
     finally:
         engine.close_dispatcher()
 
 
 def collect_snmp_metrics(address: str, username: str, password: str) -> SnmpResourceReading:
-    """Читает CPU, RAM, температуру, вентиляторы и Ethernet-порты ESR-3250 по SNMPv3."""
+    """Читает CPU, RAM, температуру, вентиляторы, порты и туннели ESR-3250 по SNMPv3."""
 
     stage_tracker: dict[str, str] = {"current": STAGE_CONNECTION}
 

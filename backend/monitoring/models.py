@@ -78,7 +78,7 @@ class CollectorState(models.Model):
 
 
 class NetworkInterface(models.Model):
-    """Идентичность физического Ethernet-порта роутера.
+    """Идентичность Ethernet-порта или туннельного интерфейса роутера.
 
     Ключ включает ifIndex, имя и тип: после перезагрузки роутер может переиндексировать
     порты, и тогда создаётся новая запись. Старые счётчики с новой записью не смешиваются.
@@ -90,6 +90,7 @@ class NetworkInterface(models.Model):
     if_description = models.CharField(max_length=255, blank=True, default="")
     custom_description = models.CharField(max_length=255, blank=True, default="")
     if_type = models.PositiveIntegerField()
+    tunnel_encapsulation = models.CharField(max_length=32, blank=True, default="")
     first_seen_at = models.DateTimeField(default=timezone.now)
     last_seen_at = models.DateTimeField(default=timezone.now, db_index=True)
 
@@ -121,6 +122,7 @@ class NetworkInterfaceSample(models.Model):
     recorded_at = models.DateTimeField(default=timezone.now, db_index=True)
     admin_status = models.CharField(max_length=32, default="unknown")
     oper_status = models.CharField(max_length=32, default="unknown")
+    mtu = models.PositiveIntegerField(null=True, blank=True)
     speed_mbps = models.PositiveIntegerField(null=True, blank=True)
     rx_octets = models.PositiveBigIntegerField(null=True, blank=True)
     tx_octets = models.PositiveBigIntegerField(null=True, blank=True)

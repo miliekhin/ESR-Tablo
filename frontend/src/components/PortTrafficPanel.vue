@@ -40,11 +40,15 @@ type ZoomWindow = { min: number; max: number }
 const props = defineProps<{
   port: NetworkPortSnapshot
   refreshToken?: number
+  kind?: 'port' | 'tunnel'
 }>()
 
 const themeStore = useThemeStore()
 const errorToasts = useErrorToasts()
-const toastKey = `port-traffic-${props.port.id}`
+const isTunnel = computed(() => props.kind === 'tunnel')
+const subjectGenitive = computed(() => (isTunnel.value ? 'туннеля' : 'порта'))
+const subjectAria = computed(() => (isTunnel.value ? 'туннеля' : 'порта'))
+const toastKey = `${isTunnel.value ? 'tunnel' : 'port'}-traffic-${props.port.id}`
 const selectedRange = ref<MetricsRange>('1h')
 const payload = ref<PortTrafficPayload | null>(null)
 const loading = ref(false)
@@ -79,7 +83,7 @@ const emptyMessage = computed(() => {
   if (hasSamples.value) {
     return {
       title: 'Пока недостаточно данных для графика',
-      detail: 'Скорость появится после следующего успешного опроса порта.',
+      detail: `Скорость появится после следующего успешного опроса ${subjectGenitive.value}.`,
     }
   }
   return {
@@ -90,11 +94,11 @@ const emptyMessage = computed(() => {
 const chartAriaLabel = computed(() => {
   const current = payload.value
   if (!current || !hasSeries.value) {
-    return `График скорости порта ${portName.value} ${rangeTitle.value}. Данных для построения графика нет.`
+    return `График скорости ${subjectGenitive.value} ${portName.value} ${rangeTitle.value}. Данных для построения графика нет.`
   }
   const summary = current.summary
   return [
-    `График скорости порта ${portName.value} ${rangeTitle.value}.`,
+    `График скорости ${subjectGenitive.value} ${portName.value} ${rangeTitle.value}.`,
     `Приём: среднее ${formatBitRate(summary.rx.avg_bps)}, максимум ${formatBitRate(summary.rx.max_bps)}.`,
     `Передача: среднее ${formatBitRate(summary.tx.avg_bps)}, максимум ${formatBitRate(summary.tx.max_bps)}.`,
     `Сэмплов: ${summary.samples}.`,
@@ -311,7 +315,9 @@ async function loadTraffic(
   errorToasts.resolve(toastKey)
   try {
     const result = await apiRequest<PortTrafficPayload>(
-      `/monitoring/ports/${props.port.id}/traffic/`,
+      isTunnel.value
+        ? `/monitoring/tunnels/${props.port.id}/traffic/`
+        : `/monitoring/ports/${props.port.id}/traffic/`,
       { query: { range: selectedRange.value }, signal: nextController.signal },
     )
     if (!mounted || seq !== requestSeq) return
@@ -329,7 +335,7 @@ async function loadTraffic(
     if (!mounted || seq !== requestSeq || nextController.signal.aborted) return
     const message = errorMessage(
       caught,
-      'Не удалось загрузить график скорости порта. Проверьте соединение и попробуйте ещё раз.',
+      `Не удалось загрузить график скорости ${subjectGenitive.value}. Проверьте соединение и попробуйте ещё раз.`,
     )
     error.value = message
     errorToasts.notify(toastKey, message)
@@ -402,9 +408,9 @@ onBeforeUnmount(() => {
 
 <template>
   <section
-    :id="`port-traffic-${port.id}`"
+    :id="`${isTunnel ? 'tunnel' : 'port'}-traffic-${port.id}`"
     class="traffic-panel"
-    :aria-label="`График скорости порта ${portName}`"
+    :aria-label="`График скорости ${subjectAria} ${portName}`"
     :aria-busy="loading"
   >
     <header class="traffic-header">
@@ -413,7 +419,7 @@ onBeforeUnmount(() => {
           <AppIcon name="activity" :size="19" />
         </span>
         <div class="traffic-heading-copy">
-          <h3>Скорость порта</h3>
+          <h3>{{ isTunnel ? 'Скорость туннеля' : 'Скорость порта' }}</h3>
           <p>
             {{ portName }}
             · {{ portDescription(port) }}
@@ -422,7 +428,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="traffic-ranges" role="group" aria-label="Период графика скорости порта">
+      <div class="traffic-ranges" role="group" :aria-label="`Период графика скорости ${subjectGenitive}`">
         <button
           v-for="option in METRICS_RANGES"
           :key="option.key"
