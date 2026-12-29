@@ -236,6 +236,39 @@ class RouterConfigCommandTests(SimpleTestCase):
         self.assertEqual(error.config_lines, session.commands)
         sleep.assert_called_once_with(5.0)
 
+    def test_delete_is_sent_in_config_mode_with_commit_and_confirm(self):
+        session = FakeCliSession()
+
+        with mock.patch("hosts.router_config.time.sleep"):
+            lines = apply_monitoring_changes_with_session(
+                session,
+                [MonitoringChange(test_id=101, enabled=False, delete=True)],
+            )
+
+        self.assertEqual(
+            session.commands,
+            ["configure", "no ip sla test 101", "exit", "commit", "confirm"],
+        )
+        self.assertEqual(lines, session.commands)
+        self.assertNotIn("ip sla test 101", session.commands)
+
+    def test_delete_error_rolls_back_from_config_mode(self):
+        session = FakeCliSession(failures={"no ip sla test 101": 1})
+
+        with self.assertRaises(RouterConfigApplyError) as caught:
+            apply_monitoring_changes_with_session(
+                session,
+                [MonitoringChange(test_id=101, enabled=False, delete=True)],
+            )
+
+        error = caught.exception
+        self.assertTrue(error.rollback_succeeded)
+        self.assertEqual(
+            session.commands,
+            ["configure", "no ip sla test 101", "exit", "rollback"],
+        )
+        self.assertEqual(error.config_lines, session.commands)
+
     def test_failed_recovery_is_reported_but_original_error_is_kept(self):
         session = FakeCliSession(failures={"commit": 1, "rollback": 1})
 
@@ -404,7 +437,9 @@ class HostGroupsTests(TestCase):
         self.assertEqual(groups[1]["hosts"], [])
         self.assertEqual(HostGroup.objects.count(), 2)
 
-    def test_save_deletes_selected_hosts_and_removes_them_from_groups(self):
+    @mock.patch("hosts.services.apply_monitoring_changes")
+    def test_save_deletes_selected_hosts_and_removes_them_from_groups(self, apply):
+        self.configure_ssh()
         self.add_scanner()
         self.add_host(101, "Rostov")
         self.add_host(102, "Omsk")
@@ -430,8 +465,16 @@ class HostGroupsTests(TestCase):
         self.assertEqual(
             [host["id"] for host in build_hosts_payload(self.now)["hosts"]], [101]
         )
+        apply.assert_called_once_with(
+            [MonitoringChange(test_id=102, enabled=False, delete=True)],
+            address="10.7.33.254",
+            username="admin",
+            password="secret",
+        )
 
-    def test_save_group_delete_without_move_dismisses_group_hosts(self):
+    @mock.patch("hosts.services.apply_monitoring_changes")
+    def test_save_group_delete_without_move_dismisses_group_hosts(self, apply):
+        self.configure_ssh()
         self.add_scanner()
         self.add_host(101, "Rostov")
         self.add_host(102, "Omsk")
@@ -456,6 +499,12 @@ class HostGroupsTests(TestCase):
         self.assertFalse(deleted.is_active)
         self.assertTrue(deleted.is_dismissed)
         self.assertIsNone(deleted.group_id)
+        apply.assert_called_once_with(
+            [MonitoringChange(test_id=102, enabled=False, delete=True)],
+            address="10.7.33.254",
+            username="admin",
+            password="secret",
+        )
 
     def test_save_rejects_invalid_deleted_hosts_before_router_changes(self):
         self.add_scanner()
@@ -920,7 +969,11 @@ class HostGroupsApiTests(ApiTestMixin, TestCase):
         self.assertEqual(response.json()["groups"][0]["hosts"][0]["id"], 101)
 
     @mock.patch("hosts.services.apply_monitoring_changes")
-    def test_admin_deletes_host_via_groups_api_without_router_changes(self, apply):
+    def test_admin_deletes_host_via_groups_api_and_removes_router_test(self, apply):
+        router = RouterSettings.objects.get(pk=1)
+        router.ssh_username = "admin"
+        router.ssh_password = "secret"
+        router.save()
         self.login(self.admin.email, PASSWORD)
 
         response = self.request(
@@ -944,7 +997,12 @@ class HostGroupsApiTests(ApiTestMixin, TestCase):
         host = IpslaHost.objects.get(test_id=101)
         self.assertFalse(host.is_active)
         self.assertTrue(host.is_dismissed)
-        apply.assert_not_called()
+        apply.assert_called_once_with(
+            [MonitoringChange(test_id=101, enabled=False, delete=True)],
+            address="10.7.33.254",
+            username="admin",
+            password="secret",
+        )
         overview = self.client.get("/api/hosts/overview/").json()
         self.assertEqual(overview["hosts"], [])
         self.assertEqual(overview["groups"][0]["hosts"], [])
@@ -1039,6 +1097,47 @@ class RouterConfigScannerTests(TestCase):
         self.assertFalse(rostov.is_active)
         self.assertEqual(rostov.removed_at, restored)
         self.assertEqual(IpslaHost.objects.filter(router_address="10.7.33.254").count(), 3)
+
+    def test_scan_adds_sources_from_running_config_and_keeps_snmp_fallback(self, scan):
+        now = datetime(2026, 12, 25, 15, 0, tzinfo=UTC)
+        router = RouterSettings.objects.get(pk=1)
+        router.ssh_username = "admin"
+        router.ssh_password = "secret"
+        router.save()
+        scan.return_value = [
+            config(101, "Monitoring Rostov availability"),
+            config(102, "Monitoring Omsk availability"),
+        ]
+
+        with mock.patch(
+            "hosts.services.read_running_config_sources",
+            return_value={
+                101: "source-ip 192.0.2.25",
+                102: "source-ip object-group MGMT_CLIENTS",
+            },
+        ) as read_sources:
+            run_config_scan(now=now)
+
+        read_sources.assert_called_once()
+        rostov = IpslaHost.objects.get(test_id=101)
+        omsk = IpslaHost.objects.get(test_id=102)
+        self.assertEqual(rostov.source_interface, "source-ip 192.0.2.25")
+        self.assertEqual(rostov.source_interface_cli, "source-ip 192.0.2.25")
+        self.assertEqual(omsk.source_interface, "source-ip object-group MGMT_CLIENTS")
+        self.assertEqual(omsk.source_interface_cli, "source-ip object-group MGMT_CLIENTS")
+
+        # Ошибка вспомогательного SSH-чтения не должна отменять SNMP-скан.
+        later = now + timedelta(minutes=5)
+        scan.return_value = [config(101, "Monitoring Rostov availability")]
+        with mock.patch(
+            "hosts.services.read_running_config_sources",
+            side_effect=RouterCliError("SSH недоступен"),
+        ):
+            self.assertIsNotNone(run_config_scan(now=later))
+        rostov.refresh_from_db()
+        self.assertEqual(rostov.source_interface_cli, "source-ip 192.0.2.25")
+        self.assertTrue(IpslaHost.objects.get(test_id=101).is_active)
+        self.assertEqual(RouterConfigScannerState.objects.get(pk=1).status, HostsCollectorStatus.OK)
 
     def test_scan_does_not_restore_host_dismissed_by_admin(self, scan):
         now = datetime(2026, 12, 25, 15, 0, tzinfo=UTC)

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 
 import { ApiError, apiRequest, errorMessage } from '../api/http'
+import { hostTypeCode, hostTypeHint } from '../utils/hostTypes'
 import { useErrorToasts } from '../utils/useErrorToasts'
 import type { HostGroup, HostRow } from '../types'
 import AppIcon from './AppIcon.vue'
@@ -168,7 +169,11 @@ const removalMessage = computed(() => {
   const target = pendingRemoval.value
   if (!target) return ''
   if (target.type === 'host') {
-    return `Хост «${target.host.name}» будет удалён из «Табло». Мониторинг хоста остановится, IP SLA-тест на роутере останется без изменений.`
+    const base = `Хост «${target.host.name}» будет удалён из мониторинга.`
+    if (target.host.method === 'ip_sla') {
+      return `${base} IP SLA-тест на роутере будет отключен.`
+    }
+    return base
   }
   const group = pendingGroup.value
   if (!group) return ''
@@ -177,7 +182,7 @@ const removalMessage = computed(() => {
   if (transferHosts.value) {
     return `Группа «${group.name || 'Без названия'}» будет удалена. Хосты (${count}) будут перенесены в выбранную группу.`
   }
-  return `Группа «${group.name || 'Без названия'}» и все её хосты (${count}) будут удалены из «Табло». IP SLA-тесты на роутере останутся без изменений.`
+  return `Вы уверены, что хотите удалить группу вместе с хостами? Группа «${group.name || 'Без названия'}» и все её хосты (${count}) будут удалены из «Табло». IP SLA-тесты на роутере будут удалены.`
 })
 
 const removalConfirmLabel = computed(() => {
@@ -732,18 +737,11 @@ async function applyChanges(): Promise<void> {
       @submit.prevent="applyChanges"
     >
       <div class="groups-editor-body">
-        <p class="groups-editor-intro">
-          Перетаскивайте группы и хосты за маркер слева, чтобы изменить порядок.
-          Чтобы перенести хост в другую группу, перетащите его на блок нужной группы
-          или выберите группу в списке.
-        </p>
-
         <div class="groups-editor-toolbar">
           <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="addGroup">
             <AppIcon name="plus" :size="16" />
             Добавить группу
           </button>
-          <span class="groups-editor-hint">Пустые группы сохраняются</span>
         </div>
 
         <TransitionGroup name="editor-group" tag="div" class="groups-editor-list">
@@ -887,7 +885,9 @@ async function applyChanges(): Promise<void> {
                     <span class="group-host-name">{{ host.name }}</span>
                     <span class="group-host-secondary">
                       <span>{{ host.ip || '—' }}</span>
-                      <span class="host-id-chip">ID {{ host.id }}</span>
+                      <span class="host-id-chip" :title="hostTypeHint(host)">
+                        {{ hostTypeCode(host) }}
+                      </span>
                     </span>
                   </div>
                   <label
@@ -967,8 +967,16 @@ async function applyChanges(): Promise<void> {
 
       <footer class="groups-editor-footer">
         <p class="groups-editor-footer-note">
-          Группы не изменяют конфигурацию роутера. Флажок мониторинга включает или
-          отключает IP SLA-тест на роутере или выполнение команд ping.
+          <span>
+            Перетаскивайте группы и хосты за маркер слева, чтобы изменить порядок.
+            Чтобы перенести хост в другую группу, перетащите его на блок нужной группы
+            или выберите группу в списке.
+          </span>
+          <span>Группы не изменяют конфигурацию роутера.</span>
+          <span>
+            Флажок мониторинга включает или отключает IP SLA-тест на роутере или
+            выполнение команд ping.
+          </span>
         </p>
         <div class="groups-editor-buttons">
           <button type="button" class="btn btn-secondary" :disabled="busy" @click="emit('close')">
@@ -1032,24 +1040,12 @@ async function applyChanges(): Promise<void> {
   padding: 18px 26px 20px;
 }
 
-.groups-editor-intro {
-  max-width: 690px;
-  color: var(--text-2);
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-
 .groups-editor-toolbar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px 14px;
-  margin-top: 16px;
-}
-
-.groups-editor-hint {
-  color: var(--text-3);
-  font-size: 11.5px;
+  margin-top: 0;
 }
 
 .groups-editor-list {
@@ -1469,6 +1465,8 @@ async function applyChanges(): Promise<void> {
 }
 
 .groups-editor-footer-note {
+  display: grid;
+  gap: 2px;
   color: var(--text-3);
   font-size: 11.5px;
   line-height: 1.4;

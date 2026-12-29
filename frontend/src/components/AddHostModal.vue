@@ -396,7 +396,7 @@ onMounted(() => {
               <AppIcon name="alert-circle" :size="14" />
               <span>{{ errors.destination }}</span>
             </p>
-            <p v-else id="host-destination-hint" class="field-hint">Альтернативный адрес IPv4 проверяемого узла.</p>
+          <p v-else id="host-destination-hint" class="field-hint">IPv4 проверяемого узла.</p>
           </div>
         </div>
 

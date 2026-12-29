@@ -34,6 +34,7 @@ from .models import (
     IpslaHost,
     RouterConfigScannerState,
 )
+from .provisioning import _display_source, read_running_config_sources
 from .router_config import (
     MonitoringChange,
     RouterConfigApplyError,
@@ -256,6 +257,20 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
         )
         return None
 
+    # SNMP не отдаёт source-ip из строки icmp-echo, поэтому для полноты
+    # описания хоста читаем источник из running-config. Это вспомогательный
+    # шаг: недоступность SSH не должна отменять уже успешное SNMP-сканирование.
+    configured_sources: dict[int, str] | None = None
+    if router is not None and router.ssh_username and router.ssh_password:
+        try:
+            configured_sources = read_running_config_sources(router)
+        except Exception as exc:  # Защита фонового процесса.
+            logger.warning(
+                "Источники IP SLA с %s не прочитаны из конфигурации (%s).",
+                address,
+                type(exc).__name__,
+            )
+
     added_count = 0
     removed_count = 0
     with transaction.atomic():
@@ -272,6 +287,14 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
             if config.test_id in seen:
                 continue
             seen.add(config.test_id)
+            source_cli = (
+                configured_sources.get(config.test_id, "")
+                if configured_sources is not None
+                else ""
+            )
+            source_display = (
+                _display_source(source_cli) if source_cli else config.source_interface
+            )
             host = by_id.get(config.test_id)
             if host is None:
                 host_position = next_position
@@ -285,7 +308,8 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
                     description=config.description,
                     destination=config.destination,
                     source_interface_index=config.source_interface_index,
-                    source_interface=config.source_interface,
+                    source_interface=source_display,
+                    source_interface_cli=source_cli,
                     is_active=True,
                     monitoring_enabled=config.enabled,
                     first_seen_at=attempted_at,
@@ -307,7 +331,9 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
             host.description = config.description
             host.destination = config.destination
             host.source_interface_index = config.source_interface_index
-            host.source_interface = config.source_interface
+            host.source_interface = source_display
+            if configured_sources is not None:
+                host.source_interface_cli = source_cli
             host.monitoring_enabled = config.enabled
             if host.group_id is None:
                 host.group = default_group
@@ -1230,7 +1256,13 @@ def save_host_groups(
         and host.monitoring_enabled != monitoring_states[test_id]
         and host.method == HostMethod.IP_SLA
     ]
-    if monitoring_changes:
+    deletion_changes = [
+        MonitoringChange(test_id=test_id, enabled=False, delete=True)
+        for test_id in sorted(deleted_ids)
+        if test_id in active_hosts and active_hosts[test_id].method == HostMethod.IP_SLA
+    ]
+    config_changes = [*monitoring_changes, *deletion_changes]
+    if config_changes:
         router = RouterSettings.objects.filter(pk=1).first()
         if (
             router is None
@@ -1246,7 +1278,7 @@ def save_host_groups(
                 rollback_succeeded=None,
             )
         apply_monitoring_changes(
-            monitoring_changes,
+            config_changes,
             address=address,
             username=router.ssh_username,
             password=router.ssh_password,

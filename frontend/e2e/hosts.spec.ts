@@ -673,7 +673,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
       'Ответ (мс)',
       'Доступность 24ч',
       'Интервал',
-      'SLA id',
+      'Тип',
       'График задержки ответов',
     ])
     const row = page.locator('.host-row[data-host-id="101"]')
@@ -685,7 +685,8 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(row.locator('.source-pill')).toHaveText('GE1/0/1')
     await expect(row.locator('.host-response')).toHaveText('46,8')
     await expect(row.locator('.host-interval')).toHaveText('30 с')
-    await expect(row.locator('.host-id')).toHaveText('101')
+    await expect(row.locator('.host-id')).toHaveText('sla 101')
+    await expect(row.locator('.host-id')).toHaveAttribute('title', 'IP SLA-тест')
     await expect(row.getByText('Доступен', { exact: true })).toHaveCount(1)
     const dotSize = await row.locator('.host-status-dot').evaluate((element) => {
       const style = getComputedStyle(element)
@@ -1179,9 +1180,20 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(dialog).toBeVisible()
     await expect(dialog.locator('.group-editor-card')).toHaveCount(1)
     await expect(dialog.locator('.group-name-input')).toHaveValue('Общая группа')
+    await expect(dialog).not.toContainText('Пустые группы сохраняются')
+    await expect(dialog.locator('.groups-editor-body')).not.toContainText('Перетаскивайте группы')
+    const footerNote = dialog.locator('.groups-editor-footer-note')
+    await expect(footerNote).toContainText('Перетаскивайте группы и хосты за маркер слева')
+    await expect(footerNote).toContainText('Группы не изменяют конфигурацию роутера.')
+    await expect(footerNote).toContainText(
+      'Флажок мониторинга включает или отключает IP SLA-тест на роутере или выполнение команд ping.',
+    )
+    expect(await footerNote.locator('span').allTextContents()).toHaveLength(3)
 
     const firstCard = dialog.locator('.group-editor-card').first()
     await expect(firstCard.locator('.group-host-name')).toHaveText(['Ростов', 'Филиал Москва'])
+    await expect(firstCard.locator('.host-id-chip')).toHaveText(['sla 101', 'sla 102'])
+    await expect(firstCard.locator('.host-id-chip').first()).toHaveAttribute('title', 'IP SLA-тест')
     await dialog
       .getByRole('button', { name: 'Перетащить хост Филиал Москва' })
       .dragTo(firstCard.locator('.group-host-item[data-host-id="101"]'))
@@ -1346,8 +1358,9 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await deleteHost.click()
     const confirm = page.getByRole('dialog', { name: 'Удалить хост «Филиал Москва»?' })
     await expect(confirm).toBeVisible()
-    await expect(confirm).toContainText('будет удалён из «Табло»')
-    await expect(confirm).toContainText('IP SLA-тест на роутере останется без изменений')
+    await expect(confirm).toContainText('будет удалён из мониторинга')
+    await expect(confirm).toContainText('IP SLA-тест на роутере будет отключен.')
+    await expect(confirm).not.toContainText('останется без изменений')
     await expect(confirm.locator('.group-removal-extra')).toHaveCount(0)
     await screenshot(page, 'host-delete-confirm')
 
@@ -1390,11 +1403,14 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await dialog.getByRole('button', { name: 'Удалить группу Резерв' }).click()
     const confirm = page.getByRole('dialog', { name: 'Удалить группу «Резерв»?' })
     await expect(confirm).toBeVisible()
+    await expect(confirm).toContainText('Вы уверены, что хотите удалить группу вместе с хостами?')
     await expect(confirm).toContainText('и все её хосты (1) будут удалены из «Табло»')
+    await expect(confirm).toContainText('IP SLA-тесты на роутере будут удалены')
     const transfer = confirm.getByRole('checkbox', { name: 'Перенести хосты в другую группу' })
     await expect(transfer).not.toBeChecked()
     await expect(confirm.getByLabel('Группа для переноса')).toHaveCount(0)
     expect(groupSaveRequests).toHaveLength(0)
+    await screenshot(page, 'hosts-group-delete-with-hosts')
 
     await confirm.getByRole('button', { name: 'Удалить группу и хосты', exact: true }).click()
     await expect(confirm).toHaveCount(0)
@@ -1429,6 +1445,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     const confirm = page.getByRole('dialog', { name: 'Удалить группу «Резерв»?' })
     await confirm.getByRole('checkbox', { name: 'Перенести хосты в другую группу' }).check()
     await expect(confirm.getByText('Хосты (1) будут перенесены в выбранную группу.')).toBeVisible()
+    await expect(confirm).not.toContainText('Вы уверены, что хотите удалить группу вместе с хостами?')
     await expect(confirm.getByLabel('Группа для переноса')).toHaveValue('group-draft-1')
     await screenshot(page, 'hosts-group-delete-transfer')
 
@@ -1564,7 +1581,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     const ghost = page.locator('.host-drag-ghost')
     await expect(ghost).toBeVisible()
     await expect(ghost).toContainText('Филиал Москва')
-    await expect(ghost).toContainText('ID 102')
+    await expect(ghost).toContainText('sla 102')
     await expect(ghost.locator('.group-host-select select')).toHaveCount(1)
     await expect(ghost.locator('.host-drag-handle .grip-dots')).toHaveCount(1)
     await expect(ghost.locator('.host-order-actions .icon-button')).toHaveCount(3)
@@ -1791,7 +1808,8 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(createdRow.locator('.host-ip')).toHaveText('10.10.10.15')
     await expect(createdRow.locator('.source-pill')).toHaveText('GigabitEthernet 1/0/1')
     await expect(createdRow.locator('.host-interval')).toHaveText('30 с')
-    await expect(createdRow.locator('.host-id')).toHaveText('1001')
+    await expect(createdRow.locator('.host-id')).toHaveText('sla 1001')
+    await expect(createdRow.locator('.host-id')).toHaveAttribute('title', 'IP SLA-тест')
     await expect(createdRow.locator('.host-status-dot')).toHaveClass(/is-unknown/)
 
     await page.getByRole('button', { name: 'Добавить хост в группу Общая группа' }).click()
@@ -1814,8 +1832,28 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(pingRow).toBeVisible()
     await expect(pingRow.locator('.source-pill')).toHaveCount(0)
     await expect(pingRow.locator('.host-interval')).toHaveText('1 мин')
-    await expect(pingRow.locator('.host-id')).toHaveText('—')
+    await expect(pingRow.locator('.host-id')).toHaveText('lc ping')
+    await expect(pingRow.locator('.host-id')).toHaveAttribute('title', 'PING с текущего сервера')
     await expect(page.locator('.toast-info').last()).toContainText('Хост «Внешний сервер» добавлен.')
+
+    await page.getByRole('button', { name: 'Изменить', exact: true }).click()
+    const editor = page.getByRole('dialog', { name: 'Редактор групп' })
+    await expect(editor.locator('.group-host-item[data-host-id="1001"] .host-id-chip')).toHaveText(
+      'sla 1001',
+    )
+    await expect(editor.locator('.group-host-item[data-host-id="1002"] .host-id-chip')).toHaveText(
+      'lc ping',
+    )
+    await expect(editor.locator('.group-host-item[data-host-id="1002"] .host-id-chip')).toHaveAttribute(
+      'title',
+      'PING с текущего сервера',
+    )
+    await editor.getByRole('button', { name: 'Удалить хост Внешний сервер' }).click()
+    const deletePing = page.getByRole('dialog', { name: 'Удалить хост «Внешний сервер»?' })
+    await expect(deletePing).toContainText('Хост «Внешний сервер» будет удалён из мониторинга.')
+    await expect(deletePing).not.toContainText('IP SLA-тест на роутере')
+    await deletePing.getByRole('button', { name: 'Отмена', exact: true }).click()
+    await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
   })
 
   test('форма добавления хоста: source-ip и object-group как источники проверки', async ({
@@ -1861,6 +1899,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     })
     await expect(page.locator('.host-row[data-host-id="1001"] .source-pill')).toHaveText(
       'source-ip 10.0.1.1',
+    )
+    await expect(page.locator('.host-row[data-host-id="1001"] .host-id')).toHaveText('rt ping')
+    await expect(page.locator('.host-row[data-host-id="1001"] .host-id')).toHaveAttribute(
+      'title',
+      'PING с роутере',
     )
 
     await page.getByRole('button', { name: 'Добавить хост в группу Общая группа' }).click()
@@ -1949,7 +1992,8 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(card).toContainText('46,8')
     await expect(card).toContainText('Доступен')
     await expect(card.locator('.availability-hour')).toHaveCount(24)
-    await expect(card.locator('.host-card-id')).toHaveText('SLA id 101')
+    await expect(card.locator('.host-card-id')).toHaveText('sla 101')
+    await expect(card.locator('.host-card-id')).toHaveAttribute('title', 'IP SLA-тест')
     const mobileDotSize = await card.locator('.host-status-dot').evaluate((element) => {
       const style = getComputedStyle(element)
       return { width: style.width, height: style.height }

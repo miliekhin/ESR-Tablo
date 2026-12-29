@@ -12,9 +12,11 @@ from .models import HostGroup, HostMethod, HostProbeSample, HostStatus, IpslaHos
 from .provisioning import (
     HostCreationError,
     create_host,
+    parse_ipsla_sources,
     parse_ping_result,
     parse_running_config,
     read_creation_options,
+    read_running_config_sources,
     run_ping_hosts_cycle,
 )
 from .router_config import RouterCliError, RouterConfigApplyError
@@ -140,6 +142,119 @@ object-group network OFFICE_NETS
             [option["value"] for option in by_key["source_ip"]["options"]],
             ["source-ip 10.0.0.1"],
         )
+
+    def test_parse_running_config_recognizes_bridge_l2tp_pptp_and_extra_source_types(self):
+        config = """
+interface Bridge 1
+ ip address 10.0.0.1 255.255.255.0
+!
+interface L2TP 1
+ ip address 10.0.1.1 255.255.255.0
+!
+interface PPTP 1
+ ip address 10.0.2.1 255.255.255.0
+!
+interface TwentyFiveGigabitEthernet 1/0/1
+ ip address 10.0.3.1 255.255.255.0
+!
+interface Port-channel 1
+ ip address 10.0.4.1 255.255.255.0
+!
+"""
+        groups, _ = parse_running_config(config)
+        by_key = {group["key"]: group for group in groups}
+        self.assertEqual(by_key["bridge"]["label"], "Bridge")
+        self.assertEqual(by_key["l2tp"]["label"], "L2TP")
+        self.assertEqual(by_key["pptp"]["label"], "PPTP")
+        values = [
+            option["value"] for group in groups for option in group["options"]
+        ]
+        self.assertIn("Bridge 1", values)
+        self.assertIn("L2TP 1", values)
+        self.assertIn("PPTP 1", values)
+        self.assertIn("TwentyFiveGigabitEthernet 1/0/1", values)
+        self.assertIn("Port-channel 1", values)
+
+    def test_parse_running_config_adds_sources_from_existing_ipsla_tests(self):
+        config = """
+ip sla test 101
+ icmp-echo 10.0.0.5 source-ip 203.0.113.7 num-packets 3
+ exit
+ip sla test 102
+ icmp-echo 10.0.0.6 source-ip object-group MGMT_CLIENTS
+ exit
+"""
+        groups, _ = parse_running_config(config)
+        by_key = {group["key"]: group for group in groups}
+        self.assertIn(
+            "source-ip 203.0.113.7",
+            [option["value"] for option in by_key["source_ip"]["options"]],
+        )
+        self.assertIn(
+            "source-ip object-group MGMT_CLIENTS",
+            [option["value"] for option in by_key["object_group"]["options"]],
+        )
+
+    def test_parse_ipsla_sources_handles_all_supported_source_types(self):
+        config = """
+ip sla test 101
+ icmp-echo 10.0.0.5 source-interface gigabitethernet 1/0/1 num-packets 3
+ exit
+ip sla test 102
+ icmp-echo 10.0.0.6 source-interface twentyfivegigabitethernet 1/0/2
+ exit
+ip sla test 103
+ icmp-echo 10.0.0.7 source-interface port-channel 1
+ exit
+ip sla test 104
+ icmp-echo 10.0.0.8 source-interface bridge 1
+ exit
+ip sla test 105
+ icmp-echo 10.0.0.9 source-interface l2tp 1
+ exit
+ip sla test 106
+ icmp-echo 10.0.0.10 source-interface pptp 1
+ exit
+ip sla test 107
+ icmp-echo 10.0.0.11 source-ip 192.0.2.10 interval 100
+ exit
+ip sla test 108
+ icmp-echo 10.0.0.12 source-ip object-group NETWORK_GROUP
+ exit
+"""
+        self.assertEqual(
+            parse_ipsla_sources(config),
+            {
+                101: "gigabitethernet 1/0/1",
+                102: "twentyfivegigabitethernet 1/0/2",
+                103: "port-channel 1",
+                104: "bridge 1",
+                105: "l2tp 1",
+                106: "pptp 1",
+                107: "source-ip 192.0.2.10",
+                108: "source-ip object-group NETWORK_GROUP",
+            },
+        )
+
+    @patch("hosts.provisioning._open_session")
+    def test_read_running_config_sources_reads_config_and_closes_session(self, open_session):
+        session = open_session.return_value
+        session.run_raw.return_value = """
+ip sla test 109
+ icmp-echo 10.0.0.14 source-ip 198.51.100.20
+ exit
+"""
+        router = RouterSettings(
+            address="192.168.10.20", ssh_username="admin", ssh_password="secret"
+        )
+
+        self.assertEqual(
+            read_running_config_sources(router),
+            {109: "source-ip 198.51.100.20"},
+        )
+        session.run.assert_called_once_with("terminal datadump", timeout=8)
+        session.run_raw.assert_called_once_with("show running-config", timeout=25)
+        session.close.assert_called_once_with()
 
     def test_parse_ping_result_supports_eltex_and_linux_output(self):
         self.assertEqual(

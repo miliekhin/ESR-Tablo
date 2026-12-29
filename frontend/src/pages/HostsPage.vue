@@ -12,6 +12,7 @@ import PageHeader from '../components/PageHeader.vue'
 import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
 import type { HostGroup, HostRow, HostStatus, HostsOverview } from '../types'
+import { hostTypeCode, hostTypeHint } from '../utils/hostTypes'
 import { formatDayTime } from '../utils/metrics'
 import { useErrorToasts } from '../utils/useErrorToasts'
 
@@ -774,7 +775,7 @@ onBeforeUnmount(() => {
                         <th scope="col" class="col-response">Ответ (мс)</th>
                         <th scope="col" class="col-availability">Доступность 24ч</th>
                         <th scope="col" class="col-interval">Интервал</th>
-                        <th scope="col" class="col-id">SLA id</th>
+                        <th scope="col" class="col-id">Тип</th>
                         <th scope="col" class="col-expand">
                           <span class="sr-only">График задержки ответов</span>
                         </th>
@@ -817,7 +818,9 @@ onBeforeUnmount(() => {
                             <HostAvailability24h :buckets="host.availability_24h" />
                           </td>
                           <td class="host-interval">{{ formatInterval(host.interval_seconds) }}</td>
-                          <td class="host-id">{{ host.sla_id ?? '—' }}</td>
+                          <td class="host-id" :title="hostTypeHint(host)">
+                            {{ hostTypeCode(host) }}
+                          </td>
                           <td class="host-expand-cell">
                             <button
                               v-if="host.status !== 'disabled'"
@@ -881,7 +884,9 @@ onBeforeUnmount(() => {
                           <span class="sr-only">{{ statusLabel(host.status) }}</span>
                         </div>
                         <div class="host-card-tools">
-                          <span class="host-card-id">SLA id {{ host.sla_id ?? '—' }}</span>
+                          <span class="host-card-id" :title="hostTypeHint(host)">
+                            {{ hostTypeCode(host) }}
+                          </span>
                           <button
                             v-if="host.status !== 'disabled'"
                             type="button"

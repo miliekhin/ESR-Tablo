@@ -61,6 +61,7 @@ class RouterConfigApplyError(Exception):
 class MonitoringChange:
     test_id: int
     enabled: bool
+    delete: bool = False
 
 
 def normalize_terminal(text: str) -> str:
@@ -261,6 +262,11 @@ def apply_monitoring_changes_with_session(
         send("configure")
         mode = "config"
         for change in changes:
+            if change.delete:
+                # Удаление теста выполняется прямо из режима глобальной
+                # конфигурации — в сам тест заходить не нужно.
+                send(f"no ip sla test {change.test_id}")
+                continue
             send(f"ip sla test {change.test_id}")
             mode = "test"
             send("enable" if change.enabled else "no enable")
@@ -315,7 +321,7 @@ def apply_monitoring_changes(
     username: str,
     password: str,
 ) -> list[str]:
-    """Открывает SSH-сессию к ESR и применяет изменения состояния IP SLA."""
+    """Открывает SSH-сессию к ESR и применяет изменения IP SLA."""
 
     if not changes:
         return []

@@ -47,6 +47,8 @@ _SOURCE_GROUP_LABELS = {
     "hundredgigabitethernet": "100GigabitEthernet",
     "port-channel": "Port-channel",
     "bridge": "Bridge",
+    "l2tp": "L2TP",
+    "pptp": "PPTP",
     "tunnel": "Туннели",
 }
 _SOURCE_PREFIXES = {
@@ -57,8 +59,35 @@ _SOURCE_PREFIXES = {
     "fortygigabitethernet": "40GigabitEthernet",
     "hundredgigabitethernet": "100GigabitEthernet",
     "port-channel": "Port-channel",
+    "bridge": "Bridge",
+    "l2tp": "L2TP",
+    "pptp": "PPTP",
     "tunnel": "",
 }
+
+# Слова, которые могут идти в строке icmp-echo после источника и не относятся
+# к имени интерфейса. Нужны, чтобы корректно разбирать составные имена вроде
+# «gigabitethernet 1/0/1» или «tunnel gre 1».
+_ICMP_ECHO_OPTION_WORDS = frozenset(
+    {
+        "num-packets",
+        "interval",
+        "timeout",
+        "frequency",
+        "history",
+        "tos",
+        "data-source",
+        "source-ip",
+        "source-interface",
+        "packet-size",
+        "packet-interval",
+        "vrf",
+        "operation",
+        "life",
+        "start-time",
+        "tag",
+    }
+)
 
 
 class HostCreationError(ValueError):
@@ -194,6 +223,25 @@ def parse_running_config(text: str) -> tuple[list[dict], int]:
             current["shutdown"] = True
     finish_current()
 
+    # Источники из уже настроенных IP SLA-тестов тоже должны быть доступны
+    # в списке при создании нового хоста — даже если адрес не назначен
+    # интерфейсу или группа объектов не описана отдельным блоком.
+    for source in parse_ipsla_sources(text).values():
+        if source.startswith("source-ip object-group "):
+            group_name = source[len("source-ip object-group ") :].strip()
+            if group_name and group_name.casefold() not in seen_object_groups:
+                seen_object_groups.add(group_name.casefold())
+                object_groups.append(group_name)
+        elif source.startswith("source-ip "):
+            address = source[len("source-ip ") :].strip()
+            try:
+                address = str(ipaddress.IPv4Address(address))
+            except ValueError:
+                continue
+            if address not in seen_source_ips:
+                seen_source_ips.add(address)
+                source_ips.append(address)
+
     grouped: OrderedDict[str, list[dict]] = OrderedDict()
     for name, kind in sources:
         if kind == "tunnel":
@@ -251,10 +299,84 @@ def parse_running_config(text: str) -> tuple[list[dict], int]:
     return groups, next_sla_id
 
 
+def _extract_ipsla_source(echo_line: str) -> str:
+    """Возвращает CLI-источник из строки icmp-echo в том же формате, что и UI."""
+
+    match = re.match(r"^icmp-echo\s+\S+(?:\s+(.*))?$", echo_line, re.IGNORECASE)
+    if match is None:
+        return ""
+    tokens = (match.group(1) or "").split()
+    index = 0
+    while index < len(tokens):
+        word = tokens[index].casefold()
+        if word == "source-ip" and index + 1 < len(tokens):
+            if (
+                tokens[index + 1].casefold() == "object-group"
+                and index + 2 < len(tokens)
+            ):
+                return f"source-ip object-group {tokens[index + 2]}"
+            return f"source-ip {tokens[index + 1]}"
+        if word == "source-interface" and index + 1 < len(tokens):
+            parts: list[str] = []
+            cursor = index + 1
+            while (
+                cursor < len(tokens)
+                and tokens[cursor].casefold() not in _ICMP_ECHO_OPTION_WORDS
+            ):
+                parts.append(tokens[cursor])
+                cursor += 1
+            return " ".join(parts)
+        index += 1
+    return ""
+
+
+def parse_ipsla_sources(text: str) -> dict[int, str]:
+    """Извлекает источники IP SLA тестов из ``show running-config``.
+
+    Для каждого теста возвращается исходная CLI-форма источника:
+    ``source-ip <ip>``, ``source-ip object-group <name>`` либо имя
+    интерфейса/туннеля (например, ``gigabitethernet 1/0/1``).
+    """
+
+    sources: dict[int, str] = {}
+    current_test: int | None = None
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").splitlines():
+        if not raw_line.strip():
+            continue
+        if not raw_line[0].isspace():
+            stripped = raw_line.strip()
+            test_match = re.match(
+                r"^ip\s+sla\s+test\s+(\d+)\b", stripped, re.IGNORECASE
+            )
+            current_test = int(test_match.group(1)) if test_match else None
+            continue
+        if current_test is None:
+            continue
+        line = raw_line.strip()
+        if not re.match(r"^icmp-echo\b", line, re.IGNORECASE):
+            continue
+        source = _extract_ipsla_source(line)
+        if source:
+            sources[current_test] = source
+    return sources
+
+
 def _load_options(session: RouterCliSession) -> tuple[list[dict], int]:
     session.run("terminal datadump", timeout=8)
     config_text = session.run_raw("show running-config", timeout=25)
     return parse_running_config(config_text)
+
+
+def read_running_config_sources(router: RouterSettings) -> dict[int, str]:
+    """Читает source-ip/source-interface IP SLA тестов из конфигурации роутера."""
+
+    session = _open_session(router)
+    try:
+        session.run("terminal datadump", timeout=8)
+        config_text = session.run_raw("show running-config", timeout=25)
+    finally:
+        session.close()
+    return parse_ipsla_sources(config_text)
 
 
 def _open_session(router: RouterSettings) -> RouterCliSession:
