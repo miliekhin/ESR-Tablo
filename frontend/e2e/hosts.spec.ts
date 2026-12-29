@@ -832,6 +832,14 @@ test.describe('Хосты — доступность по IP SLA', () => {
     const bars = row.locator('.availability-hour')
     const scaleButtons = picker.getByRole('button')
     const availabilityHeader = page.locator('.hosts-table th.col-availability')
+    const barWidths: number[][] = []
+    const measureBarWidths = async () => {
+      const widths = await bars.evaluateAll((elements) =>
+        elements.map((element) => element.getBoundingClientRect().width),
+      )
+      barWidths.push(widths)
+      return widths
+    }
 
     await expect(picker).toBeVisible()
     await expect(picker.locator('.availability-scale-label')).toHaveText(
@@ -859,6 +867,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
       /^Каждый индикатор — 5 минут за последние 2 часа\./,
     )
     await expect(bars.nth(16)).toHaveAttribute('title', /недоступен/)
+    await measureBarWidths()
     expect(
       await row.locator('.availability-bars').evaluate(
         (element) => element.scrollWidth - element.clientWidth,
@@ -881,6 +890,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
       'title',
       /^Каждый индикатор — 10 минут за последние 4 часа\./,
     )
+    await measureBarWidths()
 
     await scaleButtons.nth(2).click()
     await expect(availabilityHeader).toHaveText('Доступность 30м')
@@ -896,6 +906,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
       'title',
       /^Каждый индикатор — 30 минут за последние 12 часов\./,
     )
+    await measureBarWidths()
 
     await scaleButtons.nth(3).click()
     await expect(availabilityHeader).toHaveText('Доступность 1ч')
@@ -911,6 +922,16 @@ test.describe('Хосты — доступность по IP SLA', () => {
       'title',
       /^Каждый индикатор — 1 час за последние 24 часа\./,
     )
+    await measureBarWidths()
+
+    const referenceWidths = barWidths[3]
+    for (const widths of barWidths) {
+      expect(widths).toHaveLength(24)
+      expect(Math.max(...widths) - Math.min(...widths)).toBeLessThan(0.05)
+      widths.forEach((width, index) => {
+        expect(Math.abs(width - referenceWidths[index])).toBeLessThan(0.05)
+      })
+    }
 
     const beforeRefresh = requestCount
     await refreshHosts(page)
@@ -2244,6 +2265,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(card).toContainText('46,8')
     await expect(card).toContainText('Доступен')
     await expect(card.locator('.availability-hour')).toHaveCount(24)
+    const mobileBarWidths = await card.locator('.availability-hour').evaluateAll((elements) =>
+      elements.map((element) => element.getBoundingClientRect().width),
+    )
+    expect(mobileBarWidths).toHaveLength(24)
+    expect(Math.max(...mobileBarWidths) - Math.min(...mobileBarWidths)).toBeLessThan(0.05)
     await expect(card.locator('.host-card-id')).toHaveText('sla 101')
     await expect(card.locator('.host-card-id')).toHaveAttribute('title', 'IP SLA-тест')
     const mobileDotSize = await card.locator('.host-status-dot').evaluate((element) => {

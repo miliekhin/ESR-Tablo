@@ -47,7 +47,6 @@ function bucketTitle(bucket: HostAvailabilityBucket): string {
 <template>
   <div
     class="availability-bars"
-    :class="`is-scale-${scale}`"
     role="img"
     :aria-label="summary"
   >
@@ -64,7 +63,8 @@ function bucketTitle(bucket: HostAvailabilityBucket): string {
 
 <style scoped>
 .availability-bars {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
   align-items: stretch;
   gap: 3px;
   width: 100%;
@@ -76,8 +76,8 @@ function bucketTitle(bucket: HostAvailabilityBucket): string {
 }
 
 .availability-hour {
-  flex: 1 1 0;
-  min-width: 3px;
+  width: 100%;
+  min-width: 0;
   max-width: 10px;
   border-radius: 3px;
   transform-origin: center bottom;
@@ -89,32 +89,6 @@ function bucketTitle(bucket: HostAvailabilityBucket): string {
 .availability-hour:hover {
   opacity: 0.78;
   transform: scaleY(1.12);
-}
-
-.availability-bars.is-scale-5m {
-  gap: 0;
-  padding: 2px;
-}
-
-.availability-bars.is-scale-10m {
-  gap: 1px;
-  padding: 2px;
-}
-
-.availability-bars.is-scale-5m .availability-hour,
-.availability-bars.is-scale-10m .availability-hour {
-  min-width: 0;
-  border-radius: 1px;
-}
-
-.availability-bars.is-scale-30m {
-  gap: 2px;
-  padding: 2px;
-}
-
-.availability-bars.is-scale-30m .availability-hour {
-  min-width: 1px;
-  border-radius: 2px;
 }
 
 .availability-hour.is-up {
