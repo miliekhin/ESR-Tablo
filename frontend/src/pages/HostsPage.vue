@@ -1079,7 +1079,7 @@ onBeforeUnmount(() => {
                       <div class="host-card-availability">
                         <div class="host-card-availability-head">
                           <span>Доступность {{ availabilityScaleOption.label }}</span>
-                          <span>последние 24 часа</span>
+                          <span>последние {{ availabilityScaleOption.windowLabel }}</span>
                         </div>
                         <HostAvailability24h
                           :buckets="host.availability_24h"

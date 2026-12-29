@@ -52,7 +52,7 @@ from .router_config import (
     apply_monitoring_changes_with_session,
 )
 from .services import (
-    AVAILABILITY_HOURS,
+    AVAILABILITY_BUCKET_COUNT,
     AVAILABILITY_SCALE_OPTIONS,
     DEFAULT_GROUP_DESCRIPTION,
     HostGroupsValidationError,
@@ -2023,7 +2023,7 @@ class HostsPayloadTests(TestCase):
             self.add_sample(datetime(2026, 12, 24, 12, 0, tzinfo=UTC), status=HostStatus.UP),
         ]
         buckets = build_availability_24h(samples, now, "1h")
-        self.assertEqual(len(buckets), AVAILABILITY_HOURS)
+        self.assertEqual(len(buckets), AVAILABILITY_BUCKET_COUNT)
         self.assertEqual(buckets[0]["at"], "2026-12-24T13:00:00Z")
         self.assertEqual(buckets[23]["at"], "2026-12-25T12:00:00Z")
         # При равенстве голосов выбор консервативный — недоступен.
@@ -2085,7 +2085,7 @@ class HostsPayloadTests(TestCase):
         self.assertEqual(host["ip"], "31.47.144.196")
         self.assertEqual(host["source"], "GE1/0/1")
         self.assertEqual(host["response_ms"], 47.89)
-        self.assertEqual(len(host["availability_24h"]), 288)
+        self.assertEqual(len(host["availability_24h"]), 24)
         self.assertEqual(host["availability_24h"][-1]["state"], "up")
         self.assertEqual(host["availability_24h"][-1]["at"], "2026-12-25T10:20:00Z")
         self.assertEqual(payload["availability_scale"], "5m")
@@ -2118,24 +2118,28 @@ class HostsPayloadTests(TestCase):
         self.assertIsNone(host["response_ms"])
         self.assertEqual(host["availability_24h"][-1]["state"], "down")
 
-    def test_availability_supports_all_scales_with_same_24_hour_window(self):
+    def test_availability_always_has_24_indicators_for_each_scale(self):
         now = datetime(2026, 12, 25, 12, 33, 30, tzinfo=UTC)
         sample = self.add_sample(now - timedelta(minutes=1), status=HostStatus.UP)
-        expected = {"5m": (288, 300), "10m": (144, 600), "30m": (48, 1800), "1h": (24, 3600)}
+        expected = {"5m": 300, "10m": 600, "30m": 1800, "1h": 3600}
         self.assertEqual(list(AVAILABILITY_SCALE_OPTIONS), list(expected))
 
-        for scale, (count, step) in expected.items():
+        for scale, step in expected.items():
             with self.subTest(scale=scale):
                 buckets = build_availability_24h([sample], now, scale)
-                self.assertEqual(len(buckets), count)
-                self.assertEqual(len({bucket["at"] for bucket in buckets}), count)
+                self.assertEqual(len(buckets), AVAILABILITY_BUCKET_COUNT)
+                self.assertEqual(
+                    len({bucket["at"] for bucket in buckets}),
+                    AVAILABILITY_BUCKET_COUNT,
+                )
                 self.assertEqual(buckets[-1]["state"], "up")
                 self.assertEqual(buckets[-1]["successful_checks"], 1)
                 self.assertEqual(
                     buckets[0]["at"],
                     iso_utc(
                         datetime.fromtimestamp(
-                            int(now.timestamp() // step) * step - (count - 1) * step,
+                            int(now.timestamp() // step) * step
+                            - (AVAILABILITY_BUCKET_COUNT - 1) * step,
                             tz=UTC,
                         )
                     ),
@@ -2284,7 +2288,7 @@ class HostsApiTests(ApiTestMixin, TestCase):
 
     def test_overview_availability_scale_query_and_validation(self):
         self.login(self.viewer.email, PASSWORD)
-        expected_counts = {"5m": 288, "10m": 144, "30m": 48, "1h": 24}
+        expected_counts = {"5m": 24, "10m": 24, "30m": 24, "1h": 24}
 
         for scale, count in expected_counts.items():
             with self.subTest(scale=scale):

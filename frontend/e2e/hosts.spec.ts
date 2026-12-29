@@ -107,13 +107,11 @@ function buckets(
   scale: AvailabilityScale = '5m',
 ) {
   const stepMs = AVAILABILITY_SCALE_SECONDS[scale] * 1000
-  const count = Math.round(86_400_000 / stepMs)
+  const count = 24
   const end = Math.floor(Date.now() / stepMs) * stepMs
   const start = end - (count - 1) * stepMs
-  const perHour = count / 24
   return Array.from({ length: count }, (_, index) => {
-    const hourlyIndex = Math.floor(index / perHour)
-    const state = pattern[hourlyIndex] ?? 'unknown'
+    const state = pattern[index] ?? 'unknown'
     return {
       at: iso(start + index * stepMs),
       state,
@@ -125,16 +123,13 @@ function buckets(
 
 function rescaleBuckets(base: ReturnType<typeof buckets>, scale: AvailabilityScale) {
   if (scale === '5m') return base
-  const count = Math.round(86_400_000 / (AVAILABILITY_SCALE_SECONDS[scale] * 1000))
-  const factor = base.length / count
-  const end = Math.floor(Date.now() / (AVAILABILITY_SCALE_SECONDS[scale] * 1000))
-    * AVAILABILITY_SCALE_SECONDS[scale] * 1000
-  const start = end - (count - 1) * AVAILABILITY_SCALE_SECONDS[scale] * 1000
-  return Array.from({ length: count }, (_, index) => {
-    const source = base[Math.min(base.length - 1, Math.floor(index * factor))]
+  const stepMs = AVAILABILITY_SCALE_SECONDS[scale] * 1000
+  const end = Math.floor(Date.now() / stepMs) * stepMs
+  const start = end - (base.length - 1) * stepMs
+  return base.map((source, index) => {
     return {
       ...source,
-      at: iso(start + index * AVAILABILITY_SCALE_SECONDS[scale] * 1000),
+      at: iso(start + index * stepMs),
     }
   })
 }
@@ -733,18 +728,18 @@ test.describe('Хосты — доступность по IP SLA', () => {
     expect(dotSize).toEqual({ width: '13px', height: '13px' })
 
     const bars = row.locator('.availability-hour')
-    await expect(bars).toHaveCount(288)
-    await expect(row.locator('.availability-hour.is-up')).toHaveCount(96)
-    await expect(row.locator('.availability-hour.is-down')).toHaveCount(12)
-    await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(180)
+    await expect(bars).toHaveCount(24)
+    await expect(row.locator('.availability-hour.is-up')).toHaveCount(8)
+    await expect(row.locator('.availability-hour.is-down')).toHaveCount(1)
+    await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(15)
     await expect(row.locator('.availability-bars')).toHaveAttribute(
       'aria-label',
-      'Доступность за 24 часа, масштаб 5 минут: доступно — 96, недоступно — 12, без данных — 180',
+      'Доступность за 2 часа, масштаб 5 минут: доступно — 8, недоступно — 1, без данных — 15',
     )
-    await expect(bars.nth(192)).toHaveAttribute('title', /недоступен/)
-    await expect(bars.nth(192)).toHaveAttribute(
+    await expect(bars.nth(16)).toHaveAttribute('title', /недоступен/)
+    await expect(bars.nth(16)).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 5 минут за последние 24 часа\./,
+      /^Каждый индикатор — 5 минут за последние 2 часа\./,
     )
     await expect(page.locator('.hosts-legend')).toHaveCount(0)
     await expect(page.locator('.hosts-card').first()).not.toContainText('Каждый индикатор')
@@ -851,19 +846,19 @@ test.describe('Хосты — доступность по IP SLA', () => {
     expect(pickerBox!.y).toBeGreaterThanOrEqual(noteBox!.y + noteBox!.height)
 
     await expect(availabilityHeader).toHaveText('Доступность 5м')
-    await expect(bars).toHaveCount(288)
-    await expect(row.locator('.availability-hour.is-up')).toHaveCount(96)
-    await expect(row.locator('.availability-hour.is-down')).toHaveCount(12)
-    await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(180)
+    await expect(bars).toHaveCount(24)
+    await expect(row.locator('.availability-hour.is-up')).toHaveCount(8)
+    await expect(row.locator('.availability-hour.is-down')).toHaveCount(1)
+    await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(15)
     await expect(row.locator('.availability-bars')).toHaveAttribute(
       'aria-label',
-      'Доступность за 24 часа, масштаб 5 минут: доступно — 96, недоступно — 12, без данных — 180',
+      'Доступность за 2 часа, масштаб 5 минут: доступно — 8, недоступно — 1, без данных — 15',
     )
-    await expect(bars.nth(192)).toHaveAttribute(
+    await expect(bars.nth(16)).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 5 минут за последние 24 часа\./,
+      /^Каждый индикатор — 5 минут за последние 2 часа\./,
     )
-    await expect(bars.nth(192)).toHaveAttribute('title', /недоступен/)
+    await expect(bars.nth(16)).toHaveAttribute('title', /недоступен/)
     expect(
       await row.locator('.availability-bars').evaluate(
         (element) => element.scrollWidth - element.clientWidth,
@@ -874,32 +869,32 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(availabilityHeader).toHaveText('Доступность 10м')
     await expect(scaleButtons.nth(1)).toHaveAttribute('aria-pressed', 'true')
     await expect(scaleButtons.nth(0)).toHaveAttribute('aria-pressed', 'false')
-    await expect(bars).toHaveCount(144)
-    await expect(row.locator('.availability-hour.is-up')).toHaveCount(48)
-    await expect(row.locator('.availability-hour.is-down')).toHaveCount(6)
-    await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(90)
+    await expect(bars).toHaveCount(24)
+    await expect(row.locator('.availability-hour.is-up')).toHaveCount(8)
+    await expect(row.locator('.availability-hour.is-down')).toHaveCount(1)
+    await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(15)
     await expect(row.locator('.availability-bars')).toHaveAttribute(
       'aria-label',
-      'Доступность за 24 часа, масштаб 10 минут: доступно — 48, недоступно — 6, без данных — 90',
+      'Доступность за 4 часа, масштаб 10 минут: доступно — 8, недоступно — 1, без данных — 15',
     )
-    await expect(bars.nth(96)).toHaveAttribute(
+    await expect(bars.nth(16)).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 10 минут за последние 24 часа\./,
+      /^Каждый индикатор — 10 минут за последние 4 часа\./,
     )
 
     await scaleButtons.nth(2).click()
     await expect(availabilityHeader).toHaveText('Доступность 30м')
-    await expect(bars).toHaveCount(48)
-    await expect(row.locator('.availability-hour.is-up')).toHaveCount(16)
-    await expect(row.locator('.availability-hour.is-down')).toHaveCount(2)
-    await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(30)
+    await expect(bars).toHaveCount(24)
+    await expect(row.locator('.availability-hour.is-up')).toHaveCount(8)
+    await expect(row.locator('.availability-hour.is-down')).toHaveCount(1)
+    await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(15)
     await expect(row.locator('.availability-bars')).toHaveAttribute(
       'aria-label',
-      'Доступность за 24 часа, масштаб 30 минут: доступно — 16, недоступно — 2, без данных — 30',
+      'Доступность за 12 часов, масштаб 30 минут: доступно — 8, недоступно — 1, без данных — 15',
     )
-    await expect(bars.nth(32)).toHaveAttribute(
+    await expect(bars.nth(16)).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 30 минут за последние 24 часа\./,
+      /^Каждый индикатор — 30 минут за последние 12 часов\./,
     )
 
     await scaleButtons.nth(3).click()
@@ -1033,7 +1028,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(down.locator('.host-name')).toHaveText('Филиал Москва')
     await expect(down.locator('.host-status-dot')).toHaveClass(/is-down/)
     await expect(down.locator('.host-response')).toHaveText('—')
-    await expect(down.locator('.availability-hour.is-down')).toHaveCount(48)
+    await expect(down.locator('.availability-hour.is-down')).toHaveCount(4)
     await expect(down.getByText('Недоступен', { exact: true })).toHaveCount(1)
 
     mode = 'stale'
@@ -1063,7 +1058,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(disabled.locator('.host-identity')).toHaveAttribute('title', 'Мониторинг отключен')
     await expect(disabled.getByText('Мониторинг отключен', { exact: true })).toHaveCount(1)
     await expect(disabled.locator('.host-response')).toHaveText('—')
-    await expect(disabled.locator('.availability-hour.is-up')).toHaveCount(24)
+    await expect(disabled.locator('.availability-hour.is-up')).toHaveCount(2)
     await screenshot(page, 'hosts-disabled-monitoring')
 
     await disabled.click()
@@ -1276,11 +1271,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     const bar = cards.nth(0).locator('.availability-hour').first()
     await expect(bar).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 5 минут за последние 24 часа\./,
+      /^Каждый индикатор — 5 минут за последние 2 часа\./,
     )
     await expect(cards.nth(1).locator('.availability-hour').first()).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 5 минут за последние 24 часа\./,
+      /^Каждый индикатор — 5 минут за последние 2 часа\./,
     )
 
     const officeToggle = cards.nth(0).locator('.group-toggle-button')
@@ -1838,7 +1833,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     const disabledRow = page.locator('.host-row[data-host-id="102"]')
     await expect(disabledRow).toHaveAttribute('data-host-status', 'disabled')
     await expect(disabledRow).toContainText('Мониторинг отключен')
-    await expect(disabledRow.locator('.availability-hour')).toHaveCount(288)
+    await expect(disabledRow.locator('.availability-hour')).toHaveCount(24)
     await expect(disabledRow.locator('.expand-button[aria-expanded]')).toHaveCount(0)
     await expect(disabledRow).not.toHaveClass(/is-expanded/)
     await expect(page.locator('#host-latency-102')).toHaveCount(0)
@@ -2248,7 +2243,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(card).toContainText('GE1/0/1')
     await expect(card).toContainText('46,8')
     await expect(card).toContainText('Доступен')
-    await expect(card.locator('.availability-hour')).toHaveCount(288)
+    await expect(card.locator('.availability-hour')).toHaveCount(24)
     await expect(card.locator('.host-card-id')).toHaveText('sla 101')
     await expect(card.locator('.host-card-id')).toHaveAttribute('title', 'IP SLA-тест')
     const mobileDotSize = await card.locator('.host-status-dot').evaluate((element) => {

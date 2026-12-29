@@ -63,9 +63,9 @@ MAX_HOST_GROUP_NAME_LENGTH = 100
 MAX_HOST_GROUP_DESCRIPTION_LENGTH = 255
 MAX_HOST_GROUPS_COUNT = 50
 UNAVAILABLE_COLLECTOR_REASONS = frozenset({"timeout", "unreachable"})
-AVAILABILITY_HOURS = 24
-# Ключ масштаба индикации → длительность одной ячейки доступности в секундах.
-# Окно всегда составляет 24 часа, поэтому число ячеек равно 86400 / step.
+AVAILABILITY_BUCKET_COUNT = 24
+# Ключ масштаба индикации → длительность одного индикатора доступности в секундах.
+# В столбце всегда 24 индикатора; глубина окна равна 24 × длительность индикатора.
 AVAILABILITY_SCALE_OPTIONS: dict[str, int] = {
     "5m": 5 * 60,
     "10m": 10 * 60,
@@ -605,13 +605,12 @@ def _utc(value: datetime) -> datetime:
 def _availability_window(
     now_utc: datetime, scale: str = DEFAULT_AVAILABILITY_SCALE
 ) -> tuple[int, int, int]:
-    """Возвращает (начало окна, число ячеек, шаг ячейки) для 24-часового окна."""
+    """Возвращает (начало окна, число ячеек, шаг ячейки) для окна из 24 индикаторов."""
 
     if scale not in AVAILABILITY_SCALE_OPTIONS:
         raise ValueError(f"Неизвестный масштаб доступности: {scale}")
     step_seconds = AVAILABILITY_SCALE_OPTIONS[scale]
-    window_seconds = AVAILABILITY_HOURS * 60 * 60
-    bucket_count = window_seconds // step_seconds
+    bucket_count = AVAILABILITY_BUCKET_COUNT
     end_ts = math.floor(now_utc.timestamp() / step_seconds) * step_seconds
     start_ts = end_ts - (bucket_count - 1) * step_seconds
     return start_ts, bucket_count, step_seconds
@@ -622,10 +621,10 @@ def build_availability_24h(
     now: datetime | None = None,
     scale: str = DEFAULT_AVAILABILITY_SCALE,
 ) -> list[dict]:
-    """Состояния за 24 часа: по большинству проверок внутри выбранного масштаба.
+    """Состояния за окно из 24 индикаторов по большинству проверок внутри масштаба.
 
-    Масштаб задаёт длительность одной ячейки: 5 минут (288 ячеек), 10 минут
-    (144), 30 минут (48) или 1 час (24). Ячейка считается доступной, только
+    Масштаб задаёт длительность одного индикатора: 5 минут (окно 2 часа),
+    10 минут (4 часа), 30 минут (12 часов) или 1 час (24 часа). Ячейка считается доступной, только
     когда успешных проверок больше, чем неуспешных. При равенстве голосов
     она считается недоступной; при отсутствии проверок — «нет данных».
     """
