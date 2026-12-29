@@ -16,10 +16,17 @@ export const HOST_AVAILABILITY_SCALE_OPTIONS: readonly HostAvailabilityScaleOpti
 ]
 
 export const DEFAULT_HOST_AVAILABILITY_SCALE: HostAvailabilityScale = '5m'
+export const HOST_AVAILABILITY_BUCKET_COUNT = 24
 
 export function getHostAvailabilityScaleOption(value: HostAvailabilityScale): HostAvailabilityScaleOption {
   return (
     HOST_AVAILABILITY_SCALE_OPTIONS.find((option) => option.value === value) ??
     HOST_AVAILABILITY_SCALE_OPTIONS[0]
   )
+}
+
+export function getHostAvailabilityWindowShortLabel(scale: HostAvailabilityScale): string {
+  const option = getHostAvailabilityScaleOption(scale)
+  const windowHours = (option.stepSeconds * HOST_AVAILABILITY_BUCKET_COUNT) / 3600
+  return `${Number.isInteger(windowHours) ? windowHours : windowHours.toFixed(1)}ч`
 }

@@ -721,7 +721,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
       'IP',
       'Источник',
       'Ответ (мс)',
-      'Доступность 5м',
+      'Доступность 2ч',
       'Интервал',
       'Тип',
       'График задержки ответов',
@@ -870,7 +870,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     expect(pickerBox).not.toBeNull()
     expect(pickerBox!.y).toBeGreaterThanOrEqual(noteBox!.y + noteBox!.height)
 
-    await expect(availabilityHeader).toHaveText('Доступность 5м')
+    await expect(availabilityHeader).toHaveText('Доступность 2ч')
     await expect(bars).toHaveCount(24)
     await expect(row.locator('.availability-hour.is-up')).toHaveCount(8)
     await expect(row.locator('.availability-hour.is-down')).toHaveCount(1)
@@ -892,7 +892,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     ).toBeLessThanOrEqual(1)
 
     await scaleButtons.nth(1).click()
-    await expect(availabilityHeader).toHaveText('Доступность 10м')
+    await expect(availabilityHeader).toHaveText('Доступность 4ч')
     await expect(scaleButtons.nth(1)).toHaveAttribute('aria-pressed', 'true')
     await expect(scaleButtons.nth(0)).toHaveAttribute('aria-pressed', 'false')
     await expect(bars).toHaveCount(24)
@@ -910,7 +910,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await measureBarWidths()
 
     await scaleButtons.nth(2).click()
-    await expect(availabilityHeader).toHaveText('Доступность 30м')
+    await expect(availabilityHeader).toHaveText('Доступность 12ч')
     await expect(bars).toHaveCount(24)
     await expect(row.locator('.availability-hour.is-up')).toHaveCount(8)
     await expect(row.locator('.availability-hour.is-down')).toHaveCount(1)
@@ -926,7 +926,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await measureBarWidths()
 
     await scaleButtons.nth(3).click()
-    await expect(availabilityHeader).toHaveText('Доступность 1ч')
+    await expect(availabilityHeader).toHaveText('Доступность 24ч')
     await expect(bars).toHaveCount(24)
     await expect(row.locator('.availability-hour.is-up')).toHaveCount(8)
     await expect(row.locator('.availability-hour.is-down')).toHaveCount(1)
@@ -953,14 +953,14 @@ test.describe('Хосты — доступность по IP SLA', () => {
     const beforeRefresh = requestCount
     await refreshHosts(page)
     await expect.poll(() => requestCount).toBeGreaterThan(beforeRefresh)
-    await expect(availabilityHeader).toHaveText('Доступность 1ч')
+    await expect(availabilityHeader).toHaveText('Доступность 24ч')
     await expect(scaleButtons.nth(3)).toHaveAttribute('aria-pressed', 'true')
     await expect(bars).toHaveCount(24)
 
     mode = 'http-error'
     await scaleButtons.nth(1).click()
     await expect(page.locator('.hosts-inline-error')).toBeVisible()
-    await expect(availabilityHeader).toHaveText('Доступность 1ч')
+    await expect(availabilityHeader).toHaveText('Доступность 24ч')
     await expect(scaleButtons.nth(3)).toHaveAttribute('aria-pressed', 'true')
     await expect(bars).toHaveCount(24)
   })
@@ -2326,6 +2326,9 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(card).toContainText('GE1/0/1')
     await expect(card).toContainText('46,8')
     await expect(card).toContainText('Доступен')
+    const mobileAvailabilityHead = card.locator('.host-card-availability-head')
+    await expect(mobileAvailabilityHead).toContainText('Доступность 2ч')
+    await expect(mobileAvailabilityHead).toContainText('последние 2 часа')
     await expect(card.locator('.availability-hour')).toHaveCount(24)
     const mobileBarWidths = await card.locator('.availability-hour').evaluateAll((elements) =>
       elements.map((element) => element.getBoundingClientRect().width),
@@ -2346,6 +2349,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     let overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(0)
     await screenshot(page, 'hosts-mobile')
+
+    const mobilePicker = page.getByRole('group', { name: /Масштаб индикации доступности/ })
+    await mobilePicker.getByRole('button', { name: /^10м:/ }).click()
+    await expect(mobileAvailabilityHead).toContainText('Доступность 4ч')
+    await expect(mobileAvailabilityHead).toContainText('последние 4 часа')
 
     const panel = page.locator('#host-latency-101')
     await card.getByRole('heading', { name: 'Ростов' }).click()

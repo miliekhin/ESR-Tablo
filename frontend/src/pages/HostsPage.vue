@@ -22,6 +22,7 @@ import {
   DEFAULT_HOST_AVAILABILITY_SCALE,
   HOST_AVAILABILITY_SCALE_OPTIONS,
   getHostAvailabilityScaleOption,
+  getHostAvailabilityWindowShortLabel,
 } from '../utils/availability'
 import { hostTypeCode, hostTypeHint } from '../utils/hostTypes'
 import { formatDayTime } from '../utils/metrics'
@@ -48,6 +49,9 @@ const collapsedGroupIds = ref<number[]>([])
 const availabilityScale = ref<HostAvailabilityScale>(DEFAULT_HOST_AVAILABILITY_SCALE)
 const availabilityScaleOption = computed(() =>
   getHostAvailabilityScaleOption(availabilityScale.value),
+)
+const availabilityWindowShortLabel = computed(() =>
+  getHostAvailabilityWindowShortLabel(availabilityScale.value),
 )
 
 let mounted = false
@@ -890,7 +894,7 @@ onBeforeUnmount(() => {
                         <th scope="col">IP</th>
                         <th scope="col">Источник</th>
                         <th scope="col" class="col-response">Ответ (мс)</th>
-                        <th scope="col" class="col-availability">Доступность {{ availabilityScaleOption.label }}</th>
+                        <th scope="col" class="col-availability">Доступность {{ availabilityWindowShortLabel }}</th>
                         <th scope="col" class="col-interval">Интервал</th>
                         <th scope="col" class="col-id">Тип</th>
                         <th scope="col" class="col-expand">
@@ -1078,7 +1082,7 @@ onBeforeUnmount(() => {
 
                       <div class="host-card-availability">
                         <div class="host-card-availability-head">
-                          <span>Доступность {{ availabilityScaleOption.label }}</span>
+                          <span>Доступность {{ availabilityWindowShortLabel }}</span>
                           <span>последние {{ availabilityScaleOption.windowLabel }}</span>
                         </div>
                         <HostAvailability24h
