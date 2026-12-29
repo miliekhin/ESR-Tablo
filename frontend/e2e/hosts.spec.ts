@@ -704,7 +704,7 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(15)
     await expect(row.locator('.availability-bars')).toHaveAttribute(
       'aria-label',
-      'Доступность за 24 часа: 8 ч без сбоев, 1 ч со сбоями, 15 ч без данных',
+      'Доступность за 24 часа: 8 ч доступно, 1 ч недоступно, 15 ч без данных',
     )
     await expect(bars.nth(16)).toHaveAttribute('title', /недоступен/)
     await expect(bars.nth(16)).toHaveAttribute(

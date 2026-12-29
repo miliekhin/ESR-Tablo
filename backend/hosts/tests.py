@@ -1998,13 +1998,19 @@ class HostsPayloadTests(TestCase):
             response_ms=response if status == HostStatus.UP else None,
         )
 
-    def test_availability_has_24_hour_buckets_and_down_wins_in_mixed_hour(self):
+    def test_availability_uses_majority_of_checks_per_hour(self):
         now = datetime(2026, 12, 25, 12, 30, tzinfo=UTC)
         # 12:00 текущего дня — последний (23-й) бакет; окно начинается в 13:00 вчера.
         samples = [
             self.add_sample(datetime(2026, 12, 25, 12, 10, tzinfo=UTC), status=HostStatus.UP),
             self.add_sample(datetime(2026, 12, 25, 12, 20, tzinfo=UTC), status=HostStatus.DOWN),
             self.add_sample(datetime(2026, 12, 25, 11, 50, tzinfo=UTC), status=HostStatus.UP),
+            self.add_sample(datetime(2026, 12, 25, 10, 5, tzinfo=UTC), status=HostStatus.UP),
+            self.add_sample(datetime(2026, 12, 25, 10, 15, tzinfo=UTC), status=HostStatus.UP),
+            self.add_sample(datetime(2026, 12, 25, 10, 25, tzinfo=UTC), status=HostStatus.DOWN),
+            self.add_sample(datetime(2026, 12, 25, 8, 5, tzinfo=UTC), status=HostStatus.DOWN),
+            self.add_sample(datetime(2026, 12, 25, 8, 15, tzinfo=UTC), status=HostStatus.DOWN),
+            self.add_sample(datetime(2026, 12, 25, 8, 25, tzinfo=UTC), status=HostStatus.UP),
             self.add_sample(datetime(2026, 12, 25, 9, 5, tzinfo=UTC), status=HostStatus.DOWN),
             self.add_sample(datetime(2026, 12, 24, 12, 0, tzinfo=UTC), status=HostStatus.UP),
         ]
@@ -2012,11 +2018,19 @@ class HostsPayloadTests(TestCase):
         self.assertEqual(len(buckets), AVAILABILITY_HOURS)
         self.assertEqual(buckets[0]["at"], "2026-12-24T13:00:00Z")
         self.assertEqual(buckets[23]["at"], "2026-12-25T12:00:00Z")
+        # При равенстве голосов выбор консервативный — недоступен.
         self.assertEqual(buckets[23]["state"], "down")
         self.assertEqual(buckets[23]["successful_checks"], 1)
         self.assertEqual(buckets[23]["failed_checks"], 1)
         self.assertEqual(buckets[22]["state"], "up")
+        # Два успешных опроса против одного сбоя — час остаётся доступным.
+        self.assertEqual(buckets[21]["state"], "up")
+        self.assertEqual(buckets[21]["successful_checks"], 2)
+        self.assertEqual(buckets[21]["failed_checks"], 1)
         self.assertEqual(buckets[20]["state"], "down")
+        self.assertEqual(buckets[19]["state"], "down")
+        self.assertEqual(buckets[19]["successful_checks"], 1)
+        self.assertEqual(buckets[19]["failed_checks"], 2)
         self.assertEqual(buckets[0]["state"], "unknown")
         self.assertEqual(buckets[0]["successful_checks"], 0)
 

@@ -536,7 +536,13 @@ def _utc(value: datetime) -> datetime:
 def build_availability_24h(
     samples: list[HostProbeSample], now: datetime | None = None
 ) -> list[dict]:
-    """24 часовых флага: 0 — без сбоев, 1 — были сбои, unknown — нет данных."""
+    """24 состояния: по большинству проверок в часе.
+
+    Час считается доступным, только когда успешных проверок больше, чем
+    неуспешных. При равенстве и при отсутствии успешных проверок час
+    считается недоступным, чтобы одиночный сбой в пустом часе не выглядел
+    как благополучный.
+    """
 
     now_utc = _utc(now or timezone.now())
     end_hour = now_utc.replace(minute=0, second=0, microsecond=0)
@@ -558,10 +564,10 @@ def build_availability_24h(
 
     result: list[dict] = []
     for index in range(AVAILABILITY_HOURS):
-        if failures[index]:
-            state = HostStatus.DOWN
-        elif successes[index]:
+        if successes[index] > failures[index]:
             state = HostStatus.UP
+        elif failures[index] > 0:
+            state = HostStatus.DOWN
         else:
             state = HostStatus.UNKNOWN
         result.append(

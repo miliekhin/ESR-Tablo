@@ -25,8 +25,8 @@ const summary = computed(() => {
   const down = props.buckets.filter((bucket) => bucket.state === 'down').length
   const unknown = props.buckets.length - up - down
   const parts: string[] = []
-  if (up) parts.push(`${up} ч без сбоев`)
-  if (down) parts.push(`${down} ч со сбоями`)
+  if (up) parts.push(`${up} ч доступно`)
+  if (down) parts.push(`${down} ч недоступно`)
   if (unknown) parts.push(`${unknown} ч без данных`)
   return `Доступность за 24 часа: ${parts.join(', ')}`
 })
