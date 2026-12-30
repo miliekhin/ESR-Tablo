@@ -11,13 +11,23 @@ import type {
   RoutesOverview,
   RoutesScannerInfo,
   StaticRouteRow,
-  StaticRouteType,
 } from '../types'
 import { formatDayTime } from '../utils/metrics'
 import { useErrorToasts } from '../utils/useErrorToasts'
 
 type LoadingKind = 'initial' | 'refresh' | 'poll' | 'sync'
 type Tone = 'ok' | 'warning' | 'error' | 'neutral'
+type RouteSortKey =
+  | 'destination'
+  | 'code'
+  | 'protocol'
+  | 'gateway'
+  | 'interface'
+  | 'admin'
+  | 'metrics'
+  | 'updated'
+  | 'fib'
+type SortDirection = 'asc' | 'desc'
 
 const POLL_INTERVAL_MS = 30_000
 
@@ -42,45 +52,151 @@ const showRefreshing = computed(
 const routes = computed(() => data.value?.routes ?? [])
 const hasAutoSync = computed(() => data.value?.scanner?.auto_sync_enabled ?? false)
 
-const typeLabels: Record<StaticRouteType, string> = {
-  gateway: 'Шлюз',
-  interface: 'Интерфейс',
-  tunnel: 'Туннель',
-  blackhole: 'Blackhole',
-  unreachable: 'Unreachable',
-  prohibit: 'Prohibit',
-  load_balance: 'Балансировка',
+const sortKey = ref<RouteSortKey | null>(null)
+const sortDirection = ref<SortDirection>('asc')
+
+const columns: ReadonlyArray<{ key: RouteSortKey; label: string }> = [
+  { key: 'destination', label: 'Маршрут' },
+  { key: 'code', label: 'Код' },
+  { key: 'protocol', label: 'Протокол' },
+  { key: 'gateway', label: 'Шлюз' },
+  { key: 'interface', label: 'Интерфейс' },
+  { key: 'admin', label: 'AD' },
+  { key: 'metrics', label: 'Метрика' },
+  { key: 'updated', label: 'Обновлён' },
+  { key: 'fib', label: 'FIB' },
+]
+
+const codeDescriptions: Record<string, string> = {
+  C: 'Connected — непосредственно подключённая сеть',
+  S: 'Static — статический маршрут',
+  R: 'RIP derived — маршрут из RIP',
+  O: 'OSPF derived — маршрут OSPF',
+  'O IA': 'OSPF inter area — межобластной маршрут OSPF',
+  'O E1': 'OSPF external type 1 — внешний маршрут OSPF',
+  'O E2': 'OSPF external type 2 — внешний маршрут OSPF',
+  B: 'BGP derived — маршрут из BGP',
+  D: 'DHCP derived — маршрут из DHCP',
+  K: 'Kernel route — маршрут ядра',
+  V: 'VRRP route — маршрут VRRP',
+  i: 'IS-IS — маршрут IS-IS',
+  L1: 'IS-IS level-1',
+  L2: 'IS-IS level-2',
+  ia: 'IS-IS inter area',
+  H: 'NHRP — маршрут NHRP',
 }
 
-function typeLabel(type: StaticRouteType): string {
-  return typeLabels[type] ?? type
+function routeCode(route: StaticRouteRow): string {
+  return route.route_code || '—'
 }
 
-function gatewayLabel(route: StaticRouteRow): string {
-  if (route.route_type === 'gateway') return route.gateway || '—'
-  if (route.route_type === 'load_balance') return `правило ${route.gateway}`
-  return '—'
+function codeDescription(route: StaticRouteRow): string {
+  return codeDescriptions[route.route_code] ?? 'Код маршрута из show ip route all'
 }
 
-function interfaceLabel(route: StaticRouteRow): string {
-  if (route.route_type === 'interface') {
-    if (!route.interface) return '—'
-    const card = route.flags.find((flag) => /^\d+(?:\/\d+)+$/.test(flag))
-    return card ? `${route.interface} ${card}` : route.interface
+function protocolLabel(route: StaticRouteRow): string {
+  return route.protocol || '—'
+}
+
+function metricsLabel(route: StaticRouteRow): string {
+  return route.metrics?.length ? route.metrics.join(' / ') : '—'
+}
+
+function sourceDetails(route: StaticRouteRow): string {
+  const parts: string[] = []
+  if (route.origin_from) parts.push(`from ${route.origin_from}`)
+  if (route.origin_peer) parts.push(`(${route.origin_peer})`)
+  return parts.join(' ')
+}
+
+function updatedLabel(route: StaticRouteRow): string {
+  return route.origin_updated || '—'
+}
+
+function destinationParts(value: string): [number, bigint, number] {
+  const slash = value.lastIndexOf('/')
+  if (slash < 0) return [99, 0n, 0]
+  const address = value.slice(0, slash)
+  const prefix = Number(value.slice(slash + 1))
+  if (address.includes(':')) {
+    let number = 0n
+    for (const part of address.split(':')) {
+      number = (number << 16n) + BigInt(parseInt(part || '0', 16) || 0)
+    }
+    return [6, number, prefix]
   }
-  if (route.route_type === 'tunnel') return `туннель ${route.tunnel || '—'}`
-  return '—'
+  const octets = address.split('.').map((part) => Number(part))
+  if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part))) return [99, 0n, 0]
+  const number = octets.reduce((total, octet) => (total << 8n) + BigInt(octet || 0), 0n)
+  return [4, number, prefix]
 }
 
-function extraFlags(route: StaticRouteRow): string[] {
-  return route.flags.filter((flag) => {
-    if (route.route_type === 'interface' && /^\d+(?:\/\d+)+$/.test(flag)) return false
-    return true
-  })
+function textCompare(a: string, b: string): number {
+  return a.localeCompare(b, 'ru', { numeric: true, sensitivity: 'base' })
 }
 
-function hasDetails(route: StaticRouteRow): boolean {
-  return Boolean(route.name || route.track_id !== null || route.vrf || extraFlags(route).length)
+function optionalNumberCompare(a: number | null, b: number | null): number {
+  if (a === null && b === null) return 0
+  if (a === null) return 1
+  if (b === null) return -1
+  return a - b
+}
+
+function compareRoutes(a: StaticRouteRow, b: StaticRouteRow, key: RouteSortKey): number {
+  switch (key) {
+    case 'destination': {
+      const left = destinationParts(a.destination)
+      const right = destinationParts(b.destination)
+      if (left[0] !== right[0]) return left[0] - right[0]
+      if (left[1] !== right[1]) return left[1] < right[1] ? -1 : 1
+      return left[2] - right[2]
+    }
+    case 'code':
+      return textCompare(codeDescription(a), codeDescription(b)) || textCompare(routeCode(a), routeCode(b))
+    case 'protocol':
+      return textCompare(protocolLabel(a), protocolLabel(b))
+    case 'gateway':
+      return textCompare(a.gateway || '', b.gateway || '')
+    case 'interface':
+      return textCompare(a.interface || '', b.interface || '')
+    case 'admin':
+      return optionalNumberCompare(a.admin_distance, b.admin_distance)
+    case 'metrics': {
+      const first = a.metrics?.[0] ?? null
+      const second = b.metrics?.[0] ?? null
+      return optionalNumberCompare(first, second) || optionalNumberCompare(a.admin_distance, b.admin_distance)
+    }
+    case 'updated':
+      return textCompare(updatedLabel(a), updatedLabel(b))
+    case 'fib':
+      return Number(a.fib) - Number(b.fib)
+  }
+}
+
+const sortedRoutes = computed<StaticRouteRow[]>(() => {
+  const key = sortKey.value
+  if (!key) return routes.value
+  const factor = sortDirection.value === 'asc' ? 1 : -1
+  return [...routes.value].sort((a, b) => compareRoutes(a, b, key) * factor)
+})
+
+function ariaSort(key: RouteSortKey): 'ascending' | 'descending' | 'none' {
+  if (sortKey.value !== key) return 'none'
+  return sortDirection.value === 'asc' ? 'ascending' : 'descending'
+}
+
+function toggleSort(key: RouteSortKey): void {
+  if (sortKey.value === key) {
+    sortDirection.value = sortDirection.value === 'asc' ? 'desc' : 'asc'
+    return
+  }
+  sortKey.value = key
+  sortDirection.value = 'asc'
+}
+
+function sortIndicator(key: RouteSortKey): string {
+  if (sortKey.value !== key) return ''
+  return sortDirection.value === 'asc' ? '↑' : '↓'
 }
 
 function formatInterval(seconds: number): string {
@@ -117,7 +233,7 @@ const overview = computed<{ tone: Tone; icon: string; title: string; detail: str
       tone: 'neutral',
       icon: 'router',
       title: 'Адрес роутера не задан',
-      detail: 'Укажите адрес ESR-3250 в настройках роутера, чтобы читать статические маршруты.',
+      detail: 'Укажите адрес ESR-3250 в настройках роутера, чтобы читать таблицу маршрутов.',
     }
   }
 
@@ -168,7 +284,7 @@ const overview = computed<{ tone: Tone; icon: string; title: string; detail: str
     icon: 'activity',
     title: 'Маршруты ещё не загружены',
     detail: scanner.auto_sync_enabled
-      ? 'Данные появятся после ближайшей автоматической синхронизации конфигурации роутера.'
+      ? 'Данные появятся после ближайшей автоматической синхронизации таблицы маршрутов роутера.'
       : 'Автосинхронизация отключена. Запустите синхронизацию вручную.',
   }
 })
@@ -222,9 +338,9 @@ const emptyState = computed<{
     return {
       tone: 'neutral',
       icon: 'route',
-      title: 'Статических маршрутов нет',
+      title: 'Маршрутов нет',
       detail:
-        'В текущей конфигурации роутера не найдено статических маршрутов IPv4 или IPv6.',
+        'В текущей таблице маршрутизации роутера не найдено активных маршрутов IPv4 или IPv6.',
       action: '',
       actionLabel: '',
     }
@@ -344,7 +460,7 @@ function reportSyncResult(payload: RoutesOverview): void {
     if (payload.total > 0) {
       toast.success(`Маршруты синхронизированы. Найдено маршрутов: ${payload.total}.`)
     } else {
-      toast.info('Синхронизация завершена. Статических маршрутов на роутере нет.')
+      toast.info('Синхронизация завершена. Маршрутов на роутере нет.')
     }
     return
   }
@@ -429,7 +545,7 @@ onBeforeUnmount(() => {
     <PageHeader
       kicker="Маршрутизация"
       title="Маршруты"
-      description="Статические маршруты из конфигурации Eltex ESR-3250, полученные по SSH."
+      description="Маршруты из таблицы маршрутизации Eltex ESR-3250, полученной по SSH."
     >
       <template #actions>
         <button
@@ -501,7 +617,7 @@ onBeforeUnmount(() => {
         <div v-if="data.router_address" class="summary-controls">
           <span class="summary-chip">
             <AppIcon name="route" :size="15" />
-            Маршрутов: {{ data.total }}
+            Показано: {{ sortedRoutes.length }} из {{ data.total }}
           </span>
           <span class="summary-chip">
             <AppIcon name="refresh" :size="15" />
@@ -555,7 +671,7 @@ onBeforeUnmount(() => {
             </span>
             <div>
               <h2 id="routes-table-title">Таблица маршрутов</h2>
-              <p>Статические IPv4- и IPv6-маршруты из текущего снимка конфигурации.</p>
+              <p>IPv4- и IPv6-маршруты из таблицы <span class="mono">show ip route all</span>.</p>
             </div>
           </div>
           <p v-if="data.scanner.last_success_at" class="routes-meta">
@@ -563,95 +679,118 @@ onBeforeUnmount(() => {
           </p>
         </header>
 
-        <div class="routes-table-wrap" tabindex="0" aria-label="Таблица статических маршрутов">
+        <div class="routes-table-wrap" tabindex="0" aria-label="Таблица маршрутов">
           <table class="routes-table">
             <thead>
               <tr>
-                <th scope="col">Маршрут</th>
-                <th scope="col">Тип</th>
-                <th scope="col">Шлюз</th>
-                <th scope="col">Интерфейс / туннель</th>
-                <th scope="col">Метрика</th>
-                <th scope="col">Дополнительно</th>
-                <th scope="col">VRF</th>
+                <th
+                  v-for="column in columns"
+                  :key="column.key"
+                  scope="col"
+                  :aria-sort="ariaSort(column.key)"
+                  :class="`route-col-${column.key}`"
+                >
+                  <button
+                    type="button"
+                    class="sort-button"
+                    :class="{ 'is-active': sortKey === column.key }"
+                    :title="`Сортировать по столбцу «${column.label}»`"
+                    :aria-label="`Сортировать по столбцу «${column.label}»`"
+                    @click="toggleSort(column.key)"
+                  >
+                    <span>{{ column.label }}</span>
+                    <span class="sort-arrow" aria-hidden="true">{{ sortIndicator(column.key) || '↕' }}</span>
+                  </button>
+                </th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="route in routes" :key="route.id">
+              <tr v-for="route in sortedRoutes" :key="route.id">
                 <td class="route-destination-cell">
                   <span class="route-destination">
                     <span class="family-tag">{{ route.address_family === 'ipv6' ? 'IPv6' : 'IPv4' }}</span>
                     <span class="mono route-destination-value">{{ route.destination }}</span>
                   </span>
                   <code class="route-raw" :title="route.raw">{{ route.raw }}</code>
+                  <span v-if="route.vrf" class="extra-chip route-vrf">VRF {{ route.vrf }}</span>
                 </td>
                 <td>
-                  <span class="route-type" :class="`is-${route.route_type}`">
-                    {{ typeLabel(route.route_type) }}
+                  <span class="route-type route-code" :title="codeDescription(route)">
+                    {{ routeCode(route) }}
                   </span>
                 </td>
-                <td class="mono">{{ gatewayLabel(route) }}</td>
-                <td>{{ interfaceLabel(route) }}</td>
-                <td class="mono">{{ route.metric ?? '—' }}</td>
                 <td>
-                  <div v-if="hasDetails(route)" class="route-extra">
-                    <span v-if="route.name" class="extra-chip">имя: {{ route.name }}</span>
-                    <span v-if="route.track_id !== null" class="extra-chip">track {{ route.track_id }}</span>
-                    <span v-for="flag in extraFlags(route)" :key="flag" class="extra-chip">
-                      {{ flag }}
-                    </span>
-                  </div>
-                  <span v-else class="muted">—</span>
+                  <span class="route-protocol">{{ protocolLabel(route) }}</span>
+                  <span v-if="sourceDetails(route)" class="route-origin mono">{{ sourceDetails(route) }}</span>
                 </td>
-                <td>{{ route.vrf || '—' }}</td>
+                <td class="mono">{{ route.gateway || '—' }}</td>
+                <td class="route-interface">{{ route.interface || '—' }}</td>
+                <td class="mono">{{ route.admin_distance ?? '—' }}</td>
+                <td class="mono">{{ metricsLabel(route) }}</td>
+                <td class="mono route-updated">{{ updatedLabel(route) }}</td>
+                <td>
+                  <span
+                    class="fib-mark"
+                    :class="{ 'is-on': route.fib }"
+                    :title="route.fib ? 'Маршрут установлен в FIB' : 'Маршрут не установлен в FIB'"
+                  >
+                    {{ route.fib ? '★' : '—' }}
+                  </span>
+                </td>
               </tr>
             </tbody>
           </table>
         </div>
 
         <div class="routes-mobile-list">
-          <article v-for="route in routes" :key="`mobile-${route.id}`" class="route-mobile-card">
+          <article v-for="route in sortedRoutes" :key="`mobile-${route.id}`" class="route-mobile-card">
             <header class="route-mobile-head">
               <div class="route-mobile-destination">
                 <span class="family-tag">{{ route.address_family === 'ipv6' ? 'IPv6' : 'IPv4' }}</span>
                 <strong class="mono">{{ route.destination }}</strong>
               </div>
-              <span class="route-type" :class="`is-${route.route_type}`">
-                {{ typeLabel(route.route_type) }}
+              <span class="route-type route-code" :title="codeDescription(route)">
+                {{ routeCode(route) }}
               </span>
             </header>
 
             <dl class="route-mobile-grid">
               <div>
-                <dt>Шлюз</dt>
-                <dd class="mono">{{ gatewayLabel(route) }}</dd>
+                <dt>Протокол</dt>
+                <dd>
+                  {{ protocolLabel(route) }}
+                  <span v-if="sourceDetails(route)" class="route-origin mono">{{ sourceDetails(route) }}</span>
+                </dd>
               </div>
               <div>
-                <dt>Интерфейс / туннель</dt>
-                <dd>{{ interfaceLabel(route) }}</dd>
+                <dt>FIB</dt>
+                <dd>{{ route.fib ? '★ Да' : 'Нет' }}</dd>
+              </div>
+              <div>
+                <dt>Шлюз</dt>
+                <dd class="mono">{{ route.gateway || '—' }}</dd>
+              </div>
+              <div>
+                <dt>Интерфейс</dt>
+                <dd>{{ route.interface || '—' }}</dd>
+              </div>
+              <div>
+                <dt>AD</dt>
+                <dd class="mono">{{ route.admin_distance ?? '—' }}</dd>
               </div>
               <div>
                 <dt>Метрика</dt>
-                <dd class="mono">{{ route.metric ?? '—' }}</dd>
+                <dd class="mono">{{ metricsLabel(route) }}</dd>
+              </div>
+              <div>
+                <dt>Обновлён</dt>
+                <dd class="mono">{{ updatedLabel(route) }}</dd>
               </div>
               <div v-if="route.vrf">
                 <dt>VRF</dt>
                 <dd>{{ route.vrf }}</dd>
               </div>
-              <div v-if="route.name">
-                <dt>Имя</dt>
-                <dd>{{ route.name }}</dd>
-              </div>
-              <div v-if="route.track_id !== null">
-                <dt>Track</dt>
-                <dd class="mono">{{ route.track_id }}</dd>
-              </div>
             </dl>
-            <div v-if="extraFlags(route).length" class="route-extra">
-              <span v-for="flag in extraFlags(route)" :key="flag" class="extra-chip">
-                {{ flag }}
-              </span>
-            </div>
             <code class="route-raw">{{ route.raw }}</code>
           </article>
         </div>
@@ -900,12 +1039,12 @@ onBeforeUnmount(() => {
 
 .routes-table {
   width: 100%;
-  min-width: 900px;
+  min-width: 1110px;
   border-collapse: collapse;
 }
 
 .routes-table th {
-  padding: 12px 16px;
+  padding: 0;
   border-bottom: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text-3);
@@ -917,8 +1056,75 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+.sort-button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 12px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-transform: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sort-button:hover {
+  color: var(--text);
+}
+
+.sort-button:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.sort-button.is-active {
+  color: var(--accent-text);
+}
+
+.sort-arrow {
+  display: inline-block;
+  min-width: 9px;
+  color: var(--text-3);
+  font-size: 11px;
+  letter-spacing: 0;
+  line-height: 1;
+  opacity: 0.55;
+}
+
+.sort-button.is-active .sort-arrow {
+  color: var(--accent-text);
+  opacity: 1;
+}
+
+.route-col-code {
+  width: 74px;
+}
+
+.route-col-admin {
+  width: 56px;
+}
+
+.route-col-metrics {
+  width: 88px;
+}
+
+.route-col-updated {
+  width: 100px;
+}
+
+.route-col-fib {
+  width: 58px;
+}
+
 .routes-table td {
-  padding: 14px 16px;
+  padding: 12px 10px;
   border-bottom: 1px solid var(--border-soft);
   color: var(--text-2);
   font-size: 12.5px;
@@ -935,7 +1141,7 @@ onBeforeUnmount(() => {
 }
 
 .route-destination-cell {
-  min-width: 245px;
+  min-width: 230px;
 }
 
 .route-destination {
@@ -997,25 +1203,52 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.route-type.is-blackhole,
-.route-type.is-unreachable,
-.route-type.is-prohibit {
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
-  color: var(--danger);
+.route-code {
+  cursor: help;
+  font-family: var(--font-mono);
 }
 
-.route-type.is-load_balance {
-  border-color: var(--warning-border);
+.route-protocol {
+  display: block;
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.route-origin {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.route-updated {
+  color: var(--text-3) !important;
+  font-size: 11.5px !important;
+  white-space: nowrap;
+}
+
+.fib-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--text-3);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.fib-mark.is-on {
   background: var(--warning-soft);
   color: var(--warning);
 }
 
-.route-extra {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
+.route-vrf {
+  margin-top: 5px;
 }
 
 .extra-chip {

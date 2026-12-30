@@ -12,7 +12,124 @@ from hosts.services import run_config_scan
 
 from .config_parser import parse_static_routes
 from .models import RoutesScanStatus, StaticRoute, StaticRoutesScannerState
-from .services import build_routes_payload, sync_static_routes_from_config
+from .route_table_parser import parse_route_table
+from .services import (
+    build_routes_payload,
+    sync_routes_from_table,
+    sync_static_routes_from_config,
+)
+
+
+ROUTE_TABLE_SAMPLE = "\n".join(
+    (
+        "IP routing table",
+        "Codes: C - connected, S - static, O - OSPF, H - NHRP",
+        "S     * 0.0.0.0/0          [1/0]             via 92.242.126.129 on gi1/0/1     [static 2026-12-26]",
+        "O E2  * 172.18.1.0/30      [150/1000/10000]  via 10.1.0.6 on gre 1             [ospf120 2026-12-23 from 1.1.1.1]  (1.1.1.1)",
+        "H     * 10.255.255.13/32   [20/0]            dev gre 2                         [nhrp 2026-12-22]",
+        "C     * 91.201.177.88/30   [0/0]             dev gi1/0/3.4                     [direct 2026-12-21]",
+        "S       10.7.33.0/24       [1/0]             dev l2tp_0_0                      [static 07:45:35]",
+        "S     * 10.7.28.112/28     [1/0]             via 10.255.255.18 on gre 2        [static 2026-12-26]",
+        "S     * 2001:db8:10::/48   [1/0]             via 2001:db8::1 on gi1/0/1       [static 2026-12-26]",
+        "",
+    )
+)
+
+
+class RouteTableParserTests(SimpleTestCase):
+    def test_parses_route_codes_metrics_fib_path_and_origin(self):
+        routes = parse_route_table(ROUTE_TABLE_SAMPLE)
+
+        self.assertEqual(len(routes), 7)
+        default = routes[0]
+        self.assertEqual(default.destination, "0.0.0.0/0")
+        self.assertEqual(default.route_code, "S")
+        self.assertTrue(default.fib)
+        self.assertEqual(default.admin_distance, 1)
+        self.assertEqual(default.metrics, (0,))
+        self.assertEqual(default.gateway, "92.242.126.129")
+        self.assertEqual(default.interface, "gi1/0/1")
+        self.assertEqual(default.protocol, "static")
+        self.assertEqual(default.origin_updated, "2026-12-26")
+        self.assertEqual(default.origin_from, "")
+        self.assertEqual(default.origin_peer, "")
+
+        ospf = routes[1]
+        self.assertEqual(ospf.route_code, "O E2")
+        self.assertEqual(ospf.admin_distance, 150)
+        self.assertEqual(ospf.metrics, (1000, 10000))
+        self.assertEqual(ospf.protocol, "ospf120")
+        self.assertEqual(ospf.origin_from, "1.1.1.1")
+        self.assertEqual(ospf.origin_peer, "1.1.1.1")
+
+        self.assertEqual(routes[2].route_code, "H")
+        self.assertEqual(routes[2].interface, "gre 2")
+        self.assertEqual(routes[2].gateway, "")
+        self.assertEqual(routes[3].route_code, "C")
+        self.assertEqual(routes[3].protocol, "direct")
+
+        local = routes[4]
+        self.assertFalse(local.fib)
+        self.assertEqual(local.interface, "l2tp_0_0")
+        self.assertEqual(local.origin_updated, "07:45:35")
+
+    def test_ipv6_prefix_and_origin_time_do_not_change_fingerprint(self):
+        v6 = parse_route_table(ROUTE_TABLE_SAMPLE)[-1]
+        self.assertEqual(v6.address_family, "ipv6")
+        self.assertEqual(v6.destination, "2001:db8:10::/48")
+        self.assertEqual(v6.gateway, "2001:db8::1")
+
+        first = parse_route_table(
+            "S * 10.7.33.0/24 [1/0] dev l2tp_0_0 [static 07:45:35]"
+        )[0]
+        second = parse_route_table(
+            "S * 10.7.33.0/24 [1/0] dev l2tp_0_0 [static 08:10:01]"
+        )[0]
+        self.assertEqual(first.fingerprint, second.fingerprint)
+        self.assertNotEqual(first.fingerprint, parse_route_table(
+            "S * 10.7.33.0/24 [1/0] dev l2tp_1 [static 07:45:35]"
+        )[0].fingerprint)
+
+    def test_skips_legend_and_invalid_lines(self):
+        text = "\n".join(
+            (
+                "Codes: C - connected, S - static",
+                "Gateway of last resort is 10.7.17.17 to network 0.0.0.0",
+                "no route here",
+                "S * 10.7.0.0/24",
+                "S * not-an-address/24 [1/0] via 10.7.17.17 on gi1/0/1 [static 2026-12-26]",
+            )
+        )
+        self.assertEqual(parse_route_table(text), [])
+
+
+class RouteTableSyncTests(TestCase):
+    def test_sync_uses_route_table_fields_and_deactivates_removed_rows(self):
+        now = datetime(2026, 12, 30, 8, 0, tzinfo=UTC)
+        state = sync_routes_from_table(
+            address="10.7.33.254",
+            route_table_text=ROUTE_TABLE_SAMPLE,
+            attempted_at=now,
+        )
+        self.assertEqual(state.status, RoutesScanStatus.OK)
+        self.assertEqual(state.routes_found, 7)
+        self.assertEqual(state.added_count, 7)
+        ospf = StaticRoute.objects.get(destination="172.18.1.0/30")
+        self.assertEqual(ospf.route_code, "O E2")
+        self.assertEqual(ospf.metrics, [1000, 10000])
+        self.assertEqual(ospf.origin_peer, "1.1.1.1")
+
+        state = sync_routes_from_table(
+            address="10.7.33.254",
+            route_table_text=(
+                "S * 0.0.0.0/0 [1/0] via 92.242.126.129 on gi1/0/1 [static 2026-12-26]\n"
+                "C * 91.201.177.88/30 [0/0] dev gi1/0/3.4 [direct 2026-12-21]"
+            ),
+            attempted_at=now + timedelta(minutes=5),
+        )
+        self.assertEqual(state.routes_found, 2)
+        self.assertEqual(state.removed_count, 5)
+        self.assertFalse(StaticRoute.objects.get(destination="172.18.1.0/30").is_active)
 
 
 class StaticRoutesParserTests(SimpleTestCase):
@@ -371,45 +488,73 @@ class ConfigScannerRoutesIntegrationTests(TestCase):
 
     def test_one_ssh_read_syncs_routes_and_hosts(self, scan):
         scan.return_value = []
-        with mock.patch(
-            "hosts.services.read_running_config_text", return_value=self.running_config
-        ) as read_config:
+        with (
+            mock.patch(
+                "hosts.services.read_route_table_text",
+                return_value=ROUTE_TABLE_SAMPLE,
+            ) as read_routes,
+            mock.patch(
+                "hosts.services.read_running_config_text",
+                return_value=self.running_config,
+            ) as read_config,
+        ):
             result = run_config_scan(now=self.now)
         self.assertEqual(result, [])
+        read_routes.assert_called_once()
         read_config.assert_called_once()
-        self.assertEqual(StaticRoute.objects.filter(is_active=True).count(), 2)
+        self.assertEqual(StaticRoute.objects.filter(is_active=True).count(), 7)
         state = StaticRoutesScannerState.objects.get(pk=1)
         self.assertEqual(state.status, RoutesScanStatus.OK)
-        self.assertEqual(state.routes_found, 2)
-        self.assertEqual(state.added_count, 2)
+        self.assertEqual(state.routes_found, 7)
+        self.assertEqual(state.added_count, 7)
 
     def test_routes_sync_when_snmp_is_not_configured(self, scan):
         self.router.snmp_username = ""
         self.router.snmp_password = ""
         self.router.save()
-        with mock.patch(
-            "hosts.services.read_running_config_text", return_value=self.running_config
+        with (
+            mock.patch(
+                "hosts.services.read_route_table_text",
+                return_value=ROUTE_TABLE_SAMPLE,
+            ),
+            mock.patch(
+                "hosts.services.read_running_config_text",
+                return_value=self.running_config,
+            ),
         ):
             result = run_config_scan(now=self.now)
         self.assertIsNone(result)
         scan.assert_not_called()
-        self.assertEqual(StaticRoute.objects.filter(is_active=True).count(), 2)
+        self.assertEqual(StaticRoute.objects.filter(is_active=True).count(), 7)
         self.assertEqual(
             StaticRoutesScannerState.objects.get(pk=1).status, RoutesScanStatus.OK
         )
 
     def test_ssh_error_preserves_previous_routes_and_does_not_cancel_snmp_scan(self, scan):
         scan.return_value = []
-        with mock.patch(
-            "hosts.services.read_running_config_text", return_value=self.running_config
+        with (
+            mock.patch(
+                "hosts.services.read_route_table_text",
+                return_value=ROUTE_TABLE_SAMPLE,
+            ),
+            mock.patch(
+                "hosts.services.read_running_config_text",
+                return_value=self.running_config,
+            ),
         ):
             run_config_scan(now=self.now)
-        with mock.patch(
-            "hosts.services.read_running_config_text",
-            side_effect=RouterCliError("SSH недоступен", error_code="ssh_unreachable"),
+        with (
+            mock.patch(
+                "hosts.services.read_route_table_text",
+                side_effect=RouterCliError("SSH недоступен", error_code="ssh_unreachable"),
+            ),
+            mock.patch(
+                "hosts.services.read_running_config_text",
+                return_value=self.running_config,
+            ),
         ):
             self.assertIsNotNone(run_config_scan(now=self.now + timedelta(minutes=5)))
-        self.assertEqual(StaticRoute.objects.filter(is_active=True).count(), 2)
+        self.assertEqual(StaticRoute.objects.filter(is_active=True).count(), 7)
         state = StaticRoutesScannerState.objects.get(pk=1)
         self.assertEqual(state.status, RoutesScanStatus.ERROR)
         self.assertEqual(state.last_error_code, "ssh_unreachable")
@@ -418,8 +563,15 @@ class ConfigScannerRoutesIntegrationTests(TestCase):
 
     def test_no_ssh_marks_routes_not_configured_and_keeps_previous_snapshot(self, scan):
         scan.return_value = []
-        with mock.patch(
-            "hosts.services.read_running_config_text", return_value=self.running_config
+        with (
+            mock.patch(
+                "hosts.services.read_route_table_text",
+                return_value=ROUTE_TABLE_SAMPLE,
+            ),
+            mock.patch(
+                "hosts.services.read_running_config_text",
+                return_value=self.running_config,
+            ),
         ):
             run_config_scan(now=self.now)
         self.router.ssh_username = ""
@@ -430,4 +582,23 @@ class ConfigScannerRoutesIntegrationTests(TestCase):
         self.assertEqual(state.status, RoutesScanStatus.NOT_CONFIGURED)
         self.assertEqual(state.last_error_code, "ssh_not_configured")
         self.assertEqual(state.last_success_at, self.now)
-        self.assertEqual(StaticRoute.objects.filter(is_active=True).count(), 2)
+        self.assertEqual(StaticRoute.objects.filter(is_active=True).count(), 7)
+
+    def test_running_config_error_does_not_cancel_route_table_sync(self, scan):
+        scan.return_value = []
+        with (
+            mock.patch(
+                "hosts.services.read_route_table_text",
+                return_value=ROUTE_TABLE_SAMPLE,
+            ),
+            mock.patch(
+                "hosts.services.read_running_config_text",
+                side_effect=RouterCliError("SSH недоступен", error_code="ssh_unreachable"),
+            ),
+        ):
+            result = run_config_scan(now=self.now)
+        self.assertEqual(result, [])
+        self.assertEqual(StaticRoute.objects.filter(is_active=True).count(), 7)
+        self.assertEqual(
+            StaticRoutesScannerState.objects.get(pk=1).status, RoutesScanStatus.OK
+        )

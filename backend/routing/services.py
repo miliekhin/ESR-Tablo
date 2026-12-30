@@ -13,6 +13,7 @@ from monitoring.services import iso_utc
 
 from .config_parser import StaticRouteConfig, parse_static_routes
 from .models import RoutesScanStatus, StaticRoute, StaticRoutesScannerState
+from .route_table_parser import RouteTableEntry, parse_route_table
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +173,115 @@ def sync_static_routes_from_config(
     return state
 
 
+def read_route_table_text(router: RouterSettings) -> str:
+    """Выполняет ``show ip route all`` в SSH-сессии ESR-3250."""
+
+    from hosts.router_config import RouterCliSession
+
+    session = RouterCliSession(
+        (router.address or "").strip(), router.ssh_username, router.ssh_password
+    )
+    try:
+        session.connect()
+        session.run("terminal datadump", timeout=8)
+        return session.run("show ip route all", timeout=25)
+    finally:
+        session.close()
+
+
+def _route_table_fields(route: RouteTableEntry, address: str, seen_at: datetime) -> dict:
+    return {
+        "router_address": address,
+        "address_family": route.address_family,
+        "destination": route.destination,
+        "vrf": "",
+        "route_type": "gateway" if route.gateway else "interface",
+        "gateway": route.gateway,
+        "interface": route.interface,
+        "tunnel": "",
+        "metric": route.metrics[0] if route.metrics else None,
+        "track_id": None,
+        "name": "",
+        "flags": [],
+        "route_code": route.route_code,
+        "fib": route.fib,
+        "admin_distance": route.admin_distance,
+        "metrics": list(route.metrics),
+        "protocol": route.protocol,
+        "origin_updated": route.origin_updated,
+        "origin_from": route.origin_from,
+        "origin_peer": route.origin_peer,
+        "source_line": route.raw,
+        "fingerprint": route.fingerprint,
+        "is_active": True,
+        "last_seen_at": seen_at,
+        "removed_at": None,
+    }
+
+
+def sync_routes_from_table(
+    *,
+    address: str,
+    route_table_text: str,
+    attempted_at: datetime | None = None,
+) -> StaticRoutesScannerState:
+    """Синхронизирует снимок таблицы маршрутов с выводом ``show ip route all``."""
+
+    address = (address or "").strip()[:253]
+    seen_at = _utc(attempted_at)
+    parsed = parse_route_table(route_table_text)
+    unique: dict[str, RouteTableEntry] = {}
+    for route in parsed:
+        unique.setdefault(route.fingerprint, route)
+
+    with transaction.atomic():
+        existing = list(StaticRoute.objects.select_for_update().filter(router_address=address))
+        by_fingerprint = {route.fingerprint: route for route in existing}
+        added = 0
+        for fingerprint, route in unique.items():
+            fields = _route_table_fields(route, address, seen_at)
+            db_route = by_fingerprint.get(fingerprint)
+            if db_route is None:
+                StaticRoute.objects.create(first_seen_at=seen_at, **fields)
+                added += 1
+                continue
+            if not db_route.is_active:
+                added += 1
+            for name, value in fields.items():
+                setattr(db_route, name, value)
+            db_route.save()
+
+        removed = 0
+        for db_route in existing:
+            if db_route.is_active and db_route.fingerprint not in unique:
+                db_route.is_active = False
+                db_route.removed_at = seen_at
+                db_route.save(update_fields=("is_active", "removed_at"))
+                removed += 1
+
+        StaticRoute.objects.filter(is_active=True).exclude(router_address=address).update(
+            is_active=False, removed_at=seen_at
+        )
+        state = _save_state(
+            status=RoutesScanStatus.OK,
+            attempted_at=seen_at,
+            address=address,
+            success_at=seen_at,
+            routes_found=len(unique),
+            added_count=added,
+            removed_count=removed,
+        )
+
+    logger.info(
+        "Синхронизация таблицы маршрутов %s: найдено %d, добавлено %d, убрано %d.",
+        address,
+        len(unique),
+        added,
+        removed,
+    )
+    return state
+
+
 def _route_sort_key(route: StaticRoute) -> tuple:
     try:
         network = ipaddress.ip_network(route.destination, strict=False)
@@ -246,6 +356,14 @@ def build_routes_payload(now: datetime | None = None) -> dict:
                 "track_id": route.track_id,
                 "name": route.name or "",
                 "flags": route.flags or [],
+                "route_code": route.route_code or "",
+                "fib": route.fib,
+                "admin_distance": route.admin_distance,
+                "metrics": route.metrics or [],
+                "protocol": route.protocol or "",
+                "origin_updated": route.origin_updated or "",
+                "origin_from": route.origin_from or "",
+                "origin_peer": route.origin_peer or "",
                 "raw": route.source_line,
                 "last_seen_at": iso_utc(route.last_seen_at),
             }

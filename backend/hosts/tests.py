@@ -1120,10 +1120,13 @@ class RouterConfigScannerTests(TestCase):
                 " icmp-echo 10.10.10.16 source-ip object-group MGMT_CLIENTS",
             )
         )
-        with mock.patch(
-            "hosts.services.read_running_config_text",
-            return_value=running_config,
-        ) as read_config:
+        with (
+            mock.patch("hosts.services.read_route_table_text", return_value=""),
+            mock.patch(
+                "hosts.services.read_running_config_text",
+                return_value=running_config,
+            ) as read_config,
+        ):
             run_config_scan(now=now)
 
         read_config.assert_called_once()
@@ -1137,9 +1140,12 @@ class RouterConfigScannerTests(TestCase):
         # Ошибка вспомогательного SSH-чтения не должна отменять SNMP-скан.
         later = now + timedelta(minutes=5)
         scan.return_value = [config(101, "Monitoring Rostov availability")]
-        with mock.patch(
-            "hosts.services.read_running_config_text",
-            side_effect=RouterCliError("SSH недоступен"),
+        with (
+            mock.patch("hosts.services.read_route_table_text", return_value=""),
+            mock.patch(
+                "hosts.services.read_running_config_text",
+                side_effect=RouterCliError("SSH недоступен"),
+            ),
         ):
             self.assertIsNotNone(run_config_scan(now=later))
         rostov.refresh_from_db()

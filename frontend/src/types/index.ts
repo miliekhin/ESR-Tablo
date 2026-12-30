@@ -352,28 +352,22 @@ export interface HostLatencyPayload {
 }
 
 export type StaticRouteFamily = 'ipv4' | 'ipv6'
-export type StaticRouteType =
-  | 'gateway'
-  | 'interface'
-  | 'tunnel'
-  | 'blackhole'
-  | 'unreachable'
-  | 'prohibit'
-  | 'load_balance'
 
 export interface StaticRouteRow {
   id: number
   address_family: StaticRouteFamily
   destination: string
   vrf: string
-  route_type: StaticRouteType
+  route_code: string
+  fib: boolean
+  admin_distance: number | null
+  metrics: number[]
+  protocol: string
+  origin_updated: string
+  origin_from: string
+  origin_peer: string
   gateway: string
   interface: string
-  tunnel: string
-  metric: number | null
-  track_id: number | null
-  name: string
-  flags: string[]
   raw: string
   last_seen_at: string
 }

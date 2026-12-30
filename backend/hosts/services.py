@@ -19,7 +19,8 @@ from routing.services import (
     SSH_ERROR as ROUTES_SSH_ERROR,
     SSH_NOT_CONFIGURED as ROUTES_SSH_NOT_CONFIGURED,
     mark_static_routes_unavailable,
-    sync_static_routes_from_config,
+    read_route_table_text,
+    sync_routes_from_table,
 )
 
 from .ipsla import (
@@ -239,14 +240,14 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
         )
         return None
 
-    # Маршруты читаются из running-config, поэтому синхронизируем их до
-    # SNMP-опроса IP SLA: недоступность SNMP не должна отменять эту часть.
+    # Таблица маршрутов читается отдельной командой show ip route all.
+    # running-config нужен только для источников IP SLA и PING-хостов.
     config_text: str | None = None
     ssh_username = (router.ssh_username.strip() if router is not None else "")[:128]
     ssh_password = router.ssh_password if router is not None else ""
     if ssh_username and ssh_password:
         try:
-            config_text = read_running_config_text(router)
+            route_table_text = read_route_table_text(router)
         except RouterCliError as exc:
             mark_static_routes_unavailable(
                 status="error",
@@ -256,7 +257,7 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
                 detail=exc.detail,
             )
             logger.warning(
-                "Чтение running-config для маршрутов с %s не выполнено: %s.",
+                "Чтение таблицы маршрутов (show ip route all) с %s не выполнено: %s.",
                 address,
                 exc.error_code,
             )
@@ -274,10 +275,39 @@ def run_config_scan(now: datetime | None = None) -> list[IpslaHost] | None:
                 type(exc).__name__,
             )
         else:
-            sync_static_routes_from_config(
-                address=address,
-                config_text=config_text,
-                attempted_at=attempted_at,
+            try:
+                sync_routes_from_table(
+                    address=address,
+                    route_table_text=route_table_text,
+                    attempted_at=attempted_at,
+                )
+            except Exception as exc:  # Защита фонового процесса.
+                mark_static_routes_unavailable(
+                    status="error",
+                    attempted_at=attempted_at,
+                    address=address,
+                    reason=ROUTES_SSH_ERROR,
+                    detail="Непредвиденная ошибка синхронизации таблицы маршрутов.",
+                )
+                logger.exception(
+                    "Непредвиденная ошибка разбора таблицы маршрутов с %s (%s).",
+                    address,
+                    type(exc).__name__,
+                )
+
+        try:
+            config_text = read_running_config_text(router)
+        except RouterCliError as exc:
+            logger.warning(
+                "Чтение running-config для источников IP SLA с %s не выполнено: %s.",
+                address,
+                exc.error_code,
+            )
+        except Exception as exc:  # Защита фонового процесса.
+            logger.exception(
+                "Непредвиденная ошибка чтения running-config с %s (%s).",
+                address,
+                type(exc).__name__,
             )
     else:
         mark_static_routes_unavailable(

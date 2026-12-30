@@ -8,21 +8,16 @@ type RouteRow = {
   address_family: 'ipv4' | 'ipv6'
   destination: string
   vrf: string
-  route_type:
-    | 'gateway'
-    | 'interface'
-    | 'tunnel'
-    | 'blackhole'
-    | 'unreachable'
-    | 'prohibit'
-    | 'load_balance'
+  route_code: string
+  fib: boolean
+  admin_distance: number | null
+  metrics: number[]
+  protocol: string
+  origin_updated: string
+  origin_from: string
+  origin_peer: string
   gateway: string
   interface: string
-  tunnel: string
-  metric: number | null
-  track_id: number | null
-  name: string
-  flags: string[]
   raw: string
   last_seen_at: string
 }
@@ -54,95 +49,125 @@ const ROUTES: RouteRow[] = [
     address_family: 'ipv4',
     destination: '0.0.0.0/0',
     vrf: '',
-    route_type: 'gateway',
-    gateway: '10.7.17.17',
-    interface: '',
-    tunnel: '',
-    metric: null,
-    track_id: null,
-    name: '',
-    flags: [],
-    raw: 'ip route 0.0.0.0/0 10.7.17.17',
+    route_code: 'S',
+    fib: true,
+    admin_distance: 1,
+    metrics: [0],
+    protocol: 'static',
+    origin_updated: '2026-12-26',
+    origin_from: '',
+    origin_peer: '',
+    gateway: '92.242.126.129',
+    interface: 'gi1/0/1',
+    raw: 'S * 0.0.0.0/0 [1/0] via 92.242.126.129 on gi1/0/1 [static 2026-12-26]',
     last_seen_at: seen,
   },
   {
     id: 2,
     address_family: 'ipv4',
-    destination: '10.7.27.0/24',
+    destination: '172.18.1.0/30',
     vrf: '',
-    route_type: 'gateway',
-    gateway: '10.7.17.17',
-    interface: '',
-    tunnel: '',
-    metric: 10,
-    track_id: 7,
-    name: 'office',
-    flags: ['resolve', 'bfd'],
-    raw: 'ip route 10.7.27.0/24 10.7.17.17 resolve bfd track 7 name office 10',
+    route_code: 'O E2',
+    fib: true,
+    admin_distance: 150,
+    metrics: [1000, 10000],
+    protocol: 'ospf120',
+    origin_updated: '2026-12-23',
+    origin_from: '1.1.1.1',
+    origin_peer: '1.1.1.1',
+    gateway: '10.1.0.6',
+    interface: 'gre 1',
+    raw: 'O E2 * 172.18.1.0/30 [150/1000/10000] via 10.1.0.6 on gre 1 [ospf120 2026-12-23 from 1.1.1.1] (1.1.1.1)',
     last_seen_at: seen,
   },
   {
     id: 3,
-    address_family: 'ipv6',
-    destination: '2001:db8:10::/48',
-    vrf: 'CORE',
-    route_type: 'interface',
+    address_family: 'ipv4',
+    destination: '10.255.255.13/32',
+    vrf: '',
+    route_code: 'H',
+    fib: true,
+    admin_distance: 20,
+    metrics: [0],
+    protocol: 'nhrp',
+    origin_updated: '2026-12-22',
+    origin_from: '',
+    origin_peer: '',
     gateway: '',
-    interface: 'gigabitethernet',
-    tunnel: '',
-    metric: null,
-    track_id: null,
-    name: '',
-    flags: ['1/0/1'],
-    raw: 'ipv6 route vrf CORE 2001:db8:10::/48 interface gigabitethernet 1/0/1',
+    interface: 'gre 2',
+    raw: 'H * 10.255.255.13/32 [20/0] dev gre 2 [nhrp 2026-12-22]',
     last_seen_at: seen,
   },
   {
     id: 4,
     address_family: 'ipv4',
-    destination: '192.168.60.0/24',
+    destination: '91.201.177.88/30',
     vrf: '',
-    route_type: 'tunnel',
+    route_code: 'C',
+    fib: true,
+    admin_distance: 0,
+    metrics: [0],
+    protocol: 'direct',
+    origin_updated: '2026-12-21',
+    origin_from: '',
+    origin_peer: '',
     gateway: '',
-    interface: '',
-    tunnel: '3',
-    metric: null,
-    track_id: null,
-    name: '',
-    flags: [],
-    raw: 'ip route 192.168.60.0/24 tunnel 3',
+    interface: 'gi1/0/3.4',
+    raw: 'C * 91.201.177.88/30 [0/0] dev gi1/0/3.4 [direct 2026-12-21]',
     last_seen_at: seen,
   },
   {
     id: 5,
     address_family: 'ipv4',
-    destination: '198.51.100.0/24',
+    destination: '10.7.33.0/24',
     vrf: '',
-    route_type: 'blackhole',
+    route_code: 'S',
+    fib: false,
+    admin_distance: 1,
+    metrics: [0],
+    protocol: 'static',
+    origin_updated: '07:45:35',
+    origin_from: '',
+    origin_peer: '',
     gateway: '',
-    interface: '',
-    tunnel: '',
-    metric: null,
-    track_id: null,
-    name: '',
-    flags: [],
-    raw: 'ip route 198.51.100.0/24 blackhole',
+    interface: 'l2tp_0_0',
+    raw: 'S 10.7.33.0/24 [1/0] dev l2tp_0_0 [static 07:45:35]',
     last_seen_at: seen,
   },
   {
     id: 6,
     address_family: 'ipv4',
-    destination: '192.0.2.0/24',
+    destination: '10.7.28.112/28',
     vrf: '',
-    route_type: 'load_balance',
-    gateway: '7',
-    interface: '',
-    tunnel: '',
-    metric: 100,
-    track_id: null,
-    name: '',
-    flags: ['resolve'],
-    raw: 'ip route 192.0.2.0/24 wan load-balance rule 7 100',
+    route_code: 'S',
+    fib: true,
+    admin_distance: 1,
+    metrics: [0],
+    protocol: 'static',
+    origin_updated: '2026-12-26',
+    origin_from: '',
+    origin_peer: '',
+    gateway: '10.255.255.18',
+    interface: 'gre 2',
+    raw: 'S * 10.7.28.112/28 [1/0] via 10.255.255.18 on gre 2 [static 2026-12-26]',
+    last_seen_at: seen,
+  },
+  {
+    id: 7,
+    address_family: 'ipv6',
+    destination: '2001:db8:10::/48',
+    vrf: '',
+    route_code: 'S',
+    fib: true,
+    admin_distance: 1,
+    metrics: [0],
+    protocol: 'static',
+    origin_updated: '2026-12-26',
+    origin_from: '',
+    origin_peer: '',
+    gateway: '2001:db8::1',
+    interface: 'gi1/0/1',
+    raw: 'S * 2001:db8:10::/48 [1/0] via 2001:db8::1 on gi1/0/1 [static 2026-12-26]',
     last_seen_at: seen,
   },
 ]
@@ -214,31 +239,37 @@ async function openRoutes(page: Page): Promise<void> {
 }
 
 test.describe('Маршруты', () => {
-  test('показывает статические IPv4/IPv6-маршруты, их типы и адаптивные карточки', async ({
+  test('показывает все поля маршрутов из show ip route all и адаптивные карточки', async ({
     page,
   }) => {
     await mockRoutes(page, () => payload())
     await openRoutes(page)
 
     await expect(page.getByText('Маршруты актуальны')).toBeVisible()
-    await expect(page.getByText('Маршрутов: 6')).toBeVisible()
-    await expect(page.locator('.routes-table tbody tr')).toHaveCount(6)
-    await expect(page.locator('.routes-table tbody')).toContainText('0.0.0.0/0')
-    await expect(page.locator('.routes-table tbody')).toContainText('10.7.27.0/24')
-    await expect(page.locator('.routes-table tbody')).toContainText('2001:db8:10::/48')
-    await expect(page.locator('.routes-table tbody')).toContainText('gigabitethernet 1/0/1')
-    await expect(page.locator('.routes-table tbody')).toContainText('туннель 3')
-    await expect(page.locator('.routes-table tbody')).toContainText('Балансировка')
-    await expect(page.locator('.routes-table tbody')).toContainText('track 7')
-    await expect(page.locator('.routes-table tbody')).toContainText('CORE')
-    await expect(page.locator('.routes-table tbody')).toContainText('Blackhole')
+    await expect(page.getByText('Показано: 7 из 7')).toBeVisible()
+    await expect(page.locator('.routes-table tbody tr')).toHaveCount(7)
+    await expect(page.locator('.routes-table thead th')).toHaveCount(9)
+    const table = page.locator('.routes-table tbody')
+    await expect(table).toContainText('0.0.0.0/0')
+    await expect(table).toContainText('172.18.1.0/30')
+    await expect(table).toContainText('2001:db8:10::/48')
+    await expect(table).toContainText('O E2')
+    await expect(table).toContainText('ospf120')
+    await expect(table).toContainText('from 1.1.1.1 (1.1.1.1)')
+    await expect(table).toContainText('1000 / 10000')
+    await expect(table).toContainText('150')
+    await expect(table).toContainText('07:45:35')
+    await expect(table).toContainText('l2tp_0_0')
+    await expect(table).toContainText('gi1/0/3.4')
+    await expect(table.locator('.fib-mark.is-on')).toHaveCount(6)
     await screenshot(page, 'routes-desktop')
 
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(page.locator('.routes-table-wrap')).toBeHidden()
-    await expect(page.locator('.routes-mobile-list .route-mobile-card')).toHaveCount(6)
+    await expect(page.locator('.routes-mobile-list .route-mobile-card')).toHaveCount(7)
     await expect(page.locator('.routes-mobile-list')).toContainText('2001:db8:10::/48')
-    await expect(page.locator('.routes-mobile-list')).toContainText('CORE')
+    await expect(page.locator('.routes-mobile-list')).toContainText('ospf120')
+    await expect(page.locator('.routes-mobile-list')).toContainText('1000 / 10000')
     await expect
       .poll(() =>
         page.evaluate(() => {
@@ -250,6 +281,29 @@ test.describe('Маршруты', () => {
     await screenshot(page, 'routes-mobile')
   })
 
+  test('сортирует таблицу по столбцам и показывает направление сортировки', async ({ page }) => {
+    await mockRoutes(page, () => payload())
+    await openRoutes(page)
+
+    const firstDestination = page.locator('.routes-table tbody tr').first().locator('.route-destination-value')
+    const adButton = page.getByRole('button', { name: 'Сортировать по столбцу «AD»', exact: true })
+    const adHeader = page.locator('.routes-table thead th.route-col-admin')
+
+    await adButton.click()
+    await expect(adHeader).toHaveAttribute('aria-sort', 'ascending')
+    await expect(firstDestination).toHaveText('91.201.177.88/30')
+
+    await adButton.click()
+    await expect(adHeader).toHaveAttribute('aria-sort', 'descending')
+    await expect(firstDestination).toHaveText('172.18.1.0/30')
+
+    await page.getByRole('button', { name: 'Сортировать по столбцу «FIB»', exact: true }).click()
+    await expect(firstDestination).toHaveText('10.7.33.0/24')
+
+    await page.getByRole('button', { name: 'Сортировать по столбцу «Протокол»', exact: true }).click()
+    await expect(firstDestination).toHaveText('91.201.177.88/30')
+  })
+
   test('показывает предупреждение об устаревшем снимке, не скрывая маршруты', async ({
     page,
   }) => {
@@ -257,7 +311,7 @@ test.describe('Маршруты', () => {
     await openRoutes(page)
 
     await expect(page.getByText('Данные о маршрутах устарели')).toBeVisible()
-    await expect(page.locator('.routes-table tbody tr')).toHaveCount(6)
+    await expect(page.locator('.routes-table tbody tr')).toHaveCount(7)
     await expect(page.locator('.routes-summary')).toHaveClass(/is-warning/)
   })
 
@@ -296,7 +350,7 @@ test.describe('Маршруты', () => {
     fail = false
     await page.getByRole('button', { name: 'Повторить' }).click()
     await expect(page.getByText('Маршруты актуальны')).toBeVisible()
-    await expect(page.locator('.routes-table tbody tr')).toHaveCount(6)
+    await expect(page.locator('.routes-table tbody tr')).toHaveCount(7)
   })
 
   test('сохраняет маршруты при ошибке фонового обновления и обновляет снимок по кнопке', async ({
@@ -313,7 +367,7 @@ test.describe('Маршруты', () => {
     await page.getByRole('button', { name: 'Обновить данные о маршрутах', exact: true }).click()
     await expect.poll(() => mock.overviewCalls()).toBeGreaterThanOrEqual(2)
     await expect(page.getByText('Данные о маршрутах устарели')).toBeVisible()
-    await expect(page.locator('.routes-table tbody tr')).toHaveCount(6)
+    await expect(page.locator('.routes-table tbody tr')).toHaveCount(7)
   })
 
   test('администратор синхронизирует маршруты и видит обновлённую таблицу', async ({ page }) => {
@@ -324,7 +378,7 @@ test.describe('Маршруты', () => {
         synced
           ? payload(
               {
-                routes: [ROUTES[0], { ...ROUTES[1], gateway: '10.7.17.18', raw: 'ip route 10.7.27.0/24 10.7.17.18' }],
+                routes: [ROUTES[0], { ...ROUTES[1], gateway: '10.1.0.7', raw: 'O E2 * 172.18.1.0/30 [150/1000/10000] via 10.1.0.7 on gre 1 [ospf120 2026-12-23 from 1.1.1.1] (1.1.1.1)' }],
                 total: 2,
               },
               { added_count: 2, removed_count: 0 },
@@ -332,7 +386,7 @@ test.describe('Маршруты', () => {
           : payload({ routes: [], total: 0 }, { status: 'unknown', last_success_at: null }),
       () => {
         synced = true
-        return payload({ total: 2, routes: [ROUTES[0], { ...ROUTES[1], gateway: '10.7.17.18' }] })
+        return payload({ total: 2, routes: [ROUTES[0], { ...ROUTES[1], gateway: '10.1.0.7' }] })
       },
     )
     await openRoutes(page)
@@ -344,6 +398,6 @@ test.describe('Маршруты', () => {
     expect(mock.syncCalls()).toBe(1)
     await expect(page.getByText('Маршруты актуальны')).toBeVisible()
     await expect(page.locator('.routes-table tbody tr')).toHaveCount(2)
-    await expect(page.locator('.routes-table tbody')).toContainText('10.7.17.18')
+    await expect(page.locator('.routes-table tbody')).toContainText('10.1.0.7')
   })
 })
