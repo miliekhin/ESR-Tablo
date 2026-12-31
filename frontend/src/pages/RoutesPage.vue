@@ -855,7 +855,8 @@ onBeforeUnmount(() => {
                     :title="fibLabel(route)"
                     :aria-label="fibLabel(route)"
                   >
-                    <AppIcon :name="route.fib ? 'check' : 'close'" :size="15" :stroke-width="2.4" />
+                    <AppIcon v-if="route.fib" name="check" :size="15" :stroke-width="2.4" />
+                    <span v-else class="fib-dash" aria-hidden="true">—</span>
                   </span>
                 </td>
                 <td v-if="auth.isAdmin" class="route-actions-cell">
@@ -916,12 +917,8 @@ onBeforeUnmount(() => {
                     :class="route.fib ? 'is-on' : 'is-off'"
                     :title="fibLabel(route)"
                   >
-                    <AppIcon
-                      :name="route.fib ? 'check' : 'close'"
-                      :size="14"
-                      :stroke-width="2.4"
-                    />
-                    {{ route.fib ? 'Да' : 'Нет' }}
+                    <AppIcon v-if="route.fib" name="check" :size="14" :stroke-width="2.4" />
+                    {{ route.fib ? 'Да' : '—' }}
                   </span>
                 </dd>
               </div>

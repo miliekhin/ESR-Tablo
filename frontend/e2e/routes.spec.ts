@@ -282,7 +282,8 @@ test.describe('Маршруты', () => {
     await expect(table.locator('.fib-mark.is-on')).toHaveCount(6)
     await expect(table.locator('.fib-mark.is-off')).toHaveCount(1)
     await expect(table.locator('.fib-mark.is-on svg')).toHaveCount(6)
-    await expect(table.locator('.fib-mark.is-off svg')).toHaveCount(1)
+    await expect(table.locator('.fib-mark.is-off svg')).toHaveCount(0)
+    await expect(table.locator('.fib-mark.is-off')).toHaveText('—')
     await expect(table.locator('.fib-mark.is-on').first()).toHaveAttribute(
       'aria-label',
       'Маршрут установлен в FIB',
@@ -318,6 +319,9 @@ test.describe('Маршруты', () => {
     await expect(page.locator('.routes-mobile-list')).toContainText('Основной маршрут в интернет')
     await expect(page.locator('.routes-mobile-list .fib-inline.is-on')).toHaveCount(6)
     await expect(page.locator('.routes-mobile-list .fib-inline.is-off')).toHaveCount(1)
+    await expect(page.locator('.routes-mobile-list .fib-inline.is-off')).toHaveText('—')
+    await expect(page.locator('.routes-mobile-list .fib-inline.is-off svg')).toHaveCount(0)
+    await expect(page.locator('.routes-mobile-list .fib-inline.is-on').first()).toContainText('Да')
     const mobileTextColor = await page
       .locator('.routes-mobile-list .route-mobile-grid dd')
       .first()
