@@ -1048,9 +1048,17 @@ watch(
   color: var(--text-3);
 }
 
+.nhrp-description-edit.is-empty .nhrp-description-value {
+  color: inherit;
+}
+
 .nhrp-description-edit :deep(svg) {
   flex: none;
   opacity: 0.72;
+}
+
+.nhrp-description-edit.is-empty :deep(svg) {
+  opacity: 1;
 }
 
 .nhrp-description-editor {

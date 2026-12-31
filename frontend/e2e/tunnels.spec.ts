@@ -535,6 +535,12 @@ test.describe('Раздел «Туннели»', () => {
       .locator('button.tunnel-expand').click()
     const row = page.locator('.tunnels-table .tunnel-traffic-row .nhrp-panel .nhrp-row').first()
     await expect(row.locator('.nhrp-description-edit')).toContainText('Добавить описание')
+    const descriptionTrigger = row.locator('.nhrp-description-edit')
+    const emptyTextColor = await descriptionTrigger.locator('.nhrp-description-value')
+      .evaluate((element) => getComputedStyle(element).color)
+    const emptyIconColor = await descriptionTrigger.locator('svg')
+      .evaluate((element) => getComputedStyle(element).color)
+    expect(emptyIconColor).toBe(emptyTextColor)
 
     await row.locator('.nhrp-description-edit').click()
     const input = row.locator('.nhrp-description-input')
