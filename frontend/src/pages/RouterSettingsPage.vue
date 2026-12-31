@@ -1318,7 +1318,7 @@ onBeforeUnmount(() => {
 
       <section
         class="router-card sync-block"
-        aria-labelledby="router-sync-title"
+        aria-label="Синхронизация списка хостов"
         :aria-busy="syncing ? 'true' : 'false'"
       >
         <header class="card-header">
@@ -1326,7 +1326,6 @@ onBeforeUnmount(() => {
             <AppIcon name="refresh" :size="23" />
           </span>
           <div class="card-heading">
-            <h2 id="router-sync-title">Синхронизация с конфигурацией роутера</h2>
             <p>
               Добавляет новые IP SLA-хосты и убирает из «Табло» тесты, которых больше
               нет в конфигурации роутера.

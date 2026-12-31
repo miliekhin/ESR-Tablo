@@ -335,7 +335,7 @@ function schedulePoll(): void {
   }, POLL_INTERVAL_MS)
 }
 
-async function loadTunnels(kind: LoadingKind): Promise<void> {
+async function loadTunnels(kind: LoadingKind, requestRouter = false): Promise<void> {
   const seq = ++requestSeq
   controller?.abort()
   const nextController = new AbortController()
@@ -343,9 +343,12 @@ async function loadTunnels(kind: LoadingKind): Promise<void> {
   activeRequest.value = kind
   if (kind !== 'poll') error.value = ''
   try {
-    const payload = await apiRequest<TunnelsOverview>('/monitoring/tunnels/', {
-      signal: nextController.signal,
-    })
+    const payload = await apiRequest<TunnelsOverview>(
+      requestRouter ? '/monitoring/tunnels/refresh/' : '/monitoring/tunnels/',
+      requestRouter
+        ? { method: 'POST', signal: nextController.signal }
+        : { signal: nextController.signal },
+    )
     if (!mounted || seq !== requestSeq) return
     data.value = payload
     error.value = ''
@@ -369,7 +372,7 @@ async function loadTunnels(kind: LoadingKind): Promise<void> {
 
 function refreshNow(): void {
   if (loading.value) return
-  void loadTunnels(data.value ? 'refresh' : 'initial')
+  void loadTunnels(data.value ? 'refresh' : 'initial', true)
 }
 
 function retryFromEmpty(): void {
@@ -421,7 +424,7 @@ onBeforeUnmount(() => {
     <PageHeader
       kicker="Сетевые подключения"
       title="Туннели"
-      description="Туннельные интерфейсы и динамические NHRP-пиры Eltex ESR-3250."
+      description="Туннельные интерфейсы и динамические NHRP peers Eltex ESR-3250."
     >
       <template #actions>
         <button

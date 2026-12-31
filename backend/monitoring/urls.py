@@ -7,12 +7,18 @@ from .views import (
     MonitoringPortDescriptionView,
     MonitoringPortTrafficView,
     MonitoringTunnelTrafficView,
+    MonitoringTunnelsRefreshView,
     MonitoringTunnelsView,
 )
 
 urlpatterns = [
     path("metrics/", MonitoringMetricsView.as_view(), name="monitoring-metrics"),
     path("tunnels/", MonitoringTunnelsView.as_view(), name="monitoring-tunnels"),
+    path(
+        "tunnels/refresh/",
+        MonitoringTunnelsRefreshView.as_view(),
+        name="monitoring-tunnels-refresh",
+    ),
     path(
         "tunnels/<int:tunnel_id>/traffic/",
         MonitoringTunnelTrafficView.as_view(),

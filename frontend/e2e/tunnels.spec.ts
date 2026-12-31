@@ -226,6 +226,7 @@ type TunnelMockOptions = {
   overviewStatus?: () => number
   trafficStatus?: number
   onTraffic?: (url: URL) => void
+  onOverview?: (method: string, url: URL) => void
 }
 
 async function mockTunnels(page: Page, options: TunnelMockOptions = {}): Promise<void> {
@@ -241,6 +242,12 @@ async function mockTunnels(page: Page, options: TunnelMockOptions = {}): Promise
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(buildTraffic(range)) })
       return
     }
+    const method = route.request().method()
+    if (url.pathname.endsWith('/refresh/') && method !== 'POST') {
+      await route.fulfill({ status: 405, contentType: 'application/json', body: '{"detail":"Метод не поддерживается"}' })
+      return
+    }
+    options.onOverview?.(method, url)
     await route.fulfill({
       status: options.overviewStatus?.() ?? 200,
       contentType: 'application/json',
@@ -291,15 +298,17 @@ test.describe('Раздел «Туннели»', () => {
 
   test('раскрывает график туннеля, меняет период и обновляет снимок', async ({ page }) => {
     const trafficRequests: URL[] = []
-    let requests = 0
+    const overviewRequests: Array<{ method: string; url: URL }> = []
     await page.unroute('**/api/monitoring/tunnels/**')
-    await mockTunnels(page, { onTraffic: (url) => trafficRequests.push(url) })
-    await page.route('**/api/monitoring/tunnels/', async (route) => {
-      requests += 1
-      await route.fallback()
+    await mockTunnels(page, {
+      onTraffic: (url) => trafficRequests.push(url),
+      onOverview: (method, url) => overviewRequests.push({ method, url }),
     })
     await page.goto('/tunnels')
     await expect(page.getByText('Обнаружено 4 туннеля', { exact: true })).toBeVisible()
+    expect(overviewRequests).toHaveLength(1)
+    expect(overviewRequests[0].method).toBe('GET')
+    expect(overviewRequests[0].url.pathname).toBe('/api/monitoring/tunnels/')
 
     const row = page.locator('.tunnels-table .tunnel-row').first()
     const toggle = row.locator('button.tunnel-expand')
@@ -322,9 +331,12 @@ test.describe('Раздел «Туннели»', () => {
     expect(trafficRequests[1].searchParams.get('range')).toBe('24h')
     await screenshot(page, 'tunnels-expanded')
 
-    const before = requests
+    const before = overviewRequests.length
     await page.getByRole('button', { name: 'Обновить данные о туннелях' }).click()
-    await expect.poll(() => requests).toBeGreaterThan(before)
+    await expect.poll(() => overviewRequests.length).toBeGreaterThan(before)
+    const refreshRequest = overviewRequests[overviewRequests.length - 1]
+    expect(refreshRequest.method).toBe('POST')
+    expect(refreshRequest.url.pathname).toBe('/api/monitoring/tunnels/refresh/')
     await expect(panel).toBeVisible()
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   })
@@ -409,7 +421,8 @@ test.describe('Раздел «Туннели»', () => {
     })
     await page.goto('/tunnels')
 
-    await expect(page.getByRole('heading', { name: 'NHRP-пиры', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'NHRP peers', exact: true })).toBeVisible()
+    await expect(page.getByText('Динамические пиры NHRP, известные «Табло» по данным SSH.')).toHaveCount(0)
     await expect(page.locator('.nhrp-count')).toHaveText('Доступно: 1 из 2')
     const table = page.locator('.nhrp-table')
     await expect(table.getByRole('columnheader')).toHaveText([
@@ -499,7 +512,7 @@ test.describe('Раздел «Туннели»', () => {
     await expect(row.locator('.nhrp-description-edit')).toContainText('Новый офис')
     await expect(row.locator('.nhrp-description-input')).toHaveCount(0)
     await expect(row.locator('.nhrp-description-value')).toHaveText('Новый офис')
-    await expect(page.locator('.toast-info').last()).toContainText('Описание NHRP-пира 10.255.255.13 сохранено.')
+    await expect(page.locator('.toast-info').last()).toContainText('Описание NHRP peers 10.255.255.13 сохранено.')
     expect(patchBodies).toHaveLength(2)
     expect(patchBodies[1]).toEqual({ custom_description: 'Новый офис' })
   })
@@ -545,7 +558,7 @@ test.describe('Раздел «Туннели»', () => {
     await expect(resetButton).toBeEnabled()
     await resetButton.click()
     let dialog = page.getByRole('dialog')
-    await expect(dialog).toContainText('Сбросить таблицу NHRP-пиров?')
+    await expect(dialog).toContainText('Сбросить данные peers?')
     await expect(dialog).toContainText('недоступные пиры: 2')
     await dialog.getByRole('button', { name: 'Отмена', exact: true }).click()
     await expect(dialog).toHaveCount(0)
@@ -614,15 +627,15 @@ test.describe('Раздел «Туннели»', () => {
 
     mode = 'unknown'
     await page.getByRole('button', { name: 'Обновить данные о туннелях' }).click()
-    await expect(empty.getByRole('heading', { name: 'Данные о NHRP-пирах ещё не собраны' })).toBeVisible()
+    await expect(empty.getByRole('heading', { name: 'Данные NHRP peers ещё не собраны' })).toBeVisible()
 
     mode = 'empty'
     await page.getByRole('button', { name: 'Обновить данные о туннелях' }).click()
-    await expect(empty.getByRole('heading', { name: 'NHRP-пиры не обнаружены' })).toBeVisible()
+    await expect(empty.getByRole('heading', { name: 'NHRP peers не обнаружены' })).toBeVisible()
 
     mode = 'stale'
     await page.getByRole('button', { name: 'Обновить данные о туннелях' }).click()
-    await expect(page.locator('.nhrp-notice')).toContainText('Данные NHRP-пиров устарели.')
+    await expect(page.locator('.nhrp-notice')).toContainText('Данные NHRP peers устарели.')
     await expect(page.locator('.nhrp-row')).toHaveCount(1)
   })
 

@@ -20,7 +20,7 @@ from .services import (
     run_monitoring_cycle,
     update_nhrp_peer_description,
 )
-from .snmp_metrics import SnmpResourceReading
+from .snmp_metrics import SnmpMetricsError, SnmpResourceReading
 
 NOW = datetime(2026, 12, 31, 10, 0, 30, tzinfo=UTC)
 
@@ -214,6 +214,44 @@ class NhrpPersistenceTests(TestCase):
         payload = build_tunnels_payload(now=NOW + timedelta(seconds=31))
         self.assertEqual(payload["nhrp_collector"]["reason"], "ssh_not_configured")
 
+    def test_nhrp_is_collected_when_snmp_metrics_fail(self):
+        with (
+            mock.patch(
+                "monitoring.services.collect_snmp_metrics",
+                side_effect=SnmpMetricsError("timeout", "SNMP timeout"),
+            ),
+            mock.patch(
+                "monitoring.services.collect_nhrp_peers",
+                return_value=tuple(self.peers),
+            ) as collect,
+        ):
+            sample = run_monitoring_cycle(now=NOW)
+
+        self.assertIsNone(sample)
+        collect.assert_called_once_with("192.168.1.1", "admin", "Ssh!Password-27")
+        state = NhrpCollectorState.objects.get(pk=1)
+        self.assertEqual(state.status, "ok")
+        self.assertEqual(state.last_error_code, "")
+        self.assertEqual(NhrpPeer.objects.filter(available=True).count(), 2)
+
+    def test_nhrp_is_collected_when_snmp_credentials_are_missing(self):
+        router = RouterSettings.objects.get(pk=1)
+        router.snmp_username = ""
+        router.snmp_password = ""
+        router.save()
+
+        with mock.patch(
+            "monitoring.services.collect_nhrp_peers",
+            return_value=tuple(self.peers),
+        ) as collect:
+            sample = run_monitoring_cycle(now=NOW)
+
+        self.assertIsNone(sample)
+        collect.assert_called_once_with("192.168.1.1", "admin", "Ssh!Password-27")
+        state = NhrpCollectorState.objects.get(pk=1)
+        self.assertEqual(state.status, "ok")
+        self.assertEqual(NhrpPeer.objects.filter(available=True).count(), 2)
+
 
 class NhrpApiTests(ApiTestMixin, TestCase):
     PASSWORD = "Nhrp!Api-31"
@@ -336,4 +374,35 @@ class NhrpApiTests(ApiTestMixin, TestCase):
             NhrpPeerDescription.objects.filter(
                 tunnel_address="10.255.255.19", description="Старый филиал"
             ).exists()
+        )
+
+    def test_refresh_runs_monitoring_cycle_and_returns_fresh_snapshot(self):
+        self.login(self.viewer.email, self.PASSWORD)
+        with (
+            mock.patch("monitoring.views.run_monitoring_cycle") as cycle,
+            mock.patch(
+                "monitoring.views.build_tunnels_payload",
+                return_value={"nhrp_peers": [], "nhrp_collector": {"status": "ok"}},
+            ) as build,
+        ):
+            response = self.request(
+                "post", "/api/monitoring/tunnels/refresh/", {}
+            )
+
+        self.assertEqual(response.status_code, 200)
+        cycle.assert_called_once_with()
+        build.assert_called_once_with()
+        self.assertEqual(response.json()["nhrp_collector"]["status"], "ok")
+        self.assertEqual(response["Cache-Control"], "no-store")
+
+        self.client = Client(enforce_csrf_checks=True)
+        self.login(self.other.email, self.PASSWORD)
+        self.assertEqual(
+            self.request("post", "/api/monitoring/tunnels/refresh/", {}).status_code,
+            403,
+        )
+        self.client = Client(enforce_csrf_checks=True)
+        self.assertEqual(
+            self.client.post("/api/monitoring/tunnels/refresh/").status_code,
+            401,
         )

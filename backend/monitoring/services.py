@@ -503,13 +503,9 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             reason=SNMP_NOT_CONFIGURED,
             detail="Логин или пароль SNMP не указаны.",
         )
-        _save_nhrp_state(
-            status=CollectorStatus.NOT_CONFIGURED,
-            attempted_at=attempted_at,
-            address=address,
-            reason=SNMP_NOT_CONFIGURED,
-            detail="Логин или пароль SNMP не указаны.",
-        )
+        # SSH-сбор NHRP не зависит от настроек SNMP: его можно обновить,
+        # даже пока не заданы учётные данные SNMP.
+        _refresh_nhrp_peers(router, address, attempted_at)
         return None
 
     try:
@@ -529,13 +525,8 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             reason=exc.reason,
             detail=exc.detail,
         )
-        _save_nhrp_state(
-            status=CollectorStatus.ERROR,
-            attempted_at=attempted_at,
-            address=address,
-            reason=exc.reason,
-            detail=exc.detail,
-        )
+        # Ошибка SNMP не должна блокировать независимое обновление NHRP по SSH.
+        _refresh_nhrp_peers(router, address, attempted_at)
         stage_note = f" (этап: {exc.stage})" if exc.stage else ""
         logger.warning(
             "SNMP-метрики с %s не получены: %s%s.",
@@ -559,13 +550,7 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             reason=SNMP_ERROR,
             detail="Непредвиденная ошибка сбора.",
         )
-        _save_nhrp_state(
-            status=CollectorStatus.ERROR,
-            attempted_at=attempted_at,
-            address=address,
-            reason=SNMP_ERROR,
-            detail="Непредвиденная ошибка сбора.",
-        )
+        _refresh_nhrp_peers(router, address, attempted_at)
         logger.exception("Непредвиденная ошибка SNMP-сбора с %s (%s).", address, type(exc).__name__)
         return None
 

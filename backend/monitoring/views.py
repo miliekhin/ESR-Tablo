@@ -21,6 +21,7 @@ from .services import (
     build_tunnel_traffic_payload,
     build_tunnels_payload,
     reset_nhrp_peers,
+    run_monitoring_cycle,
     update_nhrp_peer_description,
     update_network_port_description,
 )
@@ -83,6 +84,20 @@ class MonitoringTunnelsView(APIView):
     permission_classes = [CanViewMonitoring]
 
     def get(self, request):
+        response = Response(build_tunnels_payload())
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class MonitoringTunnelsRefreshView(APIView):
+    """Запрашивает у роутера свежие SNMP-данные и NHRP peers по SSH."""
+
+    permission_classes = [CanViewMonitoring]
+
+    def post(self, request):
+        # Ошибки сбора сохраняются в состояниях коллекторов и возвращаются
+        # в снимке; исключение наружу отдаётся только при сбое самой БД.
+        run_monitoring_cycle()
         response = Response(build_tunnels_payload())
         response["Cache-Control"] = "no-store"
         return response

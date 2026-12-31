@@ -1055,10 +1055,12 @@ test.describe('Настройки роутера', () => {
     const interval = block.getByLabel('Интервал автосинхронизации в минутах', { exact: true })
     const syncButton = block.getByRole('button', { name: 'Синхронизировать', exact: true })
     const syncStatus = block.locator('.sync-status')
+    const syncDescription = block.locator('.card-heading p')
 
+    await expect(syncDescription).toContainText('Добавляет новые IP SLA-хосты')
     await expect(
       block.getByRole('heading', { name: 'Синхронизация с конфигурацией роутера' }),
-    ).toBeVisible()
+    ).toHaveCount(0)
     await expect.poll(() => syncRequests).toContain('GET')
     if (!(await checkbox.isChecked()) || (await interval.inputValue()) !== '5') {
       // Приведём исходные настройки к базовому состоянию теста; afterAll восстановит их.
@@ -1075,9 +1077,7 @@ test.describe('Настройки роутера', () => {
         .poll(async () => (await readRouterSettings(api)).auto_sync_interval_minutes)
         .toBe(5)
       await page.reload()
-      await expect(
-        block.getByRole('heading', { name: 'Синхронизация с конфигурацией роутера' }),
-      ).toBeVisible()
+      await expect(syncDescription).toContainText('Добавляет новые IP SLA-хосты')
     }
     await expect(checkbox).toBeChecked()
     await expect(interval).toHaveValue('5')
@@ -1118,9 +1118,7 @@ test.describe('Настройки роутера', () => {
     await expect(syncButton).toBeEnabled()
 
     await page.reload()
-    await expect(
-      block.getByRole('heading', { name: 'Синхронизация с конфигурацией роутера' }),
-    ).toBeVisible()
+    await expect(syncDescription).toContainText('Добавляет новые IP SLA-хосты')
     await expect(checkbox).not.toBeChecked()
     await expect(interval).toHaveValue('15')
     await expect(syncStatus).toContainText('Автосинхронизация отключена')

@@ -90,24 +90,24 @@ const hasSshAccess = computed(
 
 const collectorMessage = computed<{ tone: 'warning' | 'error'; text: string } | null>(() => {
   if (!props.routerAddress) {
-    return { tone: 'warning', text: 'Адрес роутера не указан — таблица NHRP-пиров недоступна.' }
+    return { tone: 'warning', text: 'Адрес роутера не указан — данные NHRP peers недоступны.' }
   }
   if (!hasSshAccess.value) {
     return {
       tone: 'warning',
-      text: 'SSH-доступ не настроен — таблица NHRP-пиров недоступна.',
+      text: 'SSH-доступ не настроен — данные NHRP peers недоступны.',
     }
   }
   if (props.collector.status === 'error' || props.collector.reason) {
     return {
       tone: 'warning',
-      text: `Не удалось обновить NHRP-пиры: ${reasonMessage(props.collector.reason)}`,
+      text: `Не удалось обновить NHRP peers: ${reasonMessage(props.collector.reason)}`,
     }
   }
   if (props.collector.stale && props.collector.last_success_at) {
     return {
       tone: 'warning',
-      text: `Данные NHRP-пиров устарели. Последнее успешное обновление: ${lastUpdated.value}.`,
+      text: `Данные NHRP peers устарели. Последнее успешное обновление: ${lastUpdated.value}.`,
     }
   }
   return null
@@ -125,7 +125,7 @@ const emptyState = computed<{
       tone: 'warning',
       icon: 'router',
       title: 'Адрес роутера не указан',
-      detail: 'Укажите адрес ESR-3250 в настройках роутера, чтобы читать таблицу NHRP-пиров по SSH.',
+      detail: 'Укажите адрес ESR-3250 в настройках роутера, чтобы читать данные NHRP peers по SSH.',
       settings: true,
     }
   }
@@ -135,7 +135,7 @@ const emptyState = computed<{
       icon: 'shield',
       title: 'SSH-доступ не настроен',
       detail:
-        'Укажите логин и пароль административной учётной записи в настройках роутера — без этого таблица NHRP-пиров недоступна.',
+        'Укажите логин и пароль административной учётной записи в настройках роутера — без этого данные NHRP peers недоступны.',
       settings: true,
     }
   }
@@ -152,7 +152,7 @@ const emptyState = computed<{
     return {
       tone: 'neutral',
       icon: 'tunnel',
-      title: 'Данные о NHRP-пирах ещё не собраны',
+      title: 'Данные NHRP peers ещё не собраны',
       detail: `Таблица NHRP читается по SSH каждые ${pollIntervalLabel.value}. Список появится после первого успешного обновления.`,
       settings: false,
     }
@@ -160,7 +160,7 @@ const emptyState = computed<{
   return {
     tone: 'neutral',
     icon: 'tunnel',
-    title: 'NHRP-пиры не обнаружены',
+    title: 'NHRP peers не обнаружены',
     detail: 'При последнем чтении таблицы NHRP роутер не вернул ни одной записи.',
     settings: false,
   }
@@ -228,13 +228,13 @@ async function saveDescription(peer: NhrpPeer): Promise<void> {
     emit('description-saved', peer.id, savedDescription)
     savingDescriptionId.value = null
     resetDescriptionEditor()
-    toast.success(`Описание NHRP-пира ${peer.tunnel_address} сохранено.`)
+    toast.success(`Описание NHRP peers ${peer.tunnel_address} сохранено.`)
     restoreDescriptionFocus(peer.id)
   } catch (error) {
     savingDescriptionId.value = null
     const message =
       fieldErrors(error).custom_description ||
-      errorMessage(error, 'Не удалось сохранить описание NHRP-пира. Попробуйте ещё раз.')
+      errorMessage(error, 'Не удалось сохранить описание NHRP peers. Попробуйте ещё раз.')
     descriptionError.value = message
     toast.error(message)
     void nextTick(() => {
@@ -266,13 +266,13 @@ async function resetPeers(): Promise<void> {
     })
     resetting.value = false
     showResetConfirm.value = false
-    toast.success(`Таблица NHRP очищена от недоступных пиров. Удалено: ${response.deleted}.`)
+    toast.success(`Данные peers очищены от недоступных пиров. Удалено: ${response.deleted}.`)
     emit('reset')
   } catch (error) {
     resetting.value = false
     const message = errorMessage(
       error,
-      'Не удалось сбросить таблицу NHRP. Попробуйте ещё раз.',
+      'Не удалось сбросить данные peers. Попробуйте ещё раз.',
     )
     resetError.value = message
     toast.error(message)
@@ -305,8 +305,7 @@ watch(
           <AppIcon name="tunnel" :size="20" />
         </span>
         <div>
-          <h3 id="nhrp-title">NHRP-пиры</h3>
-          <p>Динамические пиры NHRP, известные «Табло» по данным SSH.</p>
+          <h3 id="nhrp-title">NHRP peers</h3>
         </div>
       </div>
       <div class="nhrp-header-actions">
@@ -321,13 +320,13 @@ watch(
           :disabled="unavailableCount === 0 || resetting"
           :title="
             unavailableCount === 0
-              ? 'Нет недоступных NHRP-пиров для удаления'
-              : 'Удалить недоступные NHRP-пиры, сохранив их описания'
+              ? 'Нет недоступных NHRP peers для удаления'
+              : 'Удалить недоступные NHRP peers, сохранив их описания'
           "
           @click="openResetConfirm"
         >
           <AppIcon name="refresh" :size="14" />
-          Сбросить таблицу пиров
+          Сбросить данные peers
         </button>
       </div>
     </header>
@@ -361,7 +360,7 @@ watch(
     </div>
 
     <template v-else>
-      <div v-if="!compact" class="nhrp-table-wrap" tabindex="0" aria-label="Таблица NHRP-пиров">
+      <div v-if="!compact" class="nhrp-table-wrap" tabindex="0" aria-label="Таблица NHRP peers">
         <table class="nhrp-table">
           <thead>
             <tr>
@@ -408,7 +407,7 @@ watch(
                       maxlength="255"
                       autocomplete="off"
                       placeholder="Введите описание"
-                      :aria-label="`Описание NHRP-пира ${formatAddress(peer.tunnel_address)}`"
+                      :aria-label="`Описание NHRP peers ${formatAddress(peer.tunnel_address)}`"
                       :aria-invalid="Boolean(descriptionError)"
                       :aria-describedby="
                         descriptionError ? `nhrp-description-error-${peer.id}` : undefined
@@ -421,7 +420,7 @@ watch(
                     <button
                       type="button"
                       class="nhrp-description-action is-save"
-                      :aria-label="`Сохранить описание NHRP-пира ${formatAddress(peer.tunnel_address)}`"
+                      :aria-label="`Сохранить описание NHRP peers ${formatAddress(peer.tunnel_address)}`"
                       :disabled="savingDescriptionId === peer.id"
                       @mousedown.prevent
                       @click="saveDescription(peer)"
@@ -436,7 +435,7 @@ watch(
                     <button
                       type="button"
                       class="nhrp-description-action is-cancel"
-                      :aria-label="`Отменить описание NHRP-пира ${formatAddress(peer.tunnel_address)}`"
+                      :aria-label="`Отменить описание NHRP peers ${formatAddress(peer.tunnel_address)}`"
                       :disabled="savingDescriptionId === peer.id"
                       @mousedown.prevent
                       @click="cancelDescriptionEdit"
@@ -459,7 +458,7 @@ watch(
                   type="button"
                   class="nhrp-description-edit"
                   :class="{ 'is-empty': !peer.custom_description }"
-                  :aria-label="`Редактировать описание NHRP-пира ${formatAddress(peer.tunnel_address)}`"
+                  :aria-label="`Редактировать описание NHRP peers ${formatAddress(peer.tunnel_address)}`"
                   @click="startDescriptionEdit(peer)"
                 >
                   <span class="nhrp-description-value">
@@ -548,7 +547,7 @@ watch(
                   maxlength="255"
                   autocomplete="off"
                   placeholder="Введите описание"
-                  :aria-label="`Описание NHRP-пира ${formatAddress(peer.tunnel_address)}`"
+                  :aria-label="`Описание NHRP peers ${formatAddress(peer.tunnel_address)}`"
                   :aria-invalid="Boolean(descriptionError)"
                   :aria-describedby="descriptionError ? `nhrp-description-error-${peer.id}` : undefined"
                   :disabled="savingDescriptionId === peer.id"
@@ -559,7 +558,7 @@ watch(
                 <button
                   type="button"
                   class="nhrp-description-action is-save"
-                  :aria-label="`Сохранить описание NHRP-пира ${formatAddress(peer.tunnel_address)}`"
+                  :aria-label="`Сохранить описание NHRP peers ${formatAddress(peer.tunnel_address)}`"
                   :disabled="savingDescriptionId === peer.id"
                   @mousedown.prevent
                   @click="saveDescription(peer)"
@@ -574,7 +573,7 @@ watch(
                 <button
                   type="button"
                   class="nhrp-description-action is-cancel"
-                  :aria-label="`Отменить описание NHRP-пира ${formatAddress(peer.tunnel_address)}`"
+                  :aria-label="`Отменить описание NHRP peers ${formatAddress(peer.tunnel_address)}`"
                   :disabled="savingDescriptionId === peer.id"
                   @mousedown.prevent
                   @click="cancelDescriptionEdit"
@@ -597,7 +596,7 @@ watch(
               type="button"
               class="nhrp-description-edit"
               :class="{ 'is-empty': !peer.custom_description }"
-              :aria-label="`Редактировать описание NHRP-пира ${formatAddress(peer.tunnel_address)}`"
+              :aria-label="`Редактировать описание NHRP peers ${formatAddress(peer.tunnel_address)}`"
               @click="startDescriptionEdit(peer)"
             >
               <span class="nhrp-description-value">
@@ -619,7 +618,7 @@ watch(
 
     <ConfirmDialog
       v-if="showResetConfirm"
-      title="Сбросить таблицу NHRP-пиров?"
+      title="Сбросить данные peers?"
       :message="`Будут удалены только недоступные пиры: ${countFormatter.format(unavailableCount)}. Сохранённые описания останутся в «Табло» и вернутся, если эти пиры снова станут доступны.`"
       confirm-label="Удалить недоступные"
       tone="danger"
