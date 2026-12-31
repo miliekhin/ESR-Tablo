@@ -751,12 +751,17 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(15)
     await expect(row.locator('.availability-bars')).toHaveAttribute(
       'aria-label',
-      'Доступность за 2 часа, масштаб 5 минут: доступно — 8, недоступно — 1, без данных — 15',
+      'Доступность за 2 часа, масштаб 5 минут: доступно - 8, недоступно - 1, без данных - 15',
     )
     await expect(bars.nth(16)).toHaveAttribute('title', /недоступен/)
     await expect(bars.nth(16)).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 5 минут за последние 2 часа\./,
+      /^Каждый индикатор - 5 минут за последние 2 часа\./,
+    )
+    expect(await bars.nth(16).getAttribute('title')).not.toMatch(/[—–]/)
+    expect(await page.locator('.auto-refresh-note').getAttribute('title')).not.toMatch(/[—–]/)
+    expect(await page.locator('.availability-scale-button').first().getAttribute('title')).not.toMatch(
+      /[—–]/,
     )
     await expect(page.locator('.hosts-legend')).toHaveCount(0)
     await expect(page.locator('.hosts-card').first()).not.toContainText('Каждый индикатор')
@@ -877,11 +882,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(15)
     await expect(row.locator('.availability-bars')).toHaveAttribute(
       'aria-label',
-      'Доступность за 2 часа, масштаб 5 минут: доступно — 8, недоступно — 1, без данных — 15',
+      'Доступность за 2 часа, масштаб 5 минут: доступно - 8, недоступно - 1, без данных - 15',
     )
     await expect(bars.nth(16)).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 5 минут за последние 2 часа\./,
+      /^Каждый индикатор - 5 минут за последние 2 часа\./,
     )
     await expect(bars.nth(16)).toHaveAttribute('title', /недоступен/)
     await measureBarWidths()
@@ -901,11 +906,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(15)
     await expect(row.locator('.availability-bars')).toHaveAttribute(
       'aria-label',
-      'Доступность за 4 часа, масштаб 10 минут: доступно — 8, недоступно — 1, без данных — 15',
+      'Доступность за 4 часа, масштаб 10 минут: доступно - 8, недоступно - 1, без данных - 15',
     )
     await expect(bars.nth(16)).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 10 минут за последние 4 часа\./,
+      /^Каждый индикатор - 10 минут за последние 4 часа\./,
     )
     await measureBarWidths()
 
@@ -917,11 +922,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(15)
     await expect(row.locator('.availability-bars')).toHaveAttribute(
       'aria-label',
-      'Доступность за 12 часов, масштаб 30 минут: доступно — 8, недоступно — 1, без данных — 15',
+      'Доступность за 12 часов, масштаб 30 минут: доступно - 8, недоступно - 1, без данных - 15',
     )
     await expect(bars.nth(16)).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 30 минут за последние 12 часов\./,
+      /^Каждый индикатор - 30 минут за последние 12 часов\./,
     )
     await measureBarWidths()
 
@@ -933,11 +938,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await expect(row.locator('.availability-hour.is-unknown')).toHaveCount(15)
     await expect(row.locator('.availability-bars')).toHaveAttribute(
       'aria-label',
-      'Доступность за 24 часа, масштаб 1 час: доступно — 8, недоступно — 1, без данных — 15',
+      'Доступность за 24 часа, масштаб 1 час: доступно - 8, недоступно - 1, без данных - 15',
     )
     await expect(bars.nth(16)).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 1 час за последние 24 часа\./,
+      /^Каждый индикатор - 1 час за последние 24 часа\./,
     )
     await measureBarWidths()
 
@@ -1354,11 +1359,11 @@ test.describe('Хосты — доступность по IP SLA', () => {
     const bar = cards.nth(0).locator('.availability-hour').first()
     await expect(bar).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 5 минут за последние 2 часа\./,
+      /^Каждый индикатор - 5 минут за последние 2 часа\./,
     )
     await expect(cards.nth(1).locator('.availability-hour').first()).toHaveAttribute(
       'title',
-      /^Каждый индикатор — 5 минут за последние 2 часа\./,
+      /^Каждый индикатор - 5 минут за последние 2 часа\./,
     )
 
     const officeToggle = cards.nth(0).locator('.group-toggle-button')

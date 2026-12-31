@@ -68,22 +68,22 @@ const columns: ReadonlyArray<{ key: RouteSortKey; label: string }> = [
 ]
 
 const codeDescriptions: Record<string, string> = {
-  C: 'Connected — непосредственно подключённая сеть',
-  S: 'Static — статический маршрут',
-  R: 'RIP derived — маршрут из RIP',
-  O: 'OSPF derived — маршрут OSPF',
-  'O IA': 'OSPF inter area — межобластной маршрут OSPF',
-  'O E1': 'OSPF external type 1 — внешний маршрут OSPF',
-  'O E2': 'OSPF external type 2 — внешний маршрут OSPF',
-  B: 'BGP derived — маршрут из BGP',
-  D: 'DHCP derived — маршрут из DHCP',
-  K: 'Kernel route — маршрут ядра',
-  V: 'VRRP route — маршрут VRRP',
-  i: 'IS-IS — маршрут IS-IS',
+  C: 'Connected - непосредственно подключённая сеть',
+  S: 'Static - статический маршрут',
+  R: 'RIP derived - маршрут из RIP',
+  O: 'OSPF derived - маршрут OSPF',
+  'O IA': 'OSPF inter area - межобластной маршрут OSPF',
+  'O E1': 'OSPF external type 1 - внешний маршрут OSPF',
+  'O E2': 'OSPF external type 2 - внешний маршрут OSPF',
+  B: 'BGP derived - маршрут из BGP',
+  D: 'DHCP derived - маршрут из DHCP',
+  K: 'Kernel route - маршрут ядра',
+  V: 'VRRP route - маршрут VRRP',
+  i: 'IS-IS - маршрут IS-IS',
   L1: 'IS-IS level-1',
   L2: 'IS-IS level-2',
   ia: 'IS-IS inter area',
-  H: 'NHRP — маршрут NHRP',
+  H: 'NHRP - маршрут NHRP',
 }
 
 function routeCode(route: StaticRouteRow): string {

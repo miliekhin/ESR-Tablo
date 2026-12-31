@@ -29,17 +29,17 @@ const auth = useAuthStore()
 const toast = useToastStore()
 const countFormatter = new Intl.NumberFormat('ru-RU')
 const flagDescriptions: Record<string, string> = {
-  E: 'unique — уникальный адрес',
-  R: 'nhs — адрес next hop server',
-  U: 'used — запись используется',
-  L: 'lower-up — нижний уровень активен',
-  C: 'connected — соединение установлено',
-  G: 'group — групповой адрес',
-  Q: 'qos — применяется QoS',
-  N: 'nat — применяется NAT',
-  P: 'protected — защищённая запись',
-  I: 'Redirect-ignored — редирект игнорируется',
-  X: 'undefined — неопределённый тип',
+  E: 'unique - уникальный адрес',
+  R: 'nhs - адрес next hop server',
+  U: 'used - запись используется',
+  L: 'lower-up - нижний уровень активен',
+  C: 'connected - соединение установлено',
+  G: 'group - групповой адрес',
+  Q: 'qos - применяется QoS',
+  N: 'nat - применяется NAT',
+  P: 'protected - защищённая запись',
+  I: 'Redirect-ignored - редирект игнорируется',
+  X: 'undefined - неопределённый тип',
 }
 
 interface FlagTooltipState {
@@ -93,7 +93,7 @@ function flagSymbols(flags: string): string[] {
 
 function flagsDescription(flags: string): string {
   return flagSymbols(flags)
-    .map((symbol) => `${symbol} — ${flagDescriptions[symbol] ?? 'неизвестный флаг'}`)
+    .map((symbol) => `${symbol} - ${flagDescriptions[symbol] ?? 'неизвестный флаг'}`)
     .join('; ')
 }
 
@@ -738,7 +738,7 @@ watch(
         <ul>
           <li v-for="symbol in flagTooltip.symbols" :key="symbol">
             <code>{{ symbol }}</code>
-            <span>— {{ flagDescriptions[symbol] ?? 'неизвестный флаг' }}</span>
+            <span>- {{ flagDescriptions[symbol] ?? 'неизвестный флаг' }}</span>
           </li>
         </ul>
       </div>

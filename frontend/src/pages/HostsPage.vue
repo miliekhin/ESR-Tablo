@@ -698,7 +698,7 @@ onBeforeUnmount(() => {
             class="auto-refresh-note"
             :title="
               autoSyncEnabled
-                ? `Данные IP SLA обновляются каждые ${data.collector.interval_seconds} с, список тестов — каждые ${formatInterval(data.scanner?.interval_seconds ?? 300)}`
+                ? `Данные IP SLA обновляются каждые ${data.collector.interval_seconds} с, список тестов - каждые ${formatInterval(data.scanner?.interval_seconds ?? 300)}`
                 : `Данные IP SLA обновляются каждые ${data.collector.interval_seconds} с. Автосинхронизация списка отключена.`
             "
           >
@@ -725,8 +725,8 @@ onBeforeUnmount(() => {
                 class="availability-scale-button"
                 :class="{ 'is-active': availabilityScale === option.value }"
                 :aria-pressed="availabilityScale === option.value"
-                :aria-label="`${option.label}: одна ячейка — ${option.tooltipLabel}`"
-                :title="`Одна ячейка — ${option.tooltipLabel}`"
+                :aria-label="`${option.label}: одна ячейка - ${option.tooltipLabel}`"
+                :title="`Одна ячейка - ${option.tooltipLabel}`"
                 :disabled="activeRequest === 'scale'"
                 @click="selectAvailabilityScale(option.value)"
               >

@@ -17,6 +17,7 @@ import {
   portDisplayName,
   portUtilizationWidth,
 } from '../utils/network'
+import { asTooltipText } from '../utils/tooltipText'
 import AppIcon from './AppIcon.vue'
 import PortTrafficPanel from './PortTrafficPanel.vue'
 
@@ -282,10 +283,11 @@ function portCellTooltipText(cell: HTMLElement, port: NetworkPortSnapshot): stri
     .map((line) => line.trim())
     .filter(Boolean)
     .join('\n')
+  const tooltipText = asTooltipText(text)
 
-  if (!cell.classList.contains('port-volume')) return text
+  if (!cell.classList.contains('port-volume')) return tooltipText
   const deltaErrors = formatDeltaErrors(port)
-  return deltaErrors ? `${text}\n${deltaErrors}` : text
+  return deltaErrors ? `${tooltipText}\n${asTooltipText(deltaErrors)}` : tooltipText
 }
 
 function positionPortTooltip(event: PointerEvent): void {

@@ -28,6 +28,7 @@ import {
   formatFullDateTime,
   formatTick,
 } from '../utils/metrics'
+import { asTooltipText } from '../utils/tooltipText'
 import { useErrorToasts } from '../utils/useErrorToasts'
 import AppIcon from './AppIcon.vue'
 
@@ -218,23 +219,23 @@ function renderChart(restoreZoom?: ZoomWindow | null): void {
         callbacks: {
           title: (items) => {
             const value = Number(items[0]?.parsed.x)
-            return Number.isFinite(value) ? formatFullDateTime(value) : ''
+            return asTooltipText(Number.isFinite(value) ? formatFullDateTime(value) : '')
           },
           label: (item) => {
             const point = pointsByTime.get(Number(item.parsed.x))
             if (item.datasetIndex === 1) {
-              return point
+              return asTooltipText(point
                 ? `Неуспешные проверки: ${point.failed_checks}`
-                : 'Есть неуспешные проверки'
+                : 'Есть неуспешные проверки')
             }
-            return `Средняя задержка: ${formatLatency(item.parsed.y)}`
+            return asTooltipText(`Средняя задержка: ${formatLatency(item.parsed.y)}`)
           },
           afterLabel: (item) => {
             if (item.datasetIndex !== 0) return ''
             const point = pointsByTime.get(Number(item.parsed.x))
-            return point && point.failed_checks > 0
+            return asTooltipText(point && point.failed_checks > 0
               ? `Неуспешных проверок: ${point.failed_checks}`
-              : ''
+              : '')
           },
         },
       },

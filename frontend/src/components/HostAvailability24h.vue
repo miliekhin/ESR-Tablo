@@ -29,7 +29,7 @@ const summary = computed(() => {
   const up = props.buckets.filter((bucket) => bucket.state === 'up').length
   const down = props.buckets.filter((bucket) => bucket.state === 'down').length
   const unknown = props.buckets.length - up - down
-  return `Доступность за ${option.windowLabel}, масштаб ${option.tooltipLabel}: доступно — ${up}, недоступно — ${down}, без данных — ${unknown}`
+  return `Доступность за ${option.windowLabel}, масштаб ${option.tooltipLabel}: доступно - ${up}, недоступно - ${down}, без данных - ${unknown}`
 })
 
 function bucketTitle(bucket: HostAvailabilityBucket): string {
@@ -40,7 +40,7 @@ function bucketTitle(bucket: HostAvailabilityBucket): string {
     bucket.state === 'unknown'
       ? 'опросов не было'
       : `успешных: ${bucket.successful_checks}, неуспешных: ${bucket.failed_checks}`
-  return `Каждый индикатор — ${option.tooltipLabel} за последние ${option.windowLabel}. ${shortTime.format(start)}–${shortTime.format(end)} · ${stateLabels[bucket.state]} · ${counts}`
+  return `Каждый индикатор - ${option.tooltipLabel} за последние ${option.windowLabel}. ${shortTime.format(start)}-${shortTime.format(end)} · ${stateLabels[bucket.state]} · ${counts}`
 }
 </script>
 

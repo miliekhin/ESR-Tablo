@@ -29,6 +29,7 @@ import {
   formatTick,
 } from '../utils/metrics'
 import { formatBitRate, formatDataVolume, portDescription, portDisplayName } from '../utils/network'
+import { asTooltipText } from '../utils/tooltipText'
 import { useErrorToasts } from '../utils/useErrorToasts'
 import AppIcon from './AppIcon.vue'
 
@@ -219,9 +220,9 @@ function renderChart(restoreZoom?: ZoomWindow | null): void {
         callbacks: {
           title: (items) => {
             const value = Number(items[0]?.parsed.x)
-            return Number.isFinite(value) ? formatFullDateTime(value) : ''
+            return asTooltipText(Number.isFinite(value) ? formatFullDateTime(value) : '')
           },
-          label: (item) => `${item.dataset.label ?? ''}: ${formatBitRate(item.parsed.y)}`,
+          label: (item) => asTooltipText(`${item.dataset.label ?? ''}: ${formatBitRate(item.parsed.y)}`),
         },
       },
       zoom: {

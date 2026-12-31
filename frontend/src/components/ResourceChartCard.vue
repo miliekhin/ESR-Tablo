@@ -24,6 +24,7 @@ import {
   metricLabel,
   metricUnit,
 } from '../utils/metrics'
+import { asTooltipText } from '../utils/tooltipText'
 import AppIcon from './AppIcon.vue'
 
 Chart.register(LineController, LineElement, LinearScale, PointElement, Tooltip, Filler)
@@ -145,9 +146,9 @@ function renderChart(): void {
         callbacks: {
           title: (items) => {
             const value = items[0]?.parsed.x
-            return typeof value === 'number' ? formatFullDateTime(value) : ''
+            return asTooltipText(typeof value === 'number' ? formatFullDateTime(value) : '')
           },
-          label: (item) => `${seriesLabel}: ${formatMetric(item.parsed.y, props.kind)}`,
+          label: (item) => asTooltipText(`${seriesLabel}: ${formatMetric(item.parsed.y, props.kind)}`),
         },
       },
     },

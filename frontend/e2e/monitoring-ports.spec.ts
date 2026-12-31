@@ -692,7 +692,8 @@ test.describe('Мониторинг сетевых портов', () => {
     const nameCursor = { x: nameBox!.x + nameBox!.width - 8, y: nameBox!.y + nameBox!.height / 2 }
     await page.mouse.move(nameCursor.x, nameCursor.y)
     await expect(tooltip).toBeVisible()
-    await expect(tooltip).toContainText(longName)
+    await expect(tooltip).toContainText(longName.replace('—', '-'))
+    await expect(tooltip).not.toContainText(/[—–]/)
     await expect(tooltip).toContainText('ifIndex 1')
     const tooltipBox = await tooltip.boundingBox()
     expect(tooltipBox).not.toBeNull()
