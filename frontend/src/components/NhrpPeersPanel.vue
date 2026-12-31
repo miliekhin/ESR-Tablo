@@ -17,6 +17,7 @@ const props = defineProps<{
   collector: NhrpCollectorInfo
   routerAddress: string
   compact?: boolean
+  tunnelLabel?: string
 }>()
 
 const emit = defineEmits<{
@@ -27,6 +28,25 @@ const emit = defineEmits<{
 const auth = useAuthStore()
 const toast = useToastStore()
 const countFormatter = new Intl.NumberFormat('ru-RU')
+const flagDescriptions: Record<string, string> = {
+  E: 'unique — уникальный адрес',
+  R: 'nhs — адрес next hop server',
+  U: 'used — запись используется',
+  L: 'lower-up — нижний уровень активен',
+  C: 'connected — соединение установлено',
+  G: 'group — групповой адрес',
+  Q: 'qos — применяется QoS',
+  N: 'nat — применяется NAT',
+  P: 'protected — защищённая запись',
+  I: 'Redirect-ignored — редирект игнорируется',
+  X: 'undefined — неопределённый тип',
+}
+
+interface FlagTooltipState {
+  symbols: string[]
+  left: number
+  top: number
+}
 
 const editingPeerId = ref<number | null>(null)
 const descriptionDraft = ref('')
@@ -35,6 +55,7 @@ const savingDescriptionId = ref<number | null>(null)
 const showResetConfirm = ref(false)
 const resetting = ref(false)
 const resetError = ref('')
+const flagTooltip = ref<FlagTooltipState | null>(null)
 
 const reasonMessages: Record<string, string> = {
   router_not_configured: 'Адрес роутера не указан.',
@@ -66,6 +87,45 @@ function formatAddress(value: string): string {
   return value.trim() || '—'
 }
 
+function flagSymbols(flags: string): string[] {
+  return [...new Set(flags.trim().toUpperCase().split(''))].filter((symbol) => symbol.trim() !== '')
+}
+
+function flagsDescription(flags: string): string {
+  return flagSymbols(flags)
+    .map((symbol) => `${symbol} — ${flagDescriptions[symbol] ?? 'неизвестный флаг'}`)
+    .join('; ')
+}
+
+function flagsAriaLabel(flags: string): string {
+  return `Флаги ${flags.trim().toUpperCase()}: ${flagsDescription(flags)}`
+}
+
+function showFlagTooltip(event: Event, flags: string): void {
+  const symbols = flagSymbols(flags)
+  const target = event.currentTarget
+  if (!symbols.length || !(target instanceof HTMLElement)) {
+    flagTooltip.value = null
+    return
+  }
+  const rect = target.getBoundingClientRect()
+  const maxWidth = Math.min(320, window.innerWidth - 16)
+  const estimatedHeight = 40 + symbols.length * 20
+  let top = rect.bottom + 8
+  if (top + estimatedHeight > window.innerHeight - 8) {
+    top = Math.max(8, rect.top - estimatedHeight - 8)
+  }
+  flagTooltip.value = {
+    symbols,
+    left: Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - maxWidth - 8)),
+    top,
+  }
+}
+
+function hideFlagTooltip(): void {
+  flagTooltip.value = null
+}
+
 const sortedPeers = computed(() =>
   [...props.peers].sort((left, right) => {
     const tunnel = left.tunnel_name.localeCompare(right.tunnel_name, 'ru', { numeric: true })
@@ -78,8 +138,14 @@ const sortedPeers = computed(() =>
 )
 const availableCount = computed(() => sortedPeers.value.filter((peer) => peer.available).length)
 const unavailableCount = computed(() => sortedPeers.value.length - availableCount.value)
+const resetTunnelName = computed(() => sortedPeers.value[0]?.tunnel_name.trim() ?? '')
 const lastUpdated = computed(() => formatDayTime(props.collector.last_success_at))
 const pollIntervalLabel = computed(() => formatInterval(props.collector.interval_seconds))
+const resetConfirmMessage = computed(() => {
+  const tunnel = props.tunnelLabel || resetTunnelName.value
+  const where = tunnel ? ` туннеля «${tunnel}»` : ''
+  return `Будут удалены только недоступные пиры${where}: ${countFormatter.format(unavailableCount.value)}. Сохранённые описания останутся в «Табло» и вернутся, если эти пиры снова станут доступны.`
+})
 
 const hasSshAccess = computed(
   () =>
@@ -258,11 +324,13 @@ function closeResetConfirm(): void {
 
 async function resetPeers(): Promise<void> {
   if (resetting.value) return
+  if (!resetTunnelName.value) return
   resetting.value = true
   resetError.value = ''
   try {
     const response = await apiRequest<{ deleted: number }>('/monitoring/nhrp/peers/reset/', {
       method: 'POST',
+      body: { tunnel_name: resetTunnelName.value },
     })
     resetting.value = false
     showResetConfirm.value = false
@@ -309,7 +377,7 @@ watch(
         </div>
       </div>
       <div class="nhrp-header-actions">
-        <span class="nhrp-count" :title="`Недоступных пиров: ${unavailableCount}`">
+        <span class="nhrp-count" :title="`Недоступных пиров в этом туннеле: ${unavailableCount}`">
           Доступно: {{ countFormatter.format(availableCount) }} из
           {{ countFormatter.format(sortedPeers.length) }}
         </span>
@@ -321,7 +389,7 @@ watch(
           :title="
             unavailableCount === 0
               ? 'Нет недоступных NHRP peers для удаления'
-              : 'Удалить недоступные NHRP peers, сохранив их описания'
+              : 'Удалить недоступные NHRP peers этого туннеля, сохранив их описания'
           "
           @click="openResetConfirm"
         >
@@ -368,6 +436,7 @@ watch(
               <th scope="col">NBMA-адрес</th>
               <th scope="col">Истекает</th>
               <th scope="col">Тип</th>
+              <th scope="col">Флаги</th>
               <th scope="col">Описание</th>
               <th scope="col">Статус</th>
             </tr>
@@ -382,16 +451,27 @@ watch(
             >
               <td class="nhrp-address-cell">
                 <strong class="nhrp-address mono">{{ formatAddress(peer.tunnel_address) }}</strong>
-                <span class="nhrp-tunnel-name">
-                  <AppIcon name="tunnel" :size="13" />
-                  {{ peer.tunnel_name || '—' }}
-                </span>
               </td>
               <td class="mono">{{ formatAddress(peer.nbma_address) }}</td>
               <td class="mono">{{ peer.expire || '—' }}</td>
               <td>
                 <span class="nhrp-type-badge">{{ peer.peer_type || '—' }}</span>
-                <span v-if="peer.flags" class="nhrp-flags">{{ peer.flags }}</span>
+              </td>
+              <td class="nhrp-flags-cell">
+                <span
+                  v-if="peer.flags"
+                  class="nhrp-flags"
+                  tabindex="0"
+                  :aria-label="flagsAriaLabel(peer.flags)"
+                  @mouseenter="showFlagTooltip($event, peer.flags)"
+                  @mouseleave="hideFlagTooltip"
+                  @focus="showFlagTooltip($event, peer.flags)"
+                  @blur="hideFlagTooltip"
+                  @keydown.esc="hideFlagTooltip"
+                >
+                  {{ peer.flags }}
+                </span>
+                <span v-else class="nhrp-empty-value" aria-label="Флаги не указаны">—</span>
               </td>
               <td class="nhrp-description-cell">
                 <template v-if="editingPeerId === peer.id">
@@ -499,10 +579,6 @@ watch(
           <header class="nhrp-card-head">
             <div>
               <strong class="nhrp-address mono">{{ formatAddress(peer.tunnel_address) }}</strong>
-              <span class="nhrp-tunnel-name">
-                <AppIcon name="tunnel" :size="13" />
-                {{ peer.tunnel_name || '—' }}
-              </span>
             </div>
             <span class="nhrp-status" :class="peer.available ? 'is-available' : 'is-unavailable'">
               <span class="nhrp-status-dot" aria-hidden="true"></span>
@@ -523,7 +599,25 @@ watch(
               <dt>Тип</dt>
               <dd>
                 <span class="nhrp-type-badge">{{ peer.peer_type || '—' }}</span>
-                <span v-if="peer.flags" class="nhrp-flags">{{ peer.flags }}</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Флаги</dt>
+              <dd>
+                <span
+                  v-if="peer.flags"
+                  class="nhrp-flags"
+                  tabindex="0"
+                  :aria-label="flagsAriaLabel(peer.flags)"
+                  @mouseenter="showFlagTooltip($event, peer.flags)"
+                  @mouseleave="hideFlagTooltip"
+                  @focus="showFlagTooltip($event, peer.flags)"
+                  @blur="hideFlagTooltip"
+                  @keydown.esc="hideFlagTooltip"
+                >
+                  {{ peer.flags }}
+                </span>
+                <span v-else class="nhrp-empty-value" aria-label="Флаги не указаны">—</span>
               </dd>
             </div>
             <div v-if="!peer.available">
@@ -619,7 +713,7 @@ watch(
     <ConfirmDialog
       v-if="showResetConfirm"
       title="Сбросить данные peers?"
-      :message="`Будут удалены только недоступные пиры: ${countFormatter.format(unavailableCount)}. Сохранённые описания останутся в «Табло» и вернутся, если эти пиры снова станут доступны.`"
+      :message="resetConfirmMessage"
       confirm-label="Удалить недоступные"
       tone="danger"
       icon="trash"
@@ -629,6 +723,26 @@ watch(
     >
       <p v-if="resetError" class="nhrp-reset-error" role="alert">{{ resetError }}</p>
     </ConfirmDialog>
+
+    <Teleport to="body">
+      <div
+        v-if="flagTooltip"
+        id="nhrp-flag-tooltip"
+        class="nhrp-flag-tooltip"
+        role="tooltip"
+        :style="{ left: `${flagTooltip.left}px`, top: `${flagTooltip.top}px` }"
+      >
+        <strong class="nhrp-flag-tooltip-title">
+          Флаги NHRP: {{ flagTooltip.symbols.join(', ') }}
+        </strong>
+        <ul>
+          <li v-for="symbol in flagTooltip.symbols" :key="symbol">
+            <code>{{ symbol }}</code>
+            <span>— {{ flagDescriptions[symbol] ?? 'неизвестный флаг' }}</span>
+          </li>
+        </ul>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -842,18 +956,8 @@ watch(
   overflow-wrap: anywhere;
 }
 
-.nhrp-tunnel-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 3px;
+.nhrp-empty-value {
   color: var(--text-3);
-  font-size: 11.5px;
-  white-space: nowrap;
-}
-
-.nhrp-table td .nhrp-tunnel-name {
-  display: flex;
 }
 
 .nhrp-type-badge {
@@ -870,11 +974,33 @@ watch(
 }
 
 .nhrp-flags {
-  display: block;
-  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
   color: var(--text-3);
+  font-family: var(--font-mono);
   font-size: 11px;
+  font-weight: 600;
   line-height: 1.4;
+  letter-spacing: 0.02em;
+  cursor: help;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.nhrp-flags:hover,
+.nhrp-flags:focus-visible {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  outline: none;
+}
+
+.nhrp-flags:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 .nhrp-description-cell {
@@ -1093,7 +1219,7 @@ watch(
 }
 
 .nhrp-card-grid dd .nhrp-flags {
-  margin-top: 3px;
+  margin-top: 0;
 }
 
 .nhrp-card-description {
@@ -1122,6 +1248,54 @@ watch(
   color: var(--danger-text);
   font-size: 12.5px;
   line-height: 1.5;
+}
+
+.nhrp-flag-tooltip {
+  position: fixed;
+  z-index: 5000;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--text);
+  box-shadow: 0 10px 28px rgb(15 23 42 / 0.22);
+  color: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  pointer-events: none;
+}
+
+.nhrp-flag-tooltip-title {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.nhrp-flag-tooltip ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nhrp-flag-tooltip li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.nhrp-flag-tooltip code {
+  flex: none;
+  min-width: 16px;
+  color: inherit;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
 }
 
 @media (max-width: 1100px) {

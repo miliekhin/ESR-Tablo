@@ -319,14 +319,19 @@ def _nhrp_peer_key(peer: NhrpPeer) -> tuple[str, str, str]:
     return peer.tunnel_name, peer.tunnel_address, peer.nbma_address
 
 
-def reset_nhrp_peers() -> int:
-    """Удаляет недоступные строки NHRP, сохраняя их описания в «Табло»."""
+def reset_nhrp_peers(tunnel_name: str) -> int:
+    """Удаляет недоступные строки NHRP одного туннеля, сохраняя их описания."""
 
+    name = " ".join(str(tunnel_name or "").split())
+    if not name:
+        raise ValueError("Не указан туннель для сброса NHRP peers.")
     address = _current_router_address()
     if not address:
         return 0
     deleted, _ = NhrpPeer.objects.filter(
-        router_address=address, available=False
+        router_address=address,
+        tunnel_name__iexact=name,
+        available=False,
     ).delete()
     return deleted
 

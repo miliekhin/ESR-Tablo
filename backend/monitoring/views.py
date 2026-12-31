@@ -188,11 +188,23 @@ class MonitoringNhrpPeerDescriptionView(APIView):
 
 
 class MonitoringNhrpPeersResetView(APIView):
-    """Удаляет недоступных NHRP-пиров; их описания остаются в «Табло»."""
+    """Удаляет недоступных NHRP-пиров одного туннеля; их описания остаются."""
 
     permission_classes = [IsAdminPrincipal]
+    parser_classes = [JSONParser]
 
     def post(self, request):
-        response = Response({"deleted": reset_nhrp_peers()})
+        tunnel_name = request.data.get("tunnel_name")
+        if not isinstance(tunnel_name, str) or not tunnel_name.strip():
+            raise ValidationError(
+                {"tunnel_name": ["Укажите туннель, для которого нужно сбросить данные peers."]}
+            )
+        if len(tunnel_name) > 128:
+            raise ValidationError({"tunnel_name": ["Слишком длинное имя туннеля."]})
+        try:
+            deleted = reset_nhrp_peers(tunnel_name)
+        except ValueError as exc:
+            raise ValidationError({"tunnel_name": [str(exc)]}) from exc
+        response = Response({"deleted": deleted})
         response["Cache-Control"] = "no-store"
         return response

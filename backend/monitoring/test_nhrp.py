@@ -151,11 +151,11 @@ class NhrpPersistenceTests(TestCase):
         self.assertEqual(
             update_nhrp_peer_description(peer.pk, "  Резервный канал  ").pk, peer.pk
         )
-        self.assertEqual(reset_nhrp_peers(), 0)
+        self.assertEqual(reset_nhrp_peers("gre 2"), 0)
         self.assertEqual(NhrpPeer.objects.count(), 2)
 
         self.poll(NOW + timedelta(seconds=30), self.peers[:1])
-        self.assertEqual(reset_nhrp_peers(), 1)
+        self.assertEqual(reset_nhrp_peers("gre 2"), 1)
         self.assertEqual(
             list(NhrpPeer.objects.values_list("tunnel_address", flat=True)),
             ["10.255.255.13"],
@@ -356,24 +356,47 @@ class NhrpApiTests(ApiTestMixin, TestCase):
         self.assertEqual(forbidden.status_code, 403)
 
     def test_reset_removes_only_unavailable_and_preserves_descriptions(self):
+        other_tunnel_peer = NhrpPeer.objects.create(
+            router_address="192.168.1.1",
+            tunnel_name="gre 3",
+            tunnel_address="10.255.255.20",
+            nbma_address="185.253.41.99",
+            peer_type="dynamic",
+            flags="LCNP",
+            available=False,
+        )
         self.login(self.viewer.email, self.PASSWORD)
         self.assertEqual(
-            self.request("post", "/api/monitoring/nhrp/peers/reset/", {}).status_code,
+            self.request(
+                "post", "/api/monitoring/nhrp/peers/reset/", {"tunnel_name": "gre 2"}
+            ).status_code,
             403,
         )
         self.client = Client(enforce_csrf_checks=True)
         self.login(self.admin.email, self.PASSWORD)
-        response = self.request("post", "/api/monitoring/nhrp/peers/reset/", {})
+        url = "/api/monitoring/nhrp/peers/reset/"
+        for payload in ({}, {"tunnel_name": "   "}, {"tunnel_name": 42}, {"tunnel_name": "x" * 129}):
+            self.assertEqual(self.request("post", url, payload).status_code, 400)
+
+        response = self.request("post", url, {"tunnel_name": "  gre 2  "})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"deleted": 1})
+        self.assertTrue(NhrpPeer.objects.filter(pk=other_tunnel_peer.pk, available=False).exists())
         self.assertEqual(
             list(NhrpPeer.objects.values_list("tunnel_address", flat=True)),
-            ["10.255.255.13"],
+            ["10.255.255.13", "10.255.255.20"],
         )
         self.assertTrue(
             NhrpPeerDescription.objects.filter(
                 tunnel_address="10.255.255.19", description="Старый филиал"
             ).exists()
+        )
+        second = self.request("post", url, {"tunnel_name": "gre 3"})
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json(), {"deleted": 1})
+        self.assertEqual(
+            list(NhrpPeer.objects.values_list("tunnel_address", flat=True)),
+            ["10.255.255.13"],
         )
 
     def test_refresh_runs_monitoring_cycle_and_returns_fresh_snapshot(self):

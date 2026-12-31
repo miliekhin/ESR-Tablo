@@ -8,7 +8,7 @@ import NhrpPeersPanel from '../components/NhrpPeersPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PortTrafficPanel from '../components/PortTrafficPanel.vue'
 import { useAuthStore } from '../stores/auth'
-import type { TunnelSnapshot, TunnelsOverview } from '../types'
+import type { NhrpPeer, TunnelSnapshot, TunnelsOverview } from '../types'
 import { formatDayTime } from '../utils/metrics'
 import { formatBitRate, formatDataVolume } from '../utils/network'
 import { useErrorToasts } from '../utils/useErrorToasts'
@@ -261,6 +261,13 @@ function tunnelDescription(tunnel: TunnelSnapshot): string {
   if (custom) return custom
   if (description && description !== tunnelDisplayName(tunnel)) return description
   return `ifIndex ${tunnel.if_index}`
+}
+
+function tunnelNhrpPeers(tunnel: TunnelSnapshot): NhrpPeer[] {
+  const tunnelName = tunnel.name.trim().toLowerCase()
+  return (data.value?.nhrp_peers ?? []).filter(
+    (peer) => peer.tunnel_name.trim().toLowerCase() === tunnelName,
+  )
 }
 
 function tunnelTypeLabel(encapsulation: string): string {
@@ -610,6 +617,14 @@ onBeforeUnmount(() => {
                   <tr v-if="isExpanded(tunnel.id) && !isMobile" class="tunnel-traffic-row">
                     <td colspan="7">
                       <PortTrafficPanel :port="tunnel" kind="tunnel" :refresh-token="requestSeq" />
+                      <NhrpPeersPanel
+                        :peers="tunnelNhrpPeers(tunnel)"
+                        :collector="data.nhrp_collector"
+                        :router-address="data.router_address"
+                        :tunnel-label="tunnelDisplayName(tunnel)"
+                        @description-saved="handleNhrpDescriptionSaved"
+                        @reset="handleNhrpReset"
+                      />
                     </td>
                   </tr>
                 </template>
@@ -679,20 +694,20 @@ onBeforeUnmount(() => {
                 kind="tunnel"
                 :refresh-token="requestSeq"
               />
+              <NhrpPeersPanel
+                v-if="isExpanded(tunnel.id) && isMobile"
+                :peers="tunnelNhrpPeers(tunnel)"
+                :collector="data.nhrp_collector"
+                :router-address="data.router_address"
+                :compact="true"
+                :tunnel-label="tunnelDisplayName(tunnel)"
+                @description-saved="handleNhrpDescriptionSaved"
+                @reset="handleNhrpReset"
+              />
             </article>
           </div>
         </section>
       </template>
-
-      <NhrpPeersPanel
-        v-if="data"
-        :peers="data.nhrp_peers"
-        :collector="data.nhrp_collector"
-        :router-address="data.router_address"
-        :compact="isMobile"
-        @description-saved="handleNhrpDescriptionSaved"
-        @reset="handleNhrpReset"
-      />
     </template>
   </div>
 </template>
@@ -1200,6 +1215,11 @@ onBeforeUnmount(() => {
   margin-top: 0;
 }
 
+.tunnel-traffic-row :deep(.nhrp-panel) {
+  margin-top: 14px;
+  box-shadow: none;
+}
+
 .tunnels-empty {
   display: flex;
   align-items: center;
@@ -1371,6 +1391,11 @@ onBeforeUnmount(() => {
   .tunnel-mobile-card :deep(.traffic-panel) {
     margin-top: 14px;
     margin-bottom: 0;
+  }
+
+  .tunnel-mobile-card :deep(.nhrp-panel) {
+    margin-top: 14px;
+    box-shadow: none;
   }
 }
 
