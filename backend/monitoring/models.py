@@ -198,3 +198,96 @@ class InterfaceCollectorState(models.Model):
 
     def __str__(self) -> str:
         return f"InterfaceCollectorState<{self.status}>"
+
+
+class NhrpPeer(models.Model):
+    """Запись NHRP-таблицы, которую роутер когда-либо отдавал для текущего адреса."""
+
+    router_address = models.CharField(max_length=253)
+    tunnel_name = models.CharField(max_length=64)
+    tunnel_address = models.CharField(max_length=64)
+    nbma_address = models.CharField(max_length=64)
+    peer_type = models.CharField(max_length=24, blank=True, default="")
+    flags = models.CharField(max_length=32, blank=True, default="")
+    expire = models.CharField(max_length=32, blank=True, default="")
+    created = models.CharField(max_length=32, blank=True, default="")
+    available = models.BooleanField(default=True, db_index=True)
+    first_seen_at = models.DateTimeField(default=timezone.now)
+    last_seen_at = models.DateTimeField(default=timezone.now, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("tunnel_name", "tunnel_address", "nbma_address", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=(
+                    "router_address",
+                    "tunnel_name",
+                    "tunnel_address",
+                    "nbma_address",
+                ),
+                name="uniq_nhrp_peer_identity",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("router_address", "available"),
+                name="nhrp_peer_addr_avail_idx",
+            ),
+        ]
+        verbose_name = "NHRP-пир"
+        verbose_name_plural = "NHRP-пиры"
+
+    def __str__(self) -> str:
+        return f"NhrpPeer<{self.tunnel_name} {self.tunnel_address} {self.nbma_address}>"
+
+
+class NhrpPeerDescription(models.Model):
+    """Описание пира в «Табло»; переживает удаление строки при сбросе таблицы."""
+
+    router_address = models.CharField(max_length=253)
+    tunnel_name = models.CharField(max_length=64)
+    tunnel_address = models.CharField(max_length=64)
+    nbma_address = models.CharField(max_length=64)
+    description = models.CharField(max_length=255, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=(
+                    "router_address",
+                    "tunnel_name",
+                    "tunnel_address",
+                    "nbma_address",
+                ),
+                name="uniq_nhrp_peer_description",
+            ),
+        ]
+        verbose_name = "Описание NHRP-пира"
+        verbose_name_plural = "Описания NHRP-пиров"
+
+    def __str__(self) -> str:
+        return f"NhrpPeerDescription<{self.tunnel_address} {self.nbma_address}>"
+
+
+class NhrpCollectorState(models.Model):
+    """Последнее состояние SSH-сбора таблицы NHRP (singleton)."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    status = models.CharField(
+        max_length=24, choices=CollectorStatus.choices, default=CollectorStatus.UNKNOWN
+    )
+    last_address = models.CharField(max_length=253, blank=True, default="")
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_error_code = models.CharField(max_length=40, blank=True, default="")
+    last_error_detail = models.TextField(blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Состояние сборщика NHRP"
+        verbose_name_plural = "Состояния сборщика NHRP"
+
+    def __str__(self) -> str:
+        return f"NhrpCollectorState<{self.status}>"

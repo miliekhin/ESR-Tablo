@@ -144,9 +144,45 @@ function buildOverview(tunnels = buildTunnels()) {
       interval_seconds: 30,
       stale: false,
     },
+    nhrp_peers: [],
+    nhrp_collector: {
+      status: 'ok',
+      reason: null,
+      last_attempt_at: UPDATED_AT,
+      last_success_at: UPDATED_AT,
+      interval_seconds: 30,
+      stale: false,
+    },
     auto_sync_enabled: true,
     sync_interval_seconds: 300,
   }
+}
+
+function buildNhrpPeer(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 101,
+    tunnel_name: 'gre 2',
+    tunnel_address: '10.255.255.13',
+    nbma_address: '185.253.41.2',
+    peer_type: 'dynamic',
+    flags: 'LCNP',
+    expire: '00:09:53',
+    created: '00,06:48:51',
+    available: true,
+    first_seen_at: '2026-12-28T10:00:00Z',
+    last_seen_at: '2026-12-29T19:40:00Z',
+    custom_description: '',
+    ...overrides,
+  }
+}
+
+const OK_NHRP_COLLECTOR = {
+  status: 'ok',
+  reason: null,
+  last_attempt_at: UPDATED_AT,
+  last_success_at: UPDATED_AT,
+  interval_seconds: 30,
+  stale: false,
 }
 
 function buildTraffic(range: string) {
@@ -346,6 +382,280 @@ test.describe('Раздел «Туннели»', () => {
     await expect(cards.first().locator('.traffic-panel')).toBeVisible()
     await expect(cards.first().locator('canvas')).toBeVisible()
     await screenshot(page, 'tunnels-mobile')
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    expect(overflow).toBeLessThanOrEqual(1)
+  })
+
+  test('NHRP: показывает доступных и недоступных пиров с последним временем доступности', async ({ page }) => {
+    const available = buildNhrpPeer({ id: 101, custom_description: 'Офис Казань' })
+    const unavailable = buildNhrpPeer({
+      id: 102,
+      tunnel_name: 'gre 3',
+      tunnel_address: '10.255.255.14',
+      nbma_address: '185.253.41.115',
+      available: false,
+      flags: '',
+      expire: '00:00:21',
+      custom_description: 'Старый филиал',
+      last_seen_at: '2026-12-29T17:15:00Z',
+    })
+    await page.unroute('**/api/monitoring/tunnels/**')
+    await mockTunnels(page, {
+      overview: () => ({
+        ...buildOverview(),
+        nhrp_collector: OK_NHRP_COLLECTOR,
+        nhrp_peers: [unavailable, available],
+      }),
+    })
+    await page.goto('/tunnels')
+
+    await expect(page.getByRole('heading', { name: 'NHRP-пиры', exact: true })).toBeVisible()
+    await expect(page.locator('.nhrp-count')).toHaveText('Доступно: 1 из 2')
+    const table = page.locator('.nhrp-table')
+    await expect(table.getByRole('columnheader')).toHaveText([
+      'Туннельный адрес', 'NBMA-адрес', 'Истекает', 'Тип', 'Описание', 'Статус',
+    ])
+    await expect(table.locator('.nhrp-row')).toHaveCount(2)
+
+    const first = table.locator('.nhrp-row').nth(0)
+    await expect(first).toContainText('10.255.255.13')
+    await expect(first).toContainText('gre 2')
+    await expect(first).toContainText('185.253.41.2')
+    await expect(first).toContainText('00:09:53')
+    await expect(first).toContainText('dynamic')
+    await expect(first).toContainText('LCNP')
+    await expect(first).toContainText('Офис Казань')
+    await expect(first.locator('.nhrp-status')).toHaveText('Доступен')
+
+    const second = table.locator('.nhrp-row').nth(1)
+    await expect(second).toContainText('10.255.255.14')
+    await expect(second).toContainText('185.253.41.115')
+    await expect(second).toContainText('Старый филиал')
+    await expect(second.locator('.nhrp-status')).toHaveText('Недоступен')
+    await expect(second).toContainText('Последний раз доступен:')
+    await expect(second).toHaveClass(/is-unavailable/)
+    await expect(page.locator('.nhrp-count')).toContainText('Доступно: 1 из 2')
+    await expect(page.locator('.nhrp-notice')).toHaveCount(0)
+    await expect(page.locator('.nhrp-description-value.is-empty')).toHaveCount(0)
+
+    await screenshot(page, 'tunnels-nhrp')
+  })
+
+  test('NHRP: редактирует описание пира в ячейке и показывает ошибку сервера', async ({ page }) => {
+    const peer = buildNhrpPeer({ id: 201 })
+    const patchBodies: unknown[] = []
+    let failFirst = true
+    await page.unroute('**/api/monitoring/tunnels/**')
+    await mockTunnels(page, {
+      overview: () => ({ ...buildOverview(), nhrp_collector: OK_NHRP_COLLECTOR, nhrp_peers: [peer] }),
+    })
+    await page.route('**/api/monitoring/nhrp/peers/*/', async (route) => {
+      const request = route.request()
+      if (request.method() !== 'PATCH') {
+        await route.fallback()
+        return
+      }
+      patchBodies.push(request.postDataJSON())
+      if (failFirst) {
+        failFirst = false
+        await route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: JSON.stringify({ custom_description: ['Сервер отклонил описание.'] }),
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ peer: { id: peer.id, custom_description: 'Новый офис' } }),
+      })
+    })
+    await page.goto('/tunnels')
+    const row = page.locator('.nhrp-row').first()
+    await expect(row.locator('.nhrp-description-edit')).toContainText('Добавить описание')
+
+    await row.locator('.nhrp-description-edit').click()
+    const input = row.locator('.nhrp-description-input')
+    await expect(input).toBeVisible()
+    await expect(input).toBeFocused()
+    await input.fill('Новый офис')
+    await input.press('Enter')
+
+    await expect(row.locator('.nhrp-description-error')).toHaveText('Сервер отклонил описание.')
+    await expect(row.locator('.nhrp-description-input')).toHaveValue('Новый офис')
+    await expect(page.locator('.toast-error').last()).toContainText('Сервер отклонил описание.')
+    expect(patchBodies).toHaveLength(1)
+    expect(patchBodies[0]).toEqual({ custom_description: 'Новый офис' })
+
+    await input.press('Escape')
+    await expect(row.locator('.nhrp-description-input')).toHaveCount(0)
+    await expect(row.locator('.nhrp-description-edit')).toContainText('Добавить описание')
+
+    await row.locator('.nhrp-description-edit').click()
+    await row.locator('.nhrp-description-input').fill('Новый офис')
+    await row.locator('.nhrp-description-action.is-save').click()
+
+    await expect(row.locator('.nhrp-description-edit')).toContainText('Новый офис')
+    await expect(row.locator('.nhrp-description-input')).toHaveCount(0)
+    await expect(row.locator('.nhrp-description-value')).toHaveText('Новый офис')
+    await expect(page.locator('.toast-info').last()).toContainText('Описание NHRP-пира 10.255.255.13 сохранено.')
+    expect(patchBodies).toHaveLength(2)
+    expect(patchBodies[1]).toEqual({ custom_description: 'Новый офис' })
+  })
+
+  test('NHRP: сбрасывает только недоступных пиров через подтверждение и показывает ошибку API', async ({ page }) => {
+    let peers = [
+      buildNhrpPeer({ id: 301 }),
+      buildNhrpPeer({ id: 302, tunnel_name: 'gre 3', tunnel_address: '10.255.255.14', available: false }),
+      buildNhrpPeer({ id: 303, tunnel_name: 'gre 4', tunnel_address: '10.255.255.15', available: false }),
+    ]
+    let resetCalls = 0
+    let failReset = true
+    await page.unroute('**/api/monitoring/tunnels/**')
+    await mockTunnels(page, {
+      overview: () => ({ ...buildOverview(), nhrp_collector: OK_NHRP_COLLECTOR, nhrp_peers: peers }),
+    })
+    await page.route('**/api/monitoring/nhrp/peers/reset/', async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      resetCalls += 1
+      if (failReset) {
+        failReset = false
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Сервис временно недоступен.' }),
+        })
+        return
+      }
+      const deleted = peers.filter((peer) => !peer.available).length
+      peers = peers.filter((peer) => peer.available)
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ deleted }),
+      })
+    })
+    await page.goto('/tunnels')
+
+    const resetButton = page.locator('.nhrp-reset-button')
+    await expect(resetButton).toBeEnabled()
+    await resetButton.click()
+    let dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('Сбросить таблицу NHRP-пиров?')
+    await expect(dialog).toContainText('недоступные пиры: 2')
+    await dialog.getByRole('button', { name: 'Отмена', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(resetCalls).toBe(0)
+
+    await resetButton.click()
+    dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: 'Удалить недоступные', exact: true }).click()
+    await expect(dialog.locator('.nhrp-reset-error')).toContainText('Сервис временно недоступен.')
+    await expect(page.locator('.toast-error').last()).toContainText('Сервис временно недоступен.')
+    expect(resetCalls).toBe(1)
+    await expect(page.locator('.nhrp-row')).toHaveCount(3)
+
+    await dialog.getByRole('button', { name: 'Удалить недоступные', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.locator('.nhrp-row')).toHaveCount(1)
+    await expect(page.locator('.nhrp-count')).toHaveText('Доступно: 1 из 1')
+    await expect(resetButton).toBeDisabled()
+    await expect(page.locator('.toast-info').last()).toContainText('Удалено: 2.')
+    expect(resetCalls).toBe(2)
+  })
+
+  test('NHRP: показывает пустые состояния SSH, ошибки, ожидания и устаревших данных', async ({ page }) => {
+    let mode: 'ssh' | 'error' | 'unknown' | 'empty' | 'stale' = 'ssh'
+    await page.unroute('**/api/monitoring/tunnels/**')
+    await mockTunnels(page, {
+      overview: () => {
+        const base = { ...buildOverview(), nhrp_collector: { ...OK_NHRP_COLLECTOR } }
+        if (mode === 'ssh') {
+          return {
+            ...base,
+            nhrp_peers: [],
+            nhrp_collector: { ...base.nhrp_collector, status: 'not_configured', reason: 'ssh_not_configured', stale: true, last_success_at: null },
+          }
+        }
+        if (mode === 'error') {
+          return {
+            ...base,
+            nhrp_peers: [],
+            nhrp_collector: { ...base.nhrp_collector, status: 'error', reason: 'ssh_timeout', stale: true },
+          }
+        }
+        if (mode === 'unknown') {
+          return {
+            ...base,
+            nhrp_peers: [],
+            nhrp_collector: { ...base.nhrp_collector, status: 'unknown', reason: null, stale: true, last_success_at: null },
+          }
+        }
+        if (mode === 'stale') {
+          return { ...base, nhrp_peers: [buildNhrpPeer({ id: 401 })], nhrp_collector: { ...base.nhrp_collector, stale: true } }
+        }
+        return base
+      },
+    })
+    await page.goto('/tunnels')
+
+    const empty = page.locator('.nhrp-empty')
+    await expect(empty.getByRole('heading', { name: 'SSH-доступ не настроен' })).toBeVisible()
+    await expect(empty.getByRole('link', { name: 'Перейти в настройки' })).toBeVisible()
+
+    mode = 'error'
+    await page.getByRole('button', { name: 'Обновить данные о туннелях' }).click()
+    await expect(empty.getByRole('heading', { name: 'Не удалось получить таблицу NHRP' })).toBeVisible()
+    await expect(empty).toContainText('Роутер не ответил на SSH-запрос вовремя.')
+
+    mode = 'unknown'
+    await page.getByRole('button', { name: 'Обновить данные о туннелях' }).click()
+    await expect(empty.getByRole('heading', { name: 'Данные о NHRP-пирах ещё не собраны' })).toBeVisible()
+
+    mode = 'empty'
+    await page.getByRole('button', { name: 'Обновить данные о туннелях' }).click()
+    await expect(empty.getByRole('heading', { name: 'NHRP-пиры не обнаружены' })).toBeVisible()
+
+    mode = 'stale'
+    await page.getByRole('button', { name: 'Обновить данные о туннелях' }).click()
+    await expect(page.locator('.nhrp-notice')).toContainText('Данные NHRP-пиров устарели.')
+    await expect(page.locator('.nhrp-row')).toHaveCount(1)
+  })
+
+  test('NHRP: мобильная версия показывает карточки без горизонтальной прокрутки', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const available = buildNhrpPeer({ id: 501, custom_description: 'Офис Казань' })
+    const unavailable = buildNhrpPeer({
+      id: 502,
+      tunnel_name: 'gre 3',
+      tunnel_address: '10.255.255.14',
+      available: false,
+      last_seen_at: '2026-12-29T17:15:00Z',
+    })
+    await page.unroute('**/api/monitoring/tunnels/**')
+    await mockTunnels(page, {
+      overview: () => ({
+        ...buildOverview(),
+        nhrp_collector: OK_NHRP_COLLECTOR,
+        nhrp_peers: [available, unavailable],
+      }),
+    })
+    await page.goto('/tunnels')
+
+    await expect(page.locator('.nhrp-table-wrap')).toHaveCount(0)
+    const cards = page.locator('.nhrp-mobile-list .nhrp-card')
+    await expect(cards).toHaveCount(2)
+    await expect(cards.nth(0)).toContainText('10.255.255.13')
+    await expect(cards.nth(0)).toContainText('Офис Казань')
+    await expect(cards.nth(1)).toContainText('10.255.255.14')
+    await expect(cards.nth(1)).toContainText('Недоступен')
+    await expect(cards.nth(1)).toContainText('Последний раз доступен:')
+    await expect(page.locator('.nhrp-count')).toHaveText('Доступно: 1 из 2')
+    await screenshot(page, 'tunnels-nhrp-mobile')
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(1)
   })

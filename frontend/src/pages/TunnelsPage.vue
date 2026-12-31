@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 
 import { apiRequest, errorMessage } from '../api/http'
 import AppIcon from '../components/AppIcon.vue'
+import NhrpPeersPanel from '../components/NhrpPeersPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PortTrafficPanel from '../components/PortTrafficPanel.vue'
 import { useAuthStore } from '../stores/auth'
@@ -376,6 +377,15 @@ function retryFromEmpty(): void {
   refreshNow()
 }
 
+function handleNhrpDescriptionSaved(peerId: number, description: string): void {
+  const peer = data.value?.nhrp_peers.find((item) => item.id === peerId)
+  if (peer) peer.custom_description = description
+}
+
+function handleNhrpReset(): void {
+  void loadTunnels('refresh')
+}
+
 watch(
   () => data.value?.tunnels,
   (list) => {
@@ -411,7 +421,7 @@ onBeforeUnmount(() => {
     <PageHeader
       kicker="Сетевые подключения"
       title="Туннели"
-      description="Туннельные интерфейсы Eltex ESR-3250, обнаруженные по данным SNMP."
+      description="Туннельные интерфейсы и динамические NHRP-пиры Eltex ESR-3250."
     >
       <template #actions>
         <button
@@ -670,6 +680,16 @@ onBeforeUnmount(() => {
           </div>
         </section>
       </template>
+
+      <NhrpPeersPanel
+        v-if="data"
+        :peers="data.nhrp_peers"
+        :collector="data.nhrp_collector"
+        :router-address="data.router_address"
+        :compact="isMobile"
+        @description-saved="handleNhrpDescriptionSaved"
+        @reset="handleNhrpReset"
+      />
     </template>
   </div>
 </template>

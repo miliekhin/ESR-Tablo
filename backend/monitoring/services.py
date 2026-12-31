@@ -16,9 +16,13 @@ from .models import (
     CollectorStatus,
     InterfaceCollectorState,
     MetricSample,
+    NhrpCollectorState,
+    NhrpPeer,
+    NhrpPeerDescription,
     NetworkInterface,
     NetworkInterfaceSample,
 )
+from .nhrp import NhrpParseError, collect_nhrp_peers
 from .snmp_metrics import (
     PHYSICAL_ETHERNET_IF_TYPES,
     TUNNEL_IF_TYPE,
@@ -108,6 +112,27 @@ def _save_interface_state(
     success_at: datetime | None = None,
 ) -> InterfaceCollectorState:
     state, _ = InterfaceCollectorState.objects.get_or_create(pk=1)
+    state.status = status
+    state.last_address = address
+    state.last_attempt_at = attempted_at
+    state.last_error_code = reason
+    state.last_error_detail = detail[:500]
+    if success_at is not None:
+        state.last_success_at = success_at
+    state.save()
+    return state
+
+
+def _save_nhrp_state(
+    *,
+    status: str,
+    attempted_at: datetime,
+    address: str,
+    reason: str = "",
+    detail: str = "",
+    success_at: datetime | None = None,
+) -> NhrpCollectorState:
+    state, _ = NhrpCollectorState.objects.get_or_create(pk=1)
     state.status = status
     state.last_address = address
     state.last_attempt_at = attempted_at
@@ -290,6 +315,144 @@ def _save_interface_reading(
         return 0
 
 
+def _nhrp_peer_key(peer: NhrpPeer) -> tuple[str, str, str]:
+    return peer.tunnel_name, peer.tunnel_address, peer.nbma_address
+
+
+def reset_nhrp_peers() -> int:
+    """Удаляет недоступные строки NHRP, сохраняя их описания в «Табло»."""
+
+    address = _current_router_address()
+    if not address:
+        return 0
+    deleted, _ = NhrpPeer.objects.filter(
+        router_address=address, available=False
+    ).delete()
+    return deleted
+
+
+def _refresh_nhrp_peers(
+    router: RouterSettings | None,
+    address: str,
+    attempted_at: datetime,
+) -> int:
+    """Читает ``show ip nhrp peers`` по SSH и обновляет доступность записей.
+
+    Ошибки SSH/разбора не меняют доступность ранее известных пиров: снимок
+    просто помечается ошибочным, чтобы не терять историю из-за недоступного
+    роутера. При успешном чтении отсутствующие в выводе пиры становятся
+    недоступными, а их ``last_seen_at`` сохраняет время последнего появления.
+    """
+
+    username = (router.ssh_username.strip() if router is not None else "")[:128]
+    password = router.ssh_password if router is not None else ""
+    if not username or not password:
+        _save_nhrp_state(
+            status=CollectorStatus.NOT_CONFIGURED,
+            attempted_at=attempted_at,
+            address=address,
+            reason="ssh_not_configured",
+            detail="Логин или пароль SSH не указаны.",
+        )
+        return 0
+
+    try:
+        peers = collect_nhrp_peers(address, username, password)
+    except NhrpParseError as exc:
+        _save_nhrp_state(
+            status=CollectorStatus.ERROR,
+            attempted_at=attempted_at,
+            address=address,
+            reason="nhrp_parse_error",
+            detail=str(exc),
+        )
+        logger.warning("Не удалось разобрать NHRP-таблицу %s: %s", address, exc)
+        return 0
+    except Exception as exc:
+        from hosts.router_config import RouterCliError
+
+        if isinstance(exc, RouterCliError):
+            reason, detail = exc.error_code, exc.detail
+        else:
+            logger.exception("Непредвиденная ошибка сбора NHRP с %s.", address)
+            reason, detail = "nhrp_error", "Непредвиденная ошибка сбора NHRP."
+        _save_nhrp_state(
+            status=CollectorStatus.ERROR,
+            attempted_at=attempted_at,
+            address=address,
+            reason=reason,
+            detail=detail,
+        )
+        logger.warning("NHRP-таблица с %s не получена: %s.", address, detail)
+        return 0
+
+    try:
+        with transaction.atomic():
+            existing = list(
+                NhrpPeer.objects.select_for_update().filter(router_address=address)
+            )
+            by_key = {_nhrp_peer_key(peer): peer for peer in existing}
+            seen: set[tuple[str, str, str]] = set()
+            for item in peers:
+                key = (item.tunnel_name, item.tunnel_address, item.nbma_address)
+                seen.add(key)
+                peer = by_key.get(key)
+                if peer is None:
+                    peer = NhrpPeer.objects.create(
+                        router_address=address,
+                        tunnel_name=item.tunnel_name,
+                        tunnel_address=item.tunnel_address,
+                        nbma_address=item.nbma_address,
+                        peer_type=item.peer_type,
+                        flags=item.flags,
+                        expire=item.expire,
+                        created=item.created,
+                        available=True,
+                        first_seen_at=attempted_at,
+                        last_seen_at=attempted_at,
+                    )
+                    by_key[key] = peer
+                else:
+                    peer.peer_type = item.peer_type
+                    peer.flags = item.flags
+                    peer.expire = item.expire
+                    peer.created = item.created
+                    peer.available = True
+                    peer.last_seen_at = attempted_at
+                    peer.save(
+                        update_fields=(
+                            "peer_type",
+                            "flags",
+                            "expire",
+                            "created",
+                            "available",
+                            "last_seen_at",
+                            "updated_at",
+                        )
+                    )
+            for key, peer in by_key.items():
+                if key not in seen and peer.available:
+                    peer.available = False
+                    peer.save(update_fields=("available", "updated_at"))
+            _save_nhrp_state(
+                status=CollectorStatus.OK,
+                attempted_at=attempted_at,
+                address=address,
+                success_at=attempted_at,
+            )
+        return len(peers)
+    except Exception:
+        logger.exception("Не удалось сохранить NHRP-таблицу %s.", address)
+        _save_nhrp_state(
+            status=CollectorStatus.ERROR,
+            attempted_at=attempted_at,
+            address=address,
+            reason="nhrp_storage_error",
+            detail="Не удалось сохранить данные NHRP-таблицы.",
+        )
+        return 0
+
+
 def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
     """Один цикл сбора: настройки → SNMP → MetricSample/CollectorState."""
 
@@ -308,6 +471,13 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             detail="Адрес роутера не указан.",
         )
         _save_interface_state(
+            status=CollectorStatus.NOT_CONFIGURED,
+            attempted_at=attempted_at,
+            address="",
+            reason=ROUTER_NOT_CONFIGURED,
+            detail="Адрес роутера не указан.",
+        )
+        _save_nhrp_state(
             status=CollectorStatus.NOT_CONFIGURED,
             attempted_at=attempted_at,
             address="",
@@ -333,6 +503,13 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             reason=SNMP_NOT_CONFIGURED,
             detail="Логин или пароль SNMP не указаны.",
         )
+        _save_nhrp_state(
+            status=CollectorStatus.NOT_CONFIGURED,
+            attempted_at=attempted_at,
+            address=address,
+            reason=SNMP_NOT_CONFIGURED,
+            detail="Логин или пароль SNMP не указаны.",
+        )
         return None
 
     try:
@@ -346,6 +523,13 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             detail=exc.detail,
         )
         _save_interface_state(
+            status=CollectorStatus.ERROR,
+            attempted_at=attempted_at,
+            address=address,
+            reason=exc.reason,
+            detail=exc.detail,
+        )
+        _save_nhrp_state(
             status=CollectorStatus.ERROR,
             attempted_at=attempted_at,
             address=address,
@@ -369,6 +553,13 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             detail="Непредвиденная ошибка сбора.",
         )
         _save_interface_state(
+            status=CollectorStatus.ERROR,
+            attempted_at=attempted_at,
+            address=address,
+            reason=SNMP_ERROR,
+            detail="Непредвиденная ошибка сбора.",
+        )
+        _save_nhrp_state(
             status=CollectorStatus.ERROR,
             attempted_at=attempted_at,
             address=address,
@@ -411,6 +602,7 @@ def run_monitoring_cycle(now: datetime | None = None) -> MetricSample | None:
             success_at=attempted_at,
         )
     _save_interface_reading(address, attempted_at, reading)
+    _refresh_nhrp_peers(router, address, attempted_at)
     return sample
 
 
@@ -648,10 +840,106 @@ def build_tunnels_payload(now: datetime | None = None) -> dict:
         "router_address": address,
         "generated_at": iso_utc(now_utc),
         "tunnels": tunnels,
+        "nhrp_peers": _nhrp_peers_payload(address),
+        "nhrp_collector": _nhrp_collector_payload(address, now_utc),
         "collector": _interface_collector_payload(address, now_utc, observer_at),
         "auto_sync_enabled": auto_sync_enabled,
         "sync_interval_seconds": sync_interval_seconds,
     }
+
+
+def _nhrp_peers_payload(address: str) -> list[dict]:
+    if not address:
+        return []
+    descriptions = {
+        _nhrp_peer_key(description): description.description
+        for description in NhrpPeerDescription.objects.filter(router_address=address)
+    }
+    return [
+        {
+            "id": peer.pk,
+            "tunnel_name": peer.tunnel_name,
+            "tunnel_address": peer.tunnel_address,
+            "nbma_address": peer.nbma_address,
+            "peer_type": peer.peer_type,
+            "flags": peer.flags,
+            "expire": peer.expire,
+            "created": peer.created,
+            "available": peer.available,
+            "first_seen_at": iso_utc(peer.first_seen_at),
+            "last_seen_at": iso_utc(peer.last_seen_at),
+            "custom_description": descriptions.get(_nhrp_peer_key(peer), ""),
+        }
+        for peer in NhrpPeer.objects.filter(router_address=address)
+    ]
+
+
+def _nhrp_collector_payload(address: str, now: datetime) -> dict:
+    state = NhrpCollectorState.objects.filter(pk=1).first()
+    state_matches = state is not None and state.last_address == address
+    status = state.status if state_matches else CollectorStatus.UNKNOWN
+    reason = (
+        state.last_error_code
+        if state_matches
+        and state is not None
+        and state.status != CollectorStatus.OK
+        and state.last_error_code
+        else None
+    )
+    last_success = state.last_success_at if state_matches and state else None
+    stale = last_success is None or (
+        now - last_success
+    ).total_seconds() > get_stale_after_seconds()
+    return {
+        "status": status,
+        "reason": reason,
+        "last_attempt_at": iso_utc(state.last_attempt_at)
+        if state_matches and state and state.last_attempt_at
+        else None,
+        "last_success_at": iso_utc(last_success) if last_success else None,
+        "interval_seconds": get_poll_interval_seconds(),
+        "stale": stale,
+    }
+
+
+class NhrpPeerNotFound(LookupError):
+    """Пир NHRP не найден в таблице текущего роутера."""
+
+
+def update_nhrp_peer_description(
+    peer_id: int, raw_description: object
+) -> NhrpPeer:
+    """Сохраняет описание пира в «Табло», не меняя конфигурацию роутера."""
+
+    if not isinstance(raw_description, str):
+        raise ValueError("Описание пира должно быть строкой.")
+    description = raw_description.strip()
+    if len(description) > 255:
+        raise ValueError("Описание пира не должно превышать 255 символов.")
+    address = _current_router_address()
+    peer = (
+        NhrpPeer.objects.filter(pk=peer_id, router_address=address).first()
+        if address
+        else None
+    )
+    if peer is None:
+        raise NhrpPeerNotFound("Пир NHRP не найден.")
+    identity = {
+        "router_address": peer.router_address,
+        "tunnel_name": peer.tunnel_name,
+        "tunnel_address": peer.tunnel_address,
+        "nbma_address": peer.nbma_address,
+    }
+    if description:
+        note = NhrpPeerDescription.objects.filter(**identity).first()
+        if note is None:
+            NhrpPeerDescription.objects.create(description=description, **identity)
+        elif note.description != description:
+            note.description = description
+            note.save(update_fields=["description", "updated_at"])
+    else:
+        NhrpPeerDescription.objects.filter(**identity).delete()
+    return peer
 
 
 def _series_summary(values: list[float]) -> dict:

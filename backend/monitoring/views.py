@@ -10,14 +10,18 @@ from accounts.permissions import IsAdminPrincipal
 from accounts.principals import Principal
 from accounts.sections import SECTION_MONITORING
 
+from .models import NhrpPeerDescription
 from .services import (
     DEFAULT_RANGE,
     RANGE_OPTIONS,
     NetworkInterfaceNotFound,
+    NhrpPeerNotFound,
     build_metrics_payload,
     build_port_traffic_payload,
     build_tunnel_traffic_payload,
     build_tunnels_payload,
+    reset_nhrp_peers,
+    update_nhrp_peer_description,
     update_network_port_description,
 )
 
@@ -127,5 +131,53 @@ class MonitoringPortDescriptionView(APIView):
                 }
             }
         )
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class MonitoringNhrpPeerDescriptionView(APIView):
+    """Описание NHRP-пира хранится только в базе «Табло»."""
+
+    permission_classes = [IsAdminPrincipal]
+    parser_classes = [JSONParser]
+
+    def patch(self, request, peer_id: int):
+        if "custom_description" not in request.data:
+            raise ValidationError(
+                {"custom_description": ["Передайте описание пира в поле custom_description."]}
+            )
+        try:
+            peer = update_nhrp_peer_description(
+                peer_id, request.data.get("custom_description")
+            )
+        except ValueError as exc:
+            raise ValidationError({"custom_description": [str(exc)]}) from exc
+        except NhrpPeerNotFound as exc:
+            raise NotFound("Пир NHRP не найден.") from exc
+        note = NhrpPeerDescription.objects.filter(
+            router_address=peer.router_address,
+            tunnel_name=peer.tunnel_name,
+            tunnel_address=peer.tunnel_address,
+            nbma_address=peer.nbma_address,
+        ).first()
+        response = Response(
+            {
+                "peer": {
+                    "id": peer.pk,
+                    "custom_description": note.description if note is not None else "",
+                }
+            }
+        )
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class MonitoringNhrpPeersResetView(APIView):
+    """Удаляет недоступных NHRP-пиров; их описания остаются в «Табло»."""
+
+    permission_classes = [IsAdminPrincipal]
+
+    def post(self, request):
+        response = Response({"deleted": reset_nhrp_peers()})
         response["Cache-Control"] = "no-store"
         return response

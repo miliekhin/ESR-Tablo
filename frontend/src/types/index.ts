@@ -398,10 +398,36 @@ export interface TunnelSnapshot extends NetworkPortSnapshot {
   tunnel_encapsulation: string
 }
 
+export interface NhrpPeer {
+  id: number
+  tunnel_name: string
+  tunnel_address: string
+  nbma_address: string
+  peer_type: string
+  flags: string
+  expire: string
+  created: string
+  available: boolean
+  first_seen_at: string
+  last_seen_at: string
+  custom_description: string
+}
+
+export interface NhrpCollectorInfo {
+  status: 'unknown' | 'ok' | 'error' | 'not_configured'
+  reason: string | null
+  last_attempt_at: string | null
+  last_success_at: string | null
+  interval_seconds: number
+  stale: boolean
+}
+
 export interface TunnelsOverview {
   router_address: string
   generated_at: string
   tunnels: TunnelSnapshot[]
+  nhrp_peers: NhrpPeer[]
+  nhrp_collector: NhrpCollectorInfo
   collector: NetworkPortsCollectorInfo
   auto_sync_enabled: boolean
   sync_interval_seconds: number

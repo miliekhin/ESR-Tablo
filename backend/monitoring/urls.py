@@ -2,6 +2,8 @@ from django.urls import path
 
 from .views import (
     MonitoringMetricsView,
+    MonitoringNhrpPeerDescriptionView,
+    MonitoringNhrpPeersResetView,
     MonitoringPortDescriptionView,
     MonitoringPortTrafficView,
     MonitoringTunnelTrafficView,
@@ -15,6 +17,16 @@ urlpatterns = [
         "tunnels/<int:tunnel_id>/traffic/",
         MonitoringTunnelTrafficView.as_view(),
         name="monitoring-tunnel-traffic",
+    ),
+    path(
+        "nhrp/peers/reset/",
+        MonitoringNhrpPeersResetView.as_view(),
+        name="monitoring-nhrp-peers-reset",
+    ),
+    path(
+        "nhrp/peers/<int:peer_id>/",
+        MonitoringNhrpPeerDescriptionView.as_view(),
+        name="monitoring-nhrp-peer-description",
     ),
     path(
         "ports/<int:interface_id>/traffic/",
