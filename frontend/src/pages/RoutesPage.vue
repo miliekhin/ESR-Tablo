@@ -1569,35 +1569,17 @@ onBeforeUnmount(() => {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
-  color: var(--text-3);
+  color: var(--text-2);
   font-size: 15px;
   line-height: 1;
-}
-
-.fib-mark.is-on {
-  background: var(--success-soft);
-  color: var(--success);
-}
-
-.fib-mark.is-off {
-  background: var(--danger-soft);
-  color: var(--danger);
 }
 
 .fib-inline {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  color: var(--text-2);
   font-weight: 600;
-}
-
-.fib-inline.is-on {
-  color: var(--success);
-}
-
-.fib-inline.is-off {
-  color: var(--danger);
 }
 
 .route-vrf {

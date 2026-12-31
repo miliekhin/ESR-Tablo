@@ -291,6 +291,22 @@ test.describe('Маршруты', () => {
       'aria-label',
       'Маршрут не установлен в FIB',
     )
+    const tableTextColor = await table.locator('tr').first().locator('td').nth(1).evaluate(
+      (element) => getComputedStyle(element).color,
+    )
+    for (const state of ['is-on', 'is-off']) {
+      const markStyle = await table.locator(`.fib-mark.${state}`).first().evaluate((element) => {
+        const style = getComputedStyle(element)
+        return {
+          color: style.color,
+          background: style.backgroundColor,
+          borderWidth: style.borderTopWidth,
+        }
+      })
+      expect(markStyle.color).toBe(tableTextColor)
+      expect(markStyle.background).toBe('rgba(0, 0, 0, 0)')
+      expect(markStyle.borderWidth).toBe('0px')
+    }
     await screenshot(page, 'routes-desktop')
 
     await page.setViewportSize({ width: 390, height: 844 })
@@ -302,6 +318,17 @@ test.describe('Маршруты', () => {
     await expect(page.locator('.routes-mobile-list')).toContainText('Основной маршрут в интернет')
     await expect(page.locator('.routes-mobile-list .fib-inline.is-on')).toHaveCount(6)
     await expect(page.locator('.routes-mobile-list .fib-inline.is-off')).toHaveCount(1)
+    const mobileTextColor = await page
+      .locator('.routes-mobile-list .route-mobile-grid dd')
+      .first()
+      .evaluate((element) => getComputedStyle(element).color)
+    for (const state of ['is-on', 'is-off']) {
+      const markColor = await page
+        .locator(`.routes-mobile-list .fib-inline.${state}`)
+        .first()
+        .evaluate((element) => getComputedStyle(element).color)
+      expect(markColor).toBe(mobileTextColor)
+    }
     await expect
       .poll(() =>
         page.evaluate(() => {
