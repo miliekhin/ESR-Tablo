@@ -371,8 +371,9 @@ test.describe('Раздел «Туннели»', () => {
 
     mode = 'stale'
     await page.getByRole('button', { name: 'Обновить данные о туннелях' }).click()
-    await expect(page.locator('.tunnels-banner')).toContainText('Данные о туннелях устарели')
-    await expect(page.getByText('Данные о туннелях устарели', { exact: true }).first()).toBeVisible()
+    await expect(page.locator('.tunnels-summary .summary-title')).toHaveText('Данные о туннелях устарели')
+    await expect(page.locator('.tunnels-summary')).toContainText('Последний успешный SNMP-опрос')
+    await expect(page.locator('.tunnels-banner')).toHaveCount(0)
 
     mode = 'empty'
     await page.getByRole('button', { name: 'Обновить данные о туннелях' }).click()

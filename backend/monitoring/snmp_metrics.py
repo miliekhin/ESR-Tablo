@@ -90,10 +90,12 @@ IF_OPER_STATUS_LABELS = {
 }
 
 # Коллектор работает в фоне и может позволить себе более терпеливую проверку,
-# чем интерактивная проверка доступности SNMP на странице настроек.
-COLLECTOR_SNMP_TIMEOUT_SECONDS = 4.0
-COLLECTOR_SNMP_RETRIES = 1
-METRICS_DEADLINE_SECONDS = 15.0
+# чем интерактивная проверка доступности SNMP на странице настроек. На ESR-3250
+# отдельные столбцы IF-MIB могут отвечать 3–4 секунды: при коротком общем лимите
+# сбор портов и туннелей обрывался, хотя роутер был доступен.
+COLLECTOR_SNMP_TIMEOUT_SECONDS = 3.0
+COLLECTOR_SNMP_RETRIES = 3
+METRICS_DEADLINE_SECONDS = 60.0
 
 STAGE_CONNECTION = "подключение к SNMP-серверу"
 STAGE_CPU = "CPU (cpmCPUTotal1minRev)"

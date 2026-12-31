@@ -97,9 +97,9 @@ class SnmpMetricsCalculationTests(SimpleTestCase):
     def test_collector_uses_longer_timeout_retry_and_deadline_than_settings_probe(self):
         from accounts.snmp_availability import SNMP_RETRIES, SNMP_TIMEOUT_SECONDS
 
-        self.assertEqual(COLLECTOR_SNMP_TIMEOUT_SECONDS, 4.0)
-        self.assertEqual(COLLECTOR_SNMP_RETRIES, 1)
-        self.assertEqual(METRICS_DEADLINE_SECONDS, 15.0)
+        self.assertEqual(COLLECTOR_SNMP_TIMEOUT_SECONDS, 3.0)
+        self.assertEqual(COLLECTOR_SNMP_RETRIES, 3)
+        self.assertEqual(METRICS_DEADLINE_SECONDS, 60.0)
         # Интерактивная проверка SNMP на странице настроек не должна замедляться.
         self.assertEqual(SNMP_TIMEOUT_SECONDS, 2.0)
         self.assertEqual(SNMP_RETRIES, 0)

@@ -229,28 +229,6 @@ const emptyState = computed<{
   }
 })
 
-const stateBanner = computed<{ tone: 'warning' | 'error'; icon: string; text: string } | null>(
-  () => {
-    const current = data.value
-    if (!current?.tunnels.length) return null
-    if (current.collector.status === 'error') {
-      return {
-        tone: 'warning',
-        icon: 'alert-circle',
-        text: `Не удалось обновить данные о туннелях: ${reasonMessage(current.collector.reason)} Показаны последние полученные данные${lastUpdated.value !== '—' ? ` на ${lastUpdated.value}` : ''}.`,
-      }
-    }
-    if (current.collector.stale) {
-      return {
-        tone: 'warning',
-        icon: 'alert-triangle',
-        text: `Данные о туннелях устарели. Последний успешный SNMP-опрос: ${lastUpdated.value}.`,
-      }
-    }
-    return null
-  },
-)
-
 function tunnelDisplayName(tunnel: TunnelSnapshot): string {
   return tunnel.name.trim() || tunnel.description.trim() || `Туннель ${tunnel.if_index}`
 }
@@ -530,11 +508,6 @@ onBeforeUnmount(() => {
       </section>
 
       <template v-else>
-        <div v-if="stateBanner" class="tunnels-banner" :class="`is-${stateBanner.tone}`" role="status">
-          <AppIcon :name="stateBanner.icon" :size="18" />
-          <span>{{ stateBanner.text }}</span>
-        </div>
-
         <section class="tunnels-card" aria-labelledby="tunnels-table-title">
           <header class="tunnels-card-header">
             <div class="tunnels-heading">
@@ -873,31 +846,6 @@ onBeforeUnmount(() => {
 
 .inline-retry:disabled {
   opacity: 0.55;
-}
-
-.tunnels-banner {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  margin-top: 16px;
-  padding: 11px 14px;
-  border: 1px solid var(--warning-border);
-  border-radius: var(--radius-md);
-  background: var(--warning-soft);
-  color: var(--warning);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.tunnels-banner :deep(svg) {
-  flex: none;
-  margin-top: 1px;
-}
-
-.tunnels-banner.is-error {
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
-  color: var(--danger);
 }
 
 .tunnels-card {
