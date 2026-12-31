@@ -18,6 +18,8 @@ type RouteRow = {
   origin_peer: string
   gateway: string
   interface: string
+  description: string
+  is_static: boolean
   raw: string
   last_seen_at: string
 }
@@ -59,6 +61,8 @@ const ROUTES: RouteRow[] = [
     origin_peer: '',
     gateway: '92.242.126.129',
     interface: 'gi1/0/1',
+    description: 'Основной маршрут в интернет',
+    is_static: true,
     raw: 'S * 0.0.0.0/0 [1/0] via 92.242.126.129 on gi1/0/1 [static 2026-12-26]',
     last_seen_at: seen,
   },
@@ -77,6 +81,8 @@ const ROUTES: RouteRow[] = [
     origin_peer: '1.1.1.1',
     gateway: '10.1.0.6',
     interface: 'gre 1',
+    description: '',
+    is_static: false,
     raw: 'O E2 * 172.18.1.0/30 [150/1000/10000] via 10.1.0.6 on gre 1 [ospf120 2026-12-23 from 1.1.1.1] (1.1.1.1)',
     last_seen_at: seen,
   },
@@ -95,6 +101,8 @@ const ROUTES: RouteRow[] = [
     origin_peer: '',
     gateway: '',
     interface: 'gre 2',
+    description: '',
+    is_static: false,
     raw: 'H * 10.255.255.13/32 [20/0] dev gre 2 [nhrp 2026-12-22]',
     last_seen_at: seen,
   },
@@ -113,6 +121,8 @@ const ROUTES: RouteRow[] = [
     origin_peer: '',
     gateway: '',
     interface: 'gi1/0/3.4',
+    description: '',
+    is_static: false,
     raw: 'C * 91.201.177.88/30 [0/0] dev gi1/0/3.4 [direct 2026-12-21]',
     last_seen_at: seen,
   },
@@ -131,6 +141,8 @@ const ROUTES: RouteRow[] = [
     origin_peer: '',
     gateway: '',
     interface: 'l2tp_0_0',
+    description: 'Резервный маршрут',
+    is_static: true,
     raw: 'S 10.7.33.0/24 [1/0] dev l2tp_0_0 [static 07:45:35]',
     last_seen_at: seen,
   },
@@ -149,6 +161,8 @@ const ROUTES: RouteRow[] = [
     origin_peer: '',
     gateway: '10.255.255.18',
     interface: 'gre 2',
+    description: '',
+    is_static: true,
     raw: 'S * 10.7.28.112/28 [1/0] via 10.255.255.18 on gre 2 [static 2026-12-26]',
     last_seen_at: seen,
   },
@@ -167,6 +181,8 @@ const ROUTES: RouteRow[] = [
     origin_peer: '',
     gateway: '2001:db8::1',
     interface: 'gi1/0/1',
+    description: '',
+    is_static: true,
     raw: 'S * 2001:db8:10::/48 [1/0] via 2001:db8::1 on gi1/0/1 [static 2026-12-26]',
     last_seen_at: seen,
   },
@@ -248,7 +264,8 @@ test.describe('Маршруты', () => {
     await expect(page.getByText('Маршруты актуальны')).toBeVisible()
     await expect(page.getByText('Показано: 7 из 7')).toBeVisible()
     await expect(page.locator('.routes-table tbody tr')).toHaveCount(7)
-    await expect(page.locator('.routes-table thead th')).toHaveCount(9)
+    await expect(page.locator('.routes-table thead th')).toHaveCount(10)
+    await expect(page.locator('.routes-table thead')).toContainText('Действия')
     const table = page.locator('.routes-table tbody')
     await expect(table).toContainText('0.0.0.0/0')
     await expect(table).toContainText('172.18.1.0/30')
@@ -261,7 +278,19 @@ test.describe('Маршруты', () => {
     await expect(table).toContainText('07:45:35')
     await expect(table).toContainText('l2tp_0_0')
     await expect(table).toContainText('gi1/0/3.4')
+    await expect(table).toContainText('Основной маршрут в интернет')
     await expect(table.locator('.fib-mark.is-on')).toHaveCount(6)
+    await expect(table.locator('.fib-mark.is-off')).toHaveCount(1)
+    await expect(table.locator('.fib-mark.is-on svg')).toHaveCount(6)
+    await expect(table.locator('.fib-mark.is-off svg')).toHaveCount(1)
+    await expect(table.locator('.fib-mark.is-on').first()).toHaveAttribute(
+      'aria-label',
+      'Маршрут установлен в FIB',
+    )
+    await expect(table.locator('.fib-mark.is-off')).toHaveAttribute(
+      'aria-label',
+      'Маршрут не установлен в FIB',
+    )
     await screenshot(page, 'routes-desktop')
 
     await page.setViewportSize({ width: 390, height: 844 })
@@ -270,6 +299,9 @@ test.describe('Маршруты', () => {
     await expect(page.locator('.routes-mobile-list')).toContainText('2001:db8:10::/48')
     await expect(page.locator('.routes-mobile-list')).toContainText('ospf120')
     await expect(page.locator('.routes-mobile-list')).toContainText('1000 / 10000')
+    await expect(page.locator('.routes-mobile-list')).toContainText('Основной маршрут в интернет')
+    await expect(page.locator('.routes-mobile-list .fib-inline.is-on')).toHaveCount(6)
+    await expect(page.locator('.routes-mobile-list .fib-inline.is-off')).toHaveCount(1)
     await expect
       .poll(() =>
         page.evaluate(() => {
@@ -399,5 +431,131 @@ test.describe('Маршруты', () => {
     await expect(page.getByText('Маршруты актуальны')).toBeVisible()
     await expect(page.locator('.routes-table tbody tr')).toHaveCount(2)
     await expect(page.locator('.routes-table tbody')).toContainText('10.1.0.7')
+  })
+
+  test('редактирует описание только у статических маршрутов', async ({ page }) => {
+    const routes = ROUTES.map((route) => ({ ...route }))
+    let patched: { id: number; description: string } | null = null
+    await mockRoutes(page, () => payload({ routes }))
+    await page.route(/\/api\/routes\/\d+\/$/, async (route) => {
+      const request = route.request()
+      const id = Number(new URL(request.url()).pathname.split('/').filter(Boolean).pop())
+      if (request.method() !== 'PATCH') {
+        await route.fulfill({ status: 405 })
+        return
+      }
+      const body = request.postDataJSON() as { description: string }
+      patched = { id, description: body.description }
+      const target = routes.find((item) => item.id === id)
+      if (target) target.description = body.description
+      await route.fulfill({ status: 200, json: { id, description: body.description } })
+    })
+
+    await openRoutes(page)
+    await expect(page.getByRole('button', { name: /Редактировать описание маршрута/ })).toHaveCount(4)
+    await expect(page.getByRole('button', { name: /Удалить статический маршрут/ })).toHaveCount(4)
+    await expect(
+      page.getByRole('button', { name: 'Редактировать описание маршрута 172.18.1.0/30' }),
+    ).toHaveCount(0)
+    await expect(
+      page.getByRole('button', { name: 'Удалить статический маршрут 172.18.1.0/30' }),
+    ).toHaveCount(0)
+
+    await page
+      .getByRole('button', { name: 'Редактировать описание маршрута 0.0.0.0/0' })
+      .click()
+    const dialog = page.getByRole('dialog', { name: 'Описание маршрута' })
+    await expect(dialog).toBeVisible()
+    const input = dialog.locator('#route-description')
+    await expect(input).toHaveValue('Основной маршрут в интернет')
+    await expect(input).toBeFocused()
+    await input.fill('  Главный шлюз в интернет  ')
+    await screenshot(page, 'routes-description-edit')
+    await dialog.getByRole('button', { name: 'Сохранить', exact: true }).click()
+
+    await expect(dialog).toBeHidden()
+    expect(patched).toEqual({ id: 1, description: 'Главный шлюз в интернет' })
+    await expect(page.locator('.routes-table tbody tr').first()).toContainText(
+      'Главный шлюз в интернет',
+    )
+    await expect(page.getByText('Описание маршрута 0.0.0.0/0 сохранено.')).toBeVisible()
+  })
+
+  test('оставляет окно описания открытым при ошибке сохранения', async ({ page }) => {
+    await mockRoutes(page, () => payload())
+    await page.route(/\/api\/routes\/\d+\/$/, async (route) => {
+      await route.fulfill({
+        status: 502,
+        json: { detail: 'Роутер отклонил изменения.' },
+      })
+    })
+    await openRoutes(page)
+    await page
+      .getByRole('button', { name: 'Редактировать описание маршрута 10.7.28.112/28' })
+      .click()
+    const dialog = page.getByRole('dialog', { name: 'Описание маршрута' })
+    await dialog.locator('#route-description').fill('Новое описание')
+    await dialog.getByRole('button', { name: 'Сохранить', exact: true }).click()
+
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole('alert')).toContainText('Роутер отклонил изменения.')
+    await expect(dialog.locator('#route-description')).toHaveValue('Новое описание')
+    await expect(page.locator('.routes-table tbody')).not.toContainText('Новое описание')
+  })
+
+  test('удаляет статический маршрут только после подтверждения', async ({ page }) => {
+    const routes = ROUTES.map((route) => ({ ...route }))
+    let deleteCalls = 0
+    await mockRoutes(page, () => payload({ routes }))
+    await page.route(/\/api\/routes\/\d+\/$/, async (route) => {
+      const request = route.request()
+      if (request.method() !== 'DELETE') {
+        await route.fulfill({ status: 405 })
+        return
+      }
+      deleteCalls += 1
+      const id = Number(new URL(request.url()).pathname.split('/').filter(Boolean).pop())
+      const at = routes.findIndex((item) => item.id === id)
+      if (at >= 0) routes.splice(at, 1)
+      await route.fulfill({ status: 200, json: payload({ routes, total: routes.length }) })
+    })
+
+    await openRoutes(page)
+    await page
+      .getByRole('button', { name: 'Удалить статический маршрут 10.7.33.0/24' })
+      .click()
+    const confirm = page.getByRole('dialog', { name: 'Удалить статический маршрут?' })
+    await expect(confirm).toContainText('10.7.33.0/24')
+    await expect(confirm).toContainText('удалён из running-config')
+    expect(deleteCalls).toBe(0)
+    await screenshot(page, 'routes-delete-confirm')
+    await confirm.getByRole('button', { name: 'Удалить маршрут', exact: true }).click()
+
+    await expect(confirm).toBeHidden()
+    expect(deleteCalls).toBe(1)
+    await expect(page.locator('.routes-table tbody tr')).toHaveCount(6)
+    await expect(page.locator('.routes-table tbody')).not.toContainText('10.7.33.0/24')
+    await expect(page.getByText('Статический маршрут 10.7.33.0/24 удалён.')).toBeVisible()
+  })
+
+  test('показывает ошибку удаления и оставляет маршрут в таблице', async ({ page }) => {
+    await mockRoutes(page, () => payload())
+    await page.route(/\/api\/routes\/\d+\/$/, async (route) => {
+      await route.fulfill({
+        status: 502,
+        json: { detail: 'Команда отклонена роутером.' },
+      })
+    })
+    await openRoutes(page)
+    await page
+      .getByRole('button', { name: 'Удалить статический маршрут 10.7.28.112/28' })
+      .click()
+    const confirm = page.getByRole('dialog', { name: 'Удалить статический маршрут?' })
+    await confirm.getByRole('button', { name: 'Удалить маршрут', exact: true }).click()
+
+    await expect(confirm).toBeVisible()
+    await expect(confirm.getByRole('alert')).toContainText('Команда отклонена роутером.')
+    await expect(page.locator('.routes-table tbody tr')).toHaveCount(7)
+    await expect(page.locator('.routes-table tbody')).toContainText('10.7.28.112/28')
   })
 })

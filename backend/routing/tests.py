@@ -7,10 +7,14 @@ from django.test import Client, SimpleTestCase, TestCase
 
 from accounts.models import RouterSettings, User
 from accounts.tests import PASSWORD, ApiTestMixin
-from hosts.router_config import RouterCliError
+from hosts.router_config import RouterCliError, RouterConfigApplyError
 from hosts.services import run_config_scan
 
 from .config_parser import parse_static_routes
+from .management import (
+    build_static_route_delete_command,
+    save_static_route_description,
+)
 from .models import RoutesScanStatus, StaticRoute, StaticRoutesScannerState
 from .route_table_parser import parse_route_table
 from .services import (
@@ -463,6 +467,306 @@ class RoutesApiTests(ApiTestMixin, TestCase):
         self.assertEqual(response["Cache-Control"], "no-store")
         scan.assert_called_once_with()
         self.assertIn("scanner", response.json())
+
+
+class StaticRouteManagementApiTests(ApiTestMixin, TestCase):
+    ROUTER_ADDRESS = "10.7.33.254"
+    DESTINATION = "10.7.33.0/24"
+    CONFIG_LINE = "ip route 10.7.33.0/24 10.0.0.1"
+
+    def setUp(self):
+        self.now = datetime(2026, 12, 29, 10, 0, tzinfo=UTC)
+        self.router, _ = RouterSettings.objects.update_or_create(
+            pk=1,
+            defaults={
+                "address": self.ROUTER_ADDRESS,
+                "ssh_username": "admin",
+                "ssh_password": "secret",
+            },
+        )
+        self.admin = self.make_user(
+            "route-admin@example.test", "Анна Администратор", role=User.Role.ADMIN
+        )
+        self.viewer = self.make_user(
+            "route-viewer@example.test", "Иван Наблюдатель", sections=["routes"]
+        )
+        self.static = StaticRoute.objects.create(
+            router_address=self.ROUTER_ADDRESS,
+            address_family="ipv4",
+            destination=self.DESTINATION,
+            gateway="10.0.0.1",
+            route_code="S",
+            protocol="static",
+            fib=True,
+            admin_distance=1,
+            metrics=[0],
+            description="",
+            source_line=self.CONFIG_LINE,
+            fingerprint="static-1",
+            first_seen_at=self.now,
+            last_seen_at=self.now,
+        )
+        self.ospf = StaticRoute.objects.create(
+            router_address=self.ROUTER_ADDRESS,
+            address_family="ipv4",
+            destination="172.18.1.0/30",
+            gateway="10.1.0.6",
+            interface="gre 1",
+            route_code="O E2",
+            protocol="ospf120",
+            fib=True,
+            admin_distance=150,
+            metrics=[1000, 10000],
+            source_line="O E2 * 172.18.1.0/30 via 10.1.0.6 on gre 1",
+            fingerprint="ospf-1",
+            first_seen_at=self.now,
+            last_seen_at=self.now,
+        )
+
+    def _admin_client(self) -> Client:
+        client = Client(enforce_csrf_checks=True)
+        self.login(self.admin.email, PASSWORD, client=client)
+        return client
+
+    def _viewer_client(self) -> Client:
+        client = Client(enforce_csrf_checks=True)
+        self.login(self.viewer.email, PASSWORD, client=client)
+        return client
+
+    def _fake_session(self, config_text: str, table_text: str) -> mock.MagicMock:
+        session = mock.MagicMock()
+        session.run_raw.side_effect = ["", config_text]
+        session.run.return_value = table_text
+        return session
+
+    def test_patch_trims_description_and_stores_only_in_database(self):
+        client = self._admin_client()
+        response = self.request(
+            "patch",
+            f"/api/routes/{self.static.id}/",
+            {"description": "  Резервный канал в офис  "},
+            client=client,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(
+            response.json(),
+            {"id": self.static.id, "description": "Резервный канал в офис"},
+        )
+        self.static.refresh_from_db()
+        self.assertEqual(self.static.description, "Резервный канал в офис")
+
+        cleared = self.request(
+            "patch",
+            f"/api/routes/{self.static.id}/",
+            {"description": "   "},
+            client=client,
+        )
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(cleared.json()["description"], "")
+
+    def test_patch_validates_input_and_rejects_non_static_route(self):
+        client = self._admin_client()
+        missing = self.request("patch", f"/api/routes/{self.static.id}/", {}, client=client)
+        self.assertEqual(missing.status_code, 400)
+        self.assertEqual(missing.json()["error_code"], "invalid_description")
+
+        for description in (123, None, "x" * 256, "первая\nвторая"):
+            response = self.request(
+                "patch",
+                f"/api/routes/{self.static.id}/",
+                {"description": description},
+                client=client,
+            )
+            self.assertEqual(response.status_code, 400, description)
+            self.assertEqual(response.json()["error_code"], "invalid_description")
+
+        non_static = self.request(
+            "patch",
+            f"/api/routes/{self.ospf.id}/",
+            {"description": "Нельзя"},
+            client=client,
+        )
+        self.assertEqual(non_static.status_code, 400)
+        self.assertEqual(non_static.json()["error_code"], "route_not_static")
+
+        missing_route = self.request(
+            "patch", "/api/routes/999999/", {"description": "Нет"}, client=client
+        )
+        self.assertEqual(missing_route.status_code, 404)
+        self.assertEqual(missing_route.json()["error_code"], "route_not_found")
+
+    def test_patch_and_delete_are_admin_only(self):
+        client = self._viewer_client()
+        for method in ("patch", "delete"):
+            response = self.request(
+                method,
+                f"/api/routes/{self.static.id}/",
+                {"description": "Нельзя"},
+                client=client,
+            )
+            self.assertEqual(response.status_code, 403, method)
+
+        anonymous = Client(enforce_csrf_checks=True)
+        self.assertEqual(
+            anonymous.patch(
+                f"/api/routes/{self.static.id}/",
+                data={"description": "Нельзя"},
+                content_type="application/json",
+            ).status_code,
+            401,
+        )
+        self.static.refresh_from_db()
+        self.assertTrue(self.static.is_active)
+        self.assertEqual(self.static.description, "")
+
+    def test_delete_builds_command_and_removes_only_matched_static_route(self):
+        config_text = "\n".join(
+            (
+                "ip route 10.7.33.0/24 10.0.0.1",
+                "ip route 192.0.2.0/24 10.0.0.2",
+                "ip route 10.7.28.0/24 10.0.0.3 10",
+            )
+        )
+        table_after_delete = "\n".join(
+            line
+            for line in ROUTE_TABLE_SAMPLE.splitlines()
+            if self.DESTINATION not in line
+        )
+        session = self._fake_session(config_text, table_after_delete)
+        session_class = mock.MagicMock(return_value=session)
+        with mock.patch(
+            "routing.management.RouterCliSession", session_class
+        ), mock.patch(
+            "routing.management.apply_config_commands_with_session"
+        ) as apply_mock:
+            response = self.request(
+                "delete", f"/api/routes/{self.static.id}/", client=self._admin_client()
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        session_class.assert_called_once_with(self.ROUTER_ADDRESS, "admin", "secret")
+        session.connect.assert_called_once_with()
+        self.assertEqual(
+            [call.args[0] for call in session.run_raw.call_args_list],
+            ["terminal datadump", "show running-config"],
+        )
+        apply_mock.assert_called_once_with(session, ["no ip route 10.7.33.0/24"])
+        session.run.assert_called_once_with("show ip route all", timeout=25.0)
+        session.close.assert_called_once_with()
+        self.static.refresh_from_db()
+        self.assertFalse(self.static.is_active)
+        self.assertIsNotNone(self.static.removed_at)
+        payload = response.json()
+        self.assertNotIn(
+            self.DESTINATION, [route["destination"] for route in payload["routes"]]
+        )
+        self.assertGreater(payload["total"], 0)
+
+    def test_delete_reports_rejected_command_and_keeps_route(self):
+        session = self._fake_session(self.CONFIG_LINE, "")
+        error = RouterConfigApplyError(
+            "Роутер отклонил команду.",
+            error_code="command_rejected",
+            config_lines=["configure", "no ip route 10.7.33.0/24", "exit", "rollback"],
+            rollback_succeeded=True,
+        )
+        with mock.patch(
+            "routing.management.RouterCliSession", return_value=session
+        ), mock.patch(
+            "routing.management.apply_config_commands_with_session", side_effect=error
+        ):
+            response = self.request(
+                "delete", f"/api/routes/{self.static.id}/", client=self._admin_client()
+            )
+
+        self.assertEqual(response.status_code, 502)
+        body = response.json()
+        self.assertEqual(body["detail"], "Роутер отклонил команду.")
+        self.assertEqual(body["error_code"], "command_rejected")
+        self.assertEqual(body["config_lines"], error.config_lines)
+        self.assertTrue(body["rollback_succeeded"])
+        self.static.refresh_from_db()
+        self.assertTrue(self.static.is_active)
+        session.close.assert_called_once_with()
+
+    def test_delete_rejects_ambiguous_config_without_sending_command(self):
+        config_text = "\n".join(
+            (
+                self.CONFIG_LINE,
+                "ip route 10.7.33.0/24 10.0.0.2",
+            )
+        )
+        session = self._fake_session(config_text, "")
+        with mock.patch(
+            "routing.management.RouterCliSession", return_value=session
+        ), mock.patch(
+            "routing.management.apply_config_commands_with_session"
+        ) as apply_mock:
+            response = self.request(
+                "delete", f"/api/routes/{self.static.id}/", client=self._admin_client()
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["error_code"], "route_ambiguous")
+        apply_mock.assert_not_called()
+        self.static.refresh_from_db()
+        self.assertTrue(self.static.is_active)
+
+    def test_delete_rejects_non_static_route_and_missing_ssh_settings(self):
+        client = self._admin_client()
+        non_static = self.request("delete", f"/api/routes/{self.ospf.id}/", client=client)
+        self.assertEqual(non_static.status_code, 400)
+        self.assertEqual(non_static.json()["error_code"], "route_not_static")
+
+        router = RouterSettings.objects.get(pk=1)
+        router.ssh_password = ""
+        router.save(update_fields=["ssh_password_encrypted"])
+        no_ssh = self.request("delete", f"/api/routes/{self.static.id}/", client=client)
+        self.assertEqual(no_ssh.status_code, 400)
+        self.assertEqual(no_ssh.json()["error_code"], "ssh_not_configured")
+        self.static.refresh_from_db()
+        self.assertTrue(self.static.is_active)
+
+    def test_delete_command_variants_and_description_survives_sync(self):
+        config = parse_static_routes(
+            "\n".join(
+                (
+                    "ip route vrf CORE 10.0.0.0/8 10.1.1.1 50 track 7 name office",
+                    "ip route 192.0.2.0/24 10.2.2.2 20",
+                    "ipv6 route 2001:db8::/32 2001:db8:1::1",
+                )
+            )
+        )
+        self.assertEqual(
+            [build_static_route_delete_command(route) for route in config],
+            [
+                "no ip route vrf CORE 10.0.0.0/8 50",
+                "no ip route 192.0.2.0/24 20",
+                "no ipv6 route 2001:db8::/32",
+            ],
+        )
+
+        sync_static_routes_from_config(
+            address=self.ROUTER_ADDRESS,
+            config_text=self.CONFIG_LINE,
+            attempted_at=self.now,
+        )
+        route = StaticRoute.objects.get(
+            router_address=self.ROUTER_ADDRESS,
+            destination=self.DESTINATION,
+            is_active=True,
+        )
+        save_static_route_description(route.id, "Главный шлюз")
+        sync_static_routes_from_config(
+            address=self.ROUTER_ADDRESS,
+            config_text=self.CONFIG_LINE,
+            attempted_at=self.now + timedelta(minutes=5),
+        )
+        route.refresh_from_db()
+        self.assertEqual(route.description, "Главный шлюз")
 
 
 @mock.patch("hosts.services.scan_ipsla_config")

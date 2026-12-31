@@ -368,6 +368,8 @@ export interface StaticRouteRow {
   origin_peer: string
   gateway: string
   interface: string
+  description: string
+  is_static: boolean
   raw: string
   last_seen_at: string
 }

@@ -4,6 +4,8 @@ import { RouterLink } from 'vue-router'
 
 import { apiRequest, errorMessage } from '../api/http'
 import AppIcon from '../components/AppIcon.vue'
+import BaseModal from '../components/BaseModal.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
@@ -38,6 +40,13 @@ const errorToasts = useErrorToasts()
 const data = ref<RoutesOverview | null>(null)
 const error = ref('')
 const activeRequest = ref<LoadingKind | null>(null)
+const descriptionRoute = ref<StaticRouteRow | null>(null)
+const descriptionDraft = ref('')
+const descriptionError = ref('')
+const savingDescription = ref(false)
+const deleteRouteTarget = ref<StaticRouteRow | null>(null)
+const deleteError = ref('')
+const deletingRoute = ref(false)
 
 let mounted = false
 let pollTimer: number | undefined
@@ -111,6 +120,12 @@ function sourceDetails(route: StaticRouteRow): string {
 
 function updatedLabel(route: StaticRouteRow): string {
   return route.origin_updated || '—'
+}
+
+function fibLabel(route: StaticRouteRow): string {
+  return route.fib
+    ? 'Маршрут установлен в FIB'
+    : 'Маршрут не установлен в FIB'
 }
 
 function destinationParts(value: string): [number, bigint, number] {
@@ -522,6 +537,100 @@ function retryFromEmpty(): void {
   refreshNow()
 }
 
+function openDescriptionEditor(route: StaticRouteRow): void {
+  if (!auth.isAdmin || !route.is_static || savingDescription.value) return
+  descriptionRoute.value = route
+  descriptionDraft.value = route.description ?? ''
+  descriptionError.value = ''
+}
+
+function closeDescriptionEditor(): void {
+  if (savingDescription.value) return
+  descriptionRoute.value = null
+  descriptionDraft.value = ''
+  descriptionError.value = ''
+}
+
+async function saveDescription(): Promise<void> {
+  const route = descriptionRoute.value
+  if (!route || savingDescription.value) return
+  const nextDescription = descriptionDraft.value.trim()
+  if (nextDescription.length > 255) {
+    descriptionError.value = 'Описание маршрута не должно превышать 255 символов.'
+    return
+  }
+  savingDescription.value = true
+  descriptionError.value = ''
+  try {
+    const response = await apiRequest<{ id: number; description: string }>(
+      `/routes/${route.id}/`,
+      { method: 'PATCH', body: { description: nextDescription } },
+    )
+    const target = data.value?.routes.find((item) => item.id === route.id)
+    if (target) target.description = response.description
+    savingDescription.value = false
+    descriptionRoute.value = null
+    descriptionDraft.value = ''
+    toast.success(`Описание маршрута ${route.destination} сохранено.`)
+  } catch (caught) {
+    savingDescription.value = false
+    const message = errorMessage(
+      caught,
+      'Не удалось сохранить описание маршрута. Попробуйте ещё раз.',
+    )
+    descriptionError.value = message
+    toast.error(message)
+  }
+}
+
+function openDeleteConfirm(route: StaticRouteRow): void {
+  if (!auth.isAdmin || !route.is_static || deletingRoute.value) return
+  deleteRouteTarget.value = route
+  deleteError.value = ''
+}
+
+function closeDeleteConfirm(): void {
+  if (deletingRoute.value) return
+  deleteRouteTarget.value = null
+  deleteError.value = ''
+}
+
+const deleteConfirmMessage = computed(() => {
+  const route = deleteRouteTarget.value
+  if (!route) return ''
+  const vrf = route.vrf ? ` (VRF ${route.vrf})` : ''
+  return (
+    `Статический маршрут ${route.destination}${vrf} будет удалён из running-config ` +
+    'роутера по SSH и исчезнет из таблицы маршрутов. Действие нельзя отменить.'
+  )
+})
+
+async function confirmDeleteRoute(): Promise<void> {
+  const route = deleteRouteTarget.value
+  if (!route || deletingRoute.value) return
+  deletingRoute.value = true
+  deleteError.value = ''
+  try {
+    const payload = await apiRequest<RoutesOverview>(`/routes/${route.id}/`, {
+      method: 'DELETE',
+    })
+    data.value = payload
+    error.value = ''
+    errorToasts.resolve('routes-overview')
+    deletingRoute.value = false
+    deleteRouteTarget.value = null
+    toast.success(`Статический маршрут ${route.destination} удалён.`)
+  } catch (caught) {
+    deletingRoute.value = false
+    const message = errorMessage(
+      caught,
+      'Не удалось удалить статический маршрут. Попробуйте ещё раз.',
+    )
+    deleteError.value = message
+    toast.error(message)
+  }
+}
+
 onMounted(() => {
   mounted = true
   void loadRoutes('initial')
@@ -702,6 +811,9 @@ onBeforeUnmount(() => {
                     <span class="sort-arrow" aria-hidden="true">{{ sortIndicator(column.key) || '↕' }}</span>
                   </button>
                 </th>
+                <th v-if="auth.isAdmin" scope="col" class="route-col-actions">
+                  Действия
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -712,6 +824,13 @@ onBeforeUnmount(() => {
                     <span class="mono route-destination-value">{{ route.destination }}</span>
                   </span>
                   <code class="route-raw" :title="route.raw">{{ route.raw }}</code>
+                  <p
+                    v-if="route.description"
+                    class="route-description"
+                    :title="route.description"
+                  >
+                    {{ route.description }}
+                  </p>
                   <span v-if="route.vrf" class="extra-chip route-vrf">VRF {{ route.vrf }}</span>
                 </td>
                 <td>
@@ -731,11 +850,38 @@ onBeforeUnmount(() => {
                 <td>
                   <span
                     class="fib-mark"
-                    :class="{ 'is-on': route.fib }"
-                    :title="route.fib ? 'Маршрут установлен в FIB' : 'Маршрут не установлен в FIB'"
+                    :class="route.fib ? 'is-on' : 'is-off'"
+                    role="img"
+                    :title="fibLabel(route)"
+                    :aria-label="fibLabel(route)"
                   >
-                    {{ route.fib ? '★' : '—' }}
+                    <AppIcon :name="route.fib ? 'check' : 'close'" :size="15" :stroke-width="2.4" />
                   </span>
+                </td>
+                <td v-if="auth.isAdmin" class="route-actions-cell">
+                  <div v-if="route.is_static" class="route-row-actions">
+                    <button
+                      type="button"
+                      class="route-action-button"
+                      :aria-label="`Редактировать описание маршрута ${route.destination}`"
+                      :title="route.description ? 'Редактировать описание' : 'Добавить описание'"
+                      :disabled="savingDescription || deletingRoute"
+                      @click="openDescriptionEditor(route)"
+                    >
+                      <AppIcon name="edit" :size="15" />
+                    </button>
+                    <button
+                      type="button"
+                      class="route-action-button is-danger"
+                      :aria-label="`Удалить статический маршрут ${route.destination}`"
+                      title="Удалить маршрут"
+                      :disabled="savingDescription || deletingRoute"
+                      @click="openDeleteConfirm(route)"
+                    >
+                      <AppIcon name="trash" :size="15" />
+                    </button>
+                  </div>
+                  <span v-else class="route-action-unavailable" aria-hidden="true">—</span>
                 </td>
               </tr>
             </tbody>
@@ -764,7 +910,20 @@ onBeforeUnmount(() => {
               </div>
               <div>
                 <dt>FIB</dt>
-                <dd>{{ route.fib ? '★ Да' : 'Нет' }}</dd>
+                <dd>
+                  <span
+                    class="fib-inline"
+                    :class="route.fib ? 'is-on' : 'is-off'"
+                    :title="fibLabel(route)"
+                  >
+                    <AppIcon
+                      :name="route.fib ? 'check' : 'close'"
+                      :size="14"
+                      :stroke-width="2.4"
+                    />
+                    {{ route.fib ? 'Да' : 'Нет' }}
+                  </span>
+                </dd>
               </div>
               <div>
                 <dt>Шлюз</dt>
@@ -791,11 +950,108 @@ onBeforeUnmount(() => {
                 <dd>{{ route.vrf }}</dd>
               </div>
             </dl>
+            <p v-if="route.description" class="route-mobile-description">
+              {{ route.description }}
+            </p>
             <code class="route-raw">{{ route.raw }}</code>
+            <div v-if="auth.isAdmin && route.is_static" class="route-mobile-actions">
+              <button
+                type="button"
+                class="route-mobile-action"
+                :aria-label="`Редактировать описание маршрута ${route.destination}`"
+                :disabled="savingDescription || deletingRoute"
+                @click="openDescriptionEditor(route)"
+              >
+                <AppIcon name="edit" :size="15" />
+                Изменить описание
+              </button>
+              <button
+                type="button"
+                class="route-mobile-action is-danger"
+                :aria-label="`Удалить статический маршрут ${route.destination}`"
+                :disabled="savingDescription || deletingRoute"
+                @click="openDeleteConfirm(route)"
+              >
+                <AppIcon name="trash" :size="15" />
+                Удалить
+              </button>
+            </div>
           </article>
         </div>
       </section>
     </template>
+
+    <BaseModal
+      v-if="descriptionRoute"
+      title="Описание маршрута"
+      kicker="Маршруты"
+      size="sm"
+      :busy="savingDescription"
+      @close="closeDescriptionEditor"
+    >
+      <form class="route-description-form" @submit.prevent="saveDescription">
+        <div class="route-description-target">
+          <span class="family-tag">
+            {{ descriptionRoute.address_family === 'ipv6' ? 'IPv6' : 'IPv4' }}
+          </span>
+          <strong class="mono">{{ descriptionRoute.destination }}</strong>
+          <span v-if="descriptionRoute.vrf" class="extra-chip">
+            VRF {{ descriptionRoute.vrf }}
+          </span>
+        </div>
+        <p class="route-description-hint">
+          Описание хранится только в базе «Табло» и не изменяет конфигурацию роутера.
+        </p>
+        <label for="route-description" class="route-description-label">Описание</label>
+        <textarea
+          id="route-description"
+          v-model="descriptionDraft"
+          class="route-description-input"
+          rows="3"
+          maxlength="255"
+          placeholder="Например: основной шлюз в интернет"
+          data-autofocus
+          :disabled="savingDescription"
+        />
+        <div class="route-description-meta">
+          <span>Необязательно. До 255 символов.</span>
+          <span>{{ descriptionDraft.length }} / 255</span>
+        </div>
+        <p v-if="descriptionError" class="route-description-error" role="alert">
+          {{ descriptionError }}
+        </p>
+        <footer class="route-modal-footer">
+          <button
+            type="button"
+            class="btn btn-secondary"
+            :disabled="savingDescription"
+            @click="closeDescriptionEditor"
+          >
+            Отмена
+          </button>
+          <button type="submit" class="btn btn-primary" :disabled="savingDescription">
+            <span v-if="savingDescription" class="spinner spinner-sm" aria-hidden="true"></span>
+            {{ savingDescription ? 'Сохраняем…' : 'Сохранить' }}
+          </button>
+        </footer>
+      </form>
+    </BaseModal>
+
+    <ConfirmDialog
+      v-if="deleteRouteTarget"
+      title="Удалить статический маршрут?"
+      :message="deleteConfirmMessage"
+      confirm-label="Удалить маршрут"
+      tone="danger"
+      icon="trash"
+      :busy="deletingRoute"
+      @close="closeDeleteConfirm"
+      @confirm="confirmDeleteRoute"
+    >
+      <p v-if="deleteError" class="route-delete-error" role="alert">
+        {{ deleteError }}
+      </p>
+    </ConfirmDialog>
   </div>
 </template>
 
@@ -1039,7 +1295,7 @@ onBeforeUnmount(() => {
 
 .routes-table {
   width: 100%;
-  min-width: 1110px;
+  min-width: 1020px;
   border-collapse: collapse;
 }
 
@@ -1059,9 +1315,9 @@ onBeforeUnmount(() => {
 .sort-button {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   width: 100%;
-  padding: 12px 10px;
+  padding: 12px 8px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -1104,27 +1360,92 @@ onBeforeUnmount(() => {
 }
 
 .route-col-code {
-  width: 74px;
+  width: 64px;
 }
 
 .route-col-admin {
-  width: 56px;
+  width: 50px;
 }
 
 .route-col-metrics {
-  width: 88px;
+  width: 78px;
 }
 
 .route-col-updated {
-  width: 100px;
+  width: 94px;
 }
 
 .route-col-fib {
-  width: 58px;
+  width: 52px;
+}
+
+.routes-table th.route-col-actions {
+  width: 88px;
+  padding: 12px 8px;
+  text-align: left;
+}
+
+.route-actions-cell {
+  width: 88px;
+}
+
+.route-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.route-action-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.route-action-button:hover:not(:disabled) {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--accent-text);
+}
+
+.route-action-button.is-danger:hover:not(:disabled) {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.route-action-button:focus-visible,
+.route-mobile-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.route-action-button:disabled,
+.route-mobile-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.route-action-unavailable {
+  display: inline-block;
+  width: 26px;
+  color: var(--text-3);
+  text-align: center;
 }
 
 .routes-table td {
-  padding: 12px 10px;
+  padding: 12px 8px;
   border-bottom: 1px solid var(--border-soft);
   color: var(--text-2);
   font-size: 12.5px;
@@ -1141,7 +1462,7 @@ onBeforeUnmount(() => {
 }
 
 .route-destination-cell {
-  min-width: 230px;
+  min-width: 220px;
 }
 
 .route-destination {
@@ -1167,7 +1488,19 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 300px;
+  max-width: 260px;
+}
+
+.route-description {
+  max-width: 260px;
+  margin-top: 5px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mono {
@@ -1243,8 +1576,28 @@ onBeforeUnmount(() => {
 }
 
 .fib-mark.is-on {
-  background: var(--warning-soft);
-  color: var(--warning);
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.fib-mark.is-off {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.fib-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.fib-inline.is-on {
+  color: var(--success);
+}
+
+.fib-inline.is-off {
+  color: var(--danger);
 }
 
 .route-vrf {
@@ -1323,6 +1676,94 @@ onBeforeUnmount(() => {
 
 .routes-mobile-list {
   display: none;
+}
+
+.route-description-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 16px 26px 24px;
+}
+
+.route-description-target {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.route-description-hint {
+  margin: 0 0 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.route-description-label {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.route-description-input {
+  width: 100%;
+  min-height: 92px;
+  padding: 10px 12px;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  transition:
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+
+.route-description-input::placeholder {
+  color: var(--text-3);
+}
+
+.route-description-input:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.route-description-input:disabled {
+  opacity: 0.65;
+}
+
+.route-description-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.route-description-error,
+.route-delete-error {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.route-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 10px;
 }
 
 .routes-skeleton {
@@ -1430,6 +1871,57 @@ onBeforeUnmount(() => {
     overflow-wrap: anywhere;
   }
 
+  .route-mobile-description {
+    margin-top: 12px;
+    padding: 8px 10px;
+    border-left: 3px solid var(--accent-border);
+    border-radius: 0 7px 7px 0;
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: 12.5px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .route-mobile-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+
+  .route-mobile-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .route-mobile-action:hover:not(:disabled) {
+    border-color: var(--accent-border);
+    color: var(--accent-text);
+  }
+
+  .route-mobile-action.is-danger {
+    border-color: var(--danger-border);
+    color: var(--danger);
+  }
+
+  .route-mobile-action.is-danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+  }
+
   .route-mobile-card .route-extra {
     margin-top: 12px;
   }
@@ -1463,6 +1955,14 @@ onBeforeUnmount(() => {
 
   .routes-mobile-list {
     padding: 0 12px 16px;
+  }
+
+  .route-description-form {
+    padding: 16px 20px 20px;
+  }
+
+  .route-modal-footer .btn {
+    flex: 1;
   }
 }
 

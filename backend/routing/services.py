@@ -22,6 +22,17 @@ SSH_NOT_CONFIGURED = "ssh_not_configured"
 SSH_ERROR = "ssh_error"
 
 
+def is_static_route(route: StaticRoute) -> bool:
+    """Определяет статический маршрут по кодам таблицы маршрутизации."""
+
+    protocol = (route.protocol or "").strip().lower()
+    first_code = (route.route_code or "").strip().split(maxsplit=1)[0:1]
+    if protocol or route.route_code:
+        return protocol == "static" or (bool(first_code) and first_code[0].upper() == "S")
+    # Старые снимки до появления route_code/protocol.
+    return route.route_type in {"gateway", "interface", "blackhole", "load_balance"}
+
+
 def _utc(value: datetime | None = None) -> datetime:
     result = value or timezone.now()
     if timezone.is_naive(result):
@@ -364,6 +375,8 @@ def build_routes_payload(now: datetime | None = None) -> dict:
                 "origin_updated": route.origin_updated or "",
                 "origin_from": route.origin_from or "",
                 "origin_peer": route.origin_peer or "",
+                "description": route.description or "",
+                "is_static": is_static_route(route),
                 "raw": route.source_line,
                 "last_seen_at": iso_utc(route.last_seen_at),
             }

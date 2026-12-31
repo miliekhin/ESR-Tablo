@@ -8,6 +8,7 @@ import socket
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import NoReturn
 
 import paramiko
 
@@ -236,6 +237,94 @@ def _exit_commands_for_mode(mode: str) -> int:
     return {"test": 2, "config": 1}.get(mode, 0)
 
 
+def _recover_failed_config(
+    session: RouterCliSession,
+    *,
+    mode: str,
+    committed: bool,
+    lines: list[str],
+    exc: RouterCliError,
+) -> NoReturn:
+    detail = exc.detail
+    error_code = exc.error_code
+    for _ in range(_exit_commands_for_mode(mode)):
+        lines.append("exit")
+        try:
+            session.run("exit", timeout=COMMAND_TIMEOUT_SECONDS)
+        except RouterCliError:
+            pass
+    recovery_command = "restore" if committed else "rollback"
+    lines.append(recovery_command)
+    try:
+        session.run(recovery_command, timeout=COMMIT_TIMEOUT_SECONDS)
+        rollback_succeeded = True
+        if committed:
+            detail = (
+                f"{detail} Неподтверждённые изменения отменены командой restore."
+            )
+        else:
+            detail = f"{detail} Изменения отменены командой rollback."
+    except RouterCliError as recovery_exc:
+        rollback_succeeded = False
+        detail = (
+            f"{detail} Не удалось выполнить {recovery_command}: "
+            f"{recovery_exc.detail}"
+        )
+    raise RouterConfigApplyError(
+        detail,
+        error_code=error_code,
+        config_lines=lines,
+        rollback_succeeded=rollback_succeeded,
+    ) from exc
+
+
+def _commit_config_commands(
+    session: RouterCliSession,
+    commands: Sequence[str],
+    lines: list[str],
+) -> None:
+    """Общий сценарий применения глобальных команд ESR с подтверждением."""
+
+    def send(command: str, *, timeout: float = COMMAND_TIMEOUT_SECONDS) -> None:
+        lines.append(command)
+        session.run(command, timeout=timeout)
+
+    mode = "exec"
+    committed = False
+    try:
+        send("configure")
+        mode = "config"
+        for command in commands:
+            send(command)
+        send("exit")
+        mode = "exec"
+        send("commit", timeout=COMMIT_TIMEOUT_SECONDS)
+        committed = True
+        time.sleep(CONFIRM_DELAY_SECONDS)
+        send("confirm", timeout=COMMIT_TIMEOUT_SECONDS)
+    except RouterCliError as exc:
+        _recover_failed_config(
+            session, mode=mode, committed=committed, lines=lines, exc=exc
+        )
+
+
+def apply_config_commands_with_session(
+    session: RouterCliSession,
+    commands: Sequence[str],
+) -> list[str]:
+    """Применяет глобальные команды конфигурации в одной SSH-сессии.
+
+    Возвращает отправленные строки только после успешного commit + confirm.
+    При ошибке до commit выполняется rollback; после commit — restore.
+    """
+
+    if not commands:
+        return []
+    lines: list[str] = []
+    _commit_config_commands(session, commands, lines)
+    return lines
+
+
 def apply_monitoring_changes_with_session(
     session: RouterCliSession,
     changes: Sequence[MonitoringChange],
@@ -280,38 +369,9 @@ def apply_monitoring_changes_with_session(
         send("confirm", timeout=COMMIT_TIMEOUT_SECONDS)
         return lines
     except RouterCliError as exc:
-        detail = exc.detail
-        error_code = exc.error_code
-        rollback_succeeded: bool
-        for _ in range(_exit_commands_for_mode(mode)):
-            lines.append("exit")
-            try:
-                session.run("exit", timeout=COMMAND_TIMEOUT_SECONDS)
-            except RouterCliError:
-                pass
-        recovery_command = "restore" if committed else "rollback"
-        lines.append(recovery_command)
-        try:
-            session.run(recovery_command, timeout=COMMIT_TIMEOUT_SECONDS)
-            rollback_succeeded = True
-            if committed:
-                detail = (
-                    f"{detail} Неподтверждённые изменения отменены командой restore."
-                )
-            else:
-                detail = f"{detail} Изменения отменены командой rollback."
-        except RouterCliError as recovery_exc:
-            rollback_succeeded = False
-            detail = (
-                f"{detail} Не удалось выполнить {recovery_command}: "
-                f"{recovery_exc.detail}"
-            )
-        raise RouterConfigApplyError(
-            detail,
-            error_code=error_code,
-            config_lines=lines,
-            rollback_succeeded=rollback_succeeded,
-        ) from exc
+        _recover_failed_config(
+            session, mode=mode, committed=committed, lines=lines, exc=exc
+        )
 
 
 def apply_monitoring_changes(

@@ -29,6 +29,7 @@ class StaticRoute(models.Model):
     origin_updated = models.CharField(max_length=64, blank=True, default="")
     origin_from = models.CharField(max_length=128, blank=True, default="")
     origin_peer = models.CharField(max_length=128, blank=True, default="")
+    description = models.CharField(max_length=255, blank=True, default="")
     source_line = models.TextField()
     fingerprint = models.CharField(max_length=40)
     is_active = models.BooleanField(default=True)
