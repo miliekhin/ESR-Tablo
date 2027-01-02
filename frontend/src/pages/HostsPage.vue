@@ -1410,13 +1410,13 @@ onBeforeUnmount(() => {
 
 .hosts-table {
   width: 100%;
-  min-width: 980px;
+  min-width: 1094px;
   border-collapse: collapse;
-  table-layout: auto;
+  table-layout: fixed;
 }
 
 .hosts-table th {
-  padding: 10px 18px;
+  padding: 10px 8px;
   background: var(--surface-2);
   color: var(--text-3);
   font-size: 10.5px;
@@ -1430,16 +1430,57 @@ onBeforeUnmount(() => {
 
 .hosts-table th:first-child,
 .hosts-table td:first-child {
+  width: 210px;
+  max-width: 210px;
   padding-left: 22px;
+  padding-right: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.hosts-table th:nth-child(2) {
+  width: 116px;
+}
+
+.hosts-table th:nth-child(3) {
+  width: 140px;
+}
+
+.hosts-table th:nth-child(4) {
+  width: 84px;
+}
+
+.hosts-table th:nth-child(5) {
+  width: 310px;
+}
+
+.hosts-table th:nth-child(5),
+.hosts-table td:nth-child(5) {
+  padding-right: 18px;
+  padding-left: 18px;
+}
+
+.hosts-table th:nth-child(6) {
+  width: 80px;
+}
+
+.hosts-table th:nth-child(7) {
+  width: 68px;
+}
+
+.hosts-table th:nth-child(8) {
+  width: 86px;
 }
 
 .hosts-table th:last-child,
 .hosts-table td:last-child {
-  padding-right: 22px;
+  padding-right: 8px;
+  padding-left: 4px;
 }
 
 .hosts-table td {
-  padding: 15px 18px;
+  padding: 15px 8px;
   border-top: 1px solid var(--border);
   color: var(--text-2);
   font-size: 13px;
@@ -1463,8 +1504,9 @@ onBeforeUnmount(() => {
 
 .host-identity {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 9px;
+  max-width: 100%;
   min-width: 0;
 }
 
@@ -1510,6 +1552,9 @@ onBeforeUnmount(() => {
   font-size: 14px;
   font-weight: 700;
   letter-spacing: -0.01em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .host-ip {
@@ -1523,6 +1568,7 @@ onBeforeUnmount(() => {
 .source-pill {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   min-height: 24px;
   padding: 2px 9px;
   border: 1px solid var(--border);
@@ -1533,7 +1579,8 @@ onBeforeUnmount(() => {
   font-weight: 600;
   letter-spacing: 0.01em;
   line-height: 1.35;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .host-empty-value {
@@ -1548,6 +1595,8 @@ onBeforeUnmount(() => {
 
 .host-availability-cell {
   width: 310px;
+  min-width: 310px;
+  max-width: 310px;
 }
 
 .host-id {
@@ -1558,9 +1607,9 @@ onBeforeUnmount(() => {
 
 .hosts-table .col-expand,
 .hosts-table .host-expand-cell {
-  width: 108px;
-  padding-left: 6px;
-  padding-right: 20px;
+  width: 86px;
+  padding-left: 4px;
+  padding-right: 8px;
   text-align: right;
 }
 

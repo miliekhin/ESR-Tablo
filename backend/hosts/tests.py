@@ -31,6 +31,7 @@ from .ipsla import (
     _collect_ipsla,
     _scan_ipsla_config,
     convert_delay_to_ms,
+    decode_description,
     decode_destination,
     derive_host_name,
     format_interface_name,
@@ -81,6 +82,11 @@ class OctetText:
         return self.raw.decode("utf-8")
 
 
+class HexOctetText(OctetText):
+    def prettyPrint(self) -> str:
+        return f"0x{self.raw.hex()}"
+
+
 class NoSuchObject:
     pass
 
@@ -109,6 +115,16 @@ class HostIntelligenceTests(SimpleTestCase):
             decode_destination(OctetText(b"not-an-ip"))
         self.assertEqual(error.exception.reason, "invalid_response")
 
+    def test_utf8_description_octets_decode_without_hex_prefix(self):
+        raw = "Горловский роутер".encode()
+        self.assertEqual(decode_description(HexOctetText(raw)), "Горловский роутер")
+        self.assertEqual(
+            decode_description(OctetText(b"Monitoring Rostov availability")),
+            "Monitoring Rostov availability",
+        )
+        self.assertEqual(decode_description(OctetText(b"")), "")
+        self.assertEqual(decode_description(NoSuchObject()), "")
+
     def test_scan_keeps_disabled_tests_in_inventory_with_enabled_flag(self):
         enable = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_ENABLE}"
         destination = f"{IPSLA_CONFIG_ENTRY_OID}.{COL_CONFIG_DESTINATION}"
@@ -124,7 +140,7 @@ class HostIntelligenceTests(SimpleTestCase):
             description: [
                 (f"{description}.101", OctetText(b"Monitoring Rostov availability")),
                 (f"{description}.102", OctetText(b"Monitoring Omsk availability")),
-                (f"{description}.103", OctetText(b"Monitoring Kazan availability")),
+                (f"{description}.103", HexOctetText("Горловский роутер".encode())),
             ],
             if_index: [
                 (f"{if_index}.101", 1),
@@ -151,6 +167,8 @@ class HostIntelligenceTests(SimpleTestCase):
 
         self.assertEqual([item.test_id for item in configs], [101, 102, 103])
         self.assertEqual([item.enabled for item in configs], [True, False, False])
+        self.assertEqual(configs[2].description, "Горловский роутер")
+        self.assertEqual(configs[2].name, "Горловский роутер")
 
 
 class FakeCliSession:
@@ -1746,7 +1764,7 @@ class HostsInventoryPayloadTests(TestCase):
                 [
                     ("destination", OctetText(bytes([31, 47, 144, 196]))),
                     ("ifindex", 1),
-                    ("description", OctetText(b"Monitoring Rostov availability")),
+                    ("description", HexOctetText("Горловский роутер".encode())),
                 ],
             ),
             (None, 0, 0, [("status", 2), ("delay", 4_786_500)]),
@@ -1771,8 +1789,8 @@ class HostsInventoryPayloadTests(TestCase):
                 _collect_ipsla("10.7.33.254", "zabbix", "snmp-pass", 101, {})
             )
 
-        self.assertEqual(reading.name, "Rostov")
-        self.assertEqual(reading.description, "Monitoring Rostov availability")
+        self.assertEqual(reading.name, "Горловский роутер")
+        self.assertEqual(reading.description, "Горловский роутер")
         self.assertEqual(reading.destination, "31.47.144.196")
         self.assertEqual(reading.source_interface, "GE1/0/1")
         self.assertEqual(reading.status, "up")

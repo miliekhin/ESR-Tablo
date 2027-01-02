@@ -18,6 +18,7 @@ type HostsMode =
   | 'scanner-empty-error'
   | 'new-host'
   | 'disabled-monitoring'
+  | 'long-name'
 
 type LatencyMode = 'ok' | 'empty' | 'http-error' | 'sparse'
 type AvailabilityScale = '5m' | '10m' | '30m' | '1h'
@@ -209,6 +210,37 @@ const DISABLED_HOST = {
   availability_24h: buckets([...Array.from({ length: 22 }, () => null), 'up', 'up']),
 }
 
+const LONG_HOST_NAME =
+  'Высоконагруженныймаршрутизаторрезервногоконтурафилиала Очень длинное имя хоста для проверки переноса текста'
+
+const LONG_HOST = {
+  ...UP_HOST,
+  id: 105,
+  sla_id: 105,
+  name: LONG_HOST_NAME,
+  description: 'Monitoring long host name availability',
+  status: 'unknown',
+  status_code: null,
+  ip: '10.10.0.105',
+  source: 'GE1/0/5',
+  response_ms: null,
+  availability_24h: buckets([
+    ...Array.from({ length: 12 }, () => null),
+    'up',
+    'up',
+    'up',
+    'up',
+    'up',
+    'down',
+    'up',
+    'up',
+    'up',
+    'up',
+    'up',
+    'up',
+  ]),
+}
+
 const LATENCY_RANGE_SECONDS: Record<string, number> = {
   '1h': 60 * 60,
   '6h': 6 * 60 * 60,
@@ -230,13 +262,15 @@ function buildLatencyPayload(hostId: number, range: string) {
   const host =
     hostId === 101
       ? UP_HOST
-      : hostId === 102
-        ? mode === 'new-host'
-          ? NEW_HOST
-          : mode === 'disabled-monitoring'
-            ? DISABLED_HOST
-            : DOWN_HOST
-        : UP_HOST
+      : hostId === 105
+        ? LONG_HOST
+        : hostId === 102
+          ? mode === 'new-host'
+            ? NEW_HOST
+            : mode === 'disabled-monitoring'
+              ? DISABLED_HOST
+              : DOWN_HOST
+          : UP_HOST
   const empty = latencyMode === 'empty' || (mode === 'new-host' && hostId === 102)
   const sparse = latencyMode === 'sparse'
   const hasFailure = !empty && !sparse && range !== '6h'
@@ -323,15 +357,25 @@ function buildPayload(scale: AvailabilityScale = '5m') {
   const now = Date.now()
   const lastSuccess = now - 5_000
   const address = mode === 'router-missing' ? '' : '192.168.10.20'
-  const hasHosts = ['ok', 'multi', 'stale', 'new-host', 'scanner-error', 'disabled-monitoring'].includes(mode)
+  const hasHosts = [
+    'ok',
+    'multi',
+    'stale',
+    'new-host',
+    'scanner-error',
+    'disabled-monitoring',
+    'long-name',
+  ].includes(mode)
   const hasCollectorSuccess = hasHosts || ['no-tests', 'scanner-empty-error'].includes(mode)
   const hasScannerSuccess = hasCollectorSuccess
   const baseTestIds =
     mode === 'multi' || mode === 'new-host' || mode === 'disabled-monitoring'
       ? [101, 102]
-      : hasHosts
-        ? [101]
-        : []
+      : mode === 'long-name'
+        ? [101, 105]
+        : hasHosts
+          ? [101]
+          : []
   const testIds = [
     ...baseTestIds,
     ...createdHosts
@@ -345,10 +389,11 @@ function buildPayload(scale: AvailabilityScale = '5m') {
           NEW_HOST,
         ]
       : [
-        { ...UP_HOST, response_ms: Number((UP_HOST.response_ms + tick * 1.1).toFixed(2)) },
-        ...(mode === 'multi' ? [DOWN_HOST] : []),
-        ...(mode === 'disabled-monitoring' ? [DISABLED_HOST] : []),
-      ]
+          { ...UP_HOST, response_ms: Number((UP_HOST.response_ms + tick * 1.1).toFixed(2)) },
+          ...(mode === 'multi' ? [DOWN_HOST] : []),
+          ...(mode === 'disabled-monitoring' ? [DISABLED_HOST] : []),
+          ...(mode === 'long-name' ? [LONG_HOST] : []),
+        ]
     : []
   rawHosts.push(...createdHosts)
   const activeRawHosts = rawHosts.filter((host) => !dismissedHostIds.has(host.id))
@@ -842,6 +887,83 @@ test.describe('Хосты — доступность по IP SLA', () => {
     await refreshHosts(page)
     await expect(row.locator('.host-response')).toHaveText('47,9')
     await expect(page.locator('.hosts-inline-error')).toHaveCount(0)
+  })
+
+  test('длинное имя переносится в первой колонке до 210px и не сжимает шкалу доступности', async ({
+    page,
+  }) => {
+    mode = 'long-name'
+    await goToHosts(page)
+    const table = page.locator('.hosts-table')
+    const longRow = page.locator('.host-row[data-host-id="105"]')
+    const normalRow = page.locator('.host-row[data-host-id="101"]')
+    const longName = longRow.locator('.host-name')
+
+    await expect(table).toBeVisible()
+    await expect(longName).toHaveText(LONG_HOST_NAME)
+    await expect(longRow.locator('.host-id')).toHaveText('sla 105')
+
+    const layout = await page.evaluate(() => {
+      const table = document.querySelector('.hosts-table') as HTMLTableElement
+      const wrap = table.parentElement as HTMLElement
+      const measureRow = (id: string) => {
+        const row = document.querySelector(`.host-row[data-host-id="${id}"]`) as HTMLElement
+        const firstCell = row.querySelector('td') as HTMLElement
+        const name = row.querySelector('.host-name') as HTMLElement
+        const availabilityCell = row.querySelector('.host-availability-cell') as HTMLElement
+        const bars = row.querySelector('.availability-bars') as HTMLElement
+        const nameStyle = getComputedStyle(name)
+        const textRange = document.createRange()
+        textRange.selectNodeContents(name)
+        const textRects = [...textRange.getClientRects()]
+        return {
+          firstCellWidth: firstCell.getBoundingClientRect().width,
+          firstCellRight: firstCell.getBoundingClientRect().right,
+          nameRight: Math.max(...textRects.map((rect) => rect.right)),
+          nameHeight: name.getBoundingClientRect().height,
+          lineHeight: Number.parseFloat(nameStyle.lineHeight),
+          whiteSpace: nameStyle.whiteSpace,
+          overflowWrap: nameStyle.overflowWrap,
+          availabilityCellWidth: availabilityCell.getBoundingClientRect().width,
+          barsWidth: bars.getBoundingClientRect().width,
+          barWidths: [...row.querySelectorAll('.availability-hour')].map(
+            (bar) => bar.getBoundingClientRect().width,
+          ),
+        }
+      }
+      return {
+        tableWidth: table.getBoundingClientRect().width,
+        wrapWidth: wrap.getBoundingClientRect().width,
+        tableScrollWidth: table.scrollWidth,
+        wrapScrollWidth: wrap.scrollWidth,
+        availabilityHeaderWidth: (
+          table.querySelector('th.col-availability') as HTMLElement
+        ).getBoundingClientRect().width,
+        long: measureRow('105'),
+        normal: measureRow('101'),
+      }
+    })
+
+    expect(layout.tableWidth).toBeLessThanOrEqual(layout.wrapWidth + 1)
+    expect(layout.tableScrollWidth).toBeLessThanOrEqual(layout.wrapScrollWidth + 1)
+
+    expect(layout.long.firstCellWidth).toBeLessThanOrEqual(210.5)
+    expect(layout.long.firstCellWidth).toBeCloseTo(layout.normal.firstCellWidth, 1)
+    expect(layout.long.whiteSpace).toBe('normal')
+    expect(layout.long.overflowWrap).toBe('anywhere')
+    expect(layout.long.nameHeight).toBeGreaterThan(layout.long.lineHeight * 2)
+    expect(layout.long.nameRight).toBeLessThanOrEqual(layout.long.firstCellRight)
+
+    expect(layout.long.availabilityCellWidth).toBeCloseTo(310, 1)
+    expect(layout.long.availabilityCellWidth).toBeCloseTo(layout.normal.availabilityCellWidth, 2)
+    expect(layout.availabilityHeaderWidth).toBeCloseTo(layout.long.availabilityCellWidth, 2)
+    expect(layout.long.barsWidth).toBeCloseTo(layout.normal.barsWidth, 2)
+    const allBarWidths = [...layout.long.barWidths, ...layout.normal.barWidths]
+    expect(allBarWidths).toHaveLength(48)
+    expect(Math.max(...allBarWidths) - Math.min(...allBarWidths)).toBeLessThan(0.02)
+
+    await expect(normalRow.locator('.host-name')).toHaveText('Ростов')
+    await screenshot(page, 'hosts-long-name')
   })
 
   test('переключает масштаб индикации доступности и обновляет заголовки и подсказки', async ({

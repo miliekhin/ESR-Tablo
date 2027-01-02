@@ -125,6 +125,25 @@ def decode_destination(value) -> str:
         raise IpslaError("invalid_response", "IP SLA тест вернул некорректный IP-адрес.") from exc
 
 
+def decode_description(value) -> str:
+    """Декодирует OctetString описания IP SLA в текст, включая кириллицу UTF-8."""
+
+    if value is None or _binding_missing(value):
+        return ""
+    try:
+        raw = value.asOctets()
+    except (AttributeError, TypeError):
+        raw = None
+    if isinstance(raw, bytes):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = str(value.prettyPrint()) if hasattr(value, "prettyPrint") else raw.decode("latin-1")
+    else:
+        text = str(value)
+    return "".join(character for character in text if character.isprintable()).strip()[:255]
+
+
 def derive_host_name(description: str, test_id: int) -> str:
     """«Monitoring Rostov availability» → «Rostov» без жёсткого словаря имён."""
 
@@ -414,11 +433,7 @@ async def _scan_ipsla_config(
             except IpslaError as exc:
                 raise IpslaError(exc.reason, exc.detail, stage=STAGE_CONFIG) from exc
             description_value = descriptions.get(test_id)
-            description = (
-                ""
-                if description_value is None or _binding_missing(description_value)
-                else description_value.prettyPrint().strip()[:255]
-            )
+            description = decode_description(description_value)
             source_if_index = _optional_if_index(if_indices.get(test_id))
             source_interface = ""
             if source_if_index is not None:
@@ -483,7 +498,7 @@ async def _collect_ipsla(
                 stage=STAGE_CONFIG,
             )
         destination = decode_destination(destination_value)
-        description = description_value.prettyPrint().strip()[:255]
+        description = decode_description(description_value)
         if _binding_missing(if_index_value):
             source_if_index: int | None = None
         else:
