@@ -266,6 +266,14 @@ test.describe('Маршруты', () => {
     await expect(page.locator('.routes-table tbody tr')).toHaveCount(7)
     await expect(page.locator('.routes-table thead th')).toHaveCount(10)
     await expect(page.locator('.routes-table thead')).toContainText('Действия')
+    const headerActions = page.locator('.page-actions')
+    await expect(headerActions.getByRole('button')).toHaveCount(1)
+    await expect(
+      headerActions.getByRole('button', { name: 'Обновить', exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: 'Синхронизировать', exact: true }),
+    ).toHaveCount(0)
     const table = page.locator('.routes-table tbody')
     await expect(table).toContainText('0.0.0.0/0')
     await expect(table).toContainText('172.18.1.0/30')
@@ -344,6 +352,40 @@ test.describe('Маршруты', () => {
     await screenshot(page, 'routes-mobile')
   })
 
+  test('переносит длинное описание по словам в первой колонке', async ({ page }) => {
+    const longDescription =
+      'Основной маршрут в интернет через резервного провайдера для офисов и удалённых сотрудников'
+    const routes = ROUTES.map((route) =>
+      route.id === 1 ? { ...route, description: longDescription } : route,
+    )
+    await mockRoutes(page, () => payload({ routes }))
+    await openRoutes(page)
+
+    const description = page.locator('.routes-table tbody tr').first().locator('.route-description')
+    await expect(description).toHaveText(longDescription)
+    const layout = await description.evaluate((element) => {
+      const style = getComputedStyle(element)
+      const range = document.createRange()
+      range.selectNodeContents(element)
+      const lines = new Set(
+        Array.from(range.getClientRects()).map((rect) => Math.round(rect.top)),
+      ).size
+      return {
+        whiteSpace: style.whiteSpace,
+        overflowWrap: style.overflowWrap,
+        wordBreak: style.wordBreak,
+        lines,
+        scrollWidth: element.scrollWidth,
+        clientWidth: element.clientWidth,
+      }
+    })
+    expect(layout.whiteSpace).toBe('normal')
+    expect(layout.overflowWrap).toBe('break-word')
+    expect(layout.wordBreak).toBe('normal')
+    expect(layout.lines).toBeGreaterThan(1)
+    expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1)
+  })
+
   test('сортирует таблицу по столбцам и показывает направление сортировки', async ({ page }) => {
     await mockRoutes(page, () => payload())
     await openRoutes(page)
@@ -416,21 +458,30 @@ test.describe('Маршруты', () => {
     await expect(page.locator('.routes-table tbody tr')).toHaveCount(7)
   })
 
-  test('сохраняет маршруты при ошибке фонового обновления и обновляет снимок по кнопке', async ({
-    page,
-  }) => {
-    let call = 0
-    const mock = await mockRoutes(page, () => {
-      call += 1
-      return payload({}, call === 1 ? {} : { stale: true })
-    })
+  test('кнопка «Обновить» в шапке синхронизирует конфигурацию роутера', async ({ page }) => {
+    const mock = await mockRoutes(
+      page,
+      () => payload(),
+      () => payload({}, { added_count: 1, removed_count: 0 }),
+    )
     await openRoutes(page)
-    await expect(page.getByText('Маршруты актуальны')).toBeVisible()
 
-    await page.getByRole('button', { name: 'Обновить данные о маршрутах', exact: true }).click()
-    await expect.poll(() => mock.overviewCalls()).toBeGreaterThanOrEqual(2)
-    await expect(page.getByText('Данные о маршрутах устарели')).toBeVisible()
-    await expect(page.locator('.routes-table tbody tr')).toHaveCount(7)
+    const headerActions = page.locator('.page-actions')
+    await expect(headerActions.getByRole('button')).toHaveCount(1)
+    const button = headerActions.getByRole('button', { name: 'Обновить', exact: true })
+    await expect(button).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: 'Синхронизировать', exact: true }),
+    ).toHaveCount(0)
+    const overviewBefore = mock.overviewCalls()
+
+    await button.click()
+    await expect(
+      page.getByText('Маршруты синхронизированы. Найдено маршрутов: 7.'),
+    ).toBeVisible()
+    expect(mock.syncCalls()).toBe(1)
+    expect(mock.overviewCalls()).toBe(overviewBefore)
+    await expect(button).toContainText('Обновить')
   })
 
   test('администратор синхронизирует маршруты и видит обновлённую таблицу', async ({ page }) => {
@@ -455,7 +506,7 @@ test.describe('Маршруты', () => {
     await openRoutes(page)
     await expect(page.getByRole('heading', { name: 'Маршруты ещё не загружены' })).toBeVisible()
 
-    const button = page.getByRole('button', { name: 'Синхронизировать', exact: true })
+    const button = page.getByRole('button', { name: 'Обновить', exact: true })
     await button.click()
     await expect(page.getByText('Маршруты синхронизированы. Найдено маршрутов: 2.')).toBeVisible()
     expect(mock.syncCalls()).toBe(1)
@@ -492,9 +543,30 @@ test.describe('Маршруты', () => {
       page.getByRole('button', { name: 'Удалить статический маршрут 172.18.1.0/30' }),
     ).toHaveCount(0)
 
-    await page
-      .getByRole('button', { name: 'Редактировать описание маршрута 0.0.0.0/0' })
-      .click()
+    const editButton = page.getByRole('button', {
+      name: 'Редактировать описание маршрута 0.0.0.0/0',
+    })
+    const placement = await editButton.evaluate((button) => {
+      const cell = button.closest('td')!
+      const row = cell.parentElement!
+      const actionCell = row.querySelector('.route-actions-cell')
+      const cellRect = cell.getBoundingClientRect()
+      const buttonRect = button.getBoundingClientRect()
+      return {
+        isFirstCell: cell === row.querySelector('td'),
+        inActionCell: actionCell?.contains(button) ?? false,
+        actionEditButtons:
+          actionCell?.querySelectorAll('button[aria-label^="Редактировать описание"]').length ?? 0,
+        rightGap: cellRect.right - buttonRect.right,
+      }
+    })
+    expect(placement.isFirstCell).toBe(true)
+    expect(placement.inActionCell).toBe(false)
+    expect(placement.actionEditButtons).toBe(0)
+    expect(placement.rightGap).toBeGreaterThanOrEqual(0)
+    expect(placement.rightGap).toBeLessThanOrEqual(30)
+
+    await editButton.click()
     const dialog = page.getByRole('dialog', { name: 'Описание маршрута' })
     await expect(dialog).toBeVisible()
     const input = dialog.locator('#route-description')

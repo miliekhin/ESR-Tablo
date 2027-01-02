@@ -55,9 +55,6 @@ let controller: AbortController | null = null
 
 const loading = computed(() => activeRequest.value !== null)
 const syncing = computed(() => activeRequest.value === 'sync')
-const showRefreshing = computed(
-  () => activeRequest.value === 'refresh' || activeRequest.value === 'poll',
-)
 const routes = computed(() => data.value?.routes ?? [])
 const hasAutoSync = computed(() => data.value?.scanner?.auto_sync_enabled ?? false)
 
@@ -346,7 +343,7 @@ const emptyState = computed<{
       title: 'Не удалось получить маршруты',
       detail: reasonMessage(scanner.reason),
       action: 'sync',
-      actionLabel: auth.isAdmin ? 'Синхронизировать' : 'Обновить',
+      actionLabel: 'Обновить',
     }
   }
   if (scanner.status === 'ok') {
@@ -368,7 +365,7 @@ const emptyState = computed<{
       ? 'Данные появятся после ближайшей автоматической синхронизации с роутером.'
       : 'Автосинхронизация отключена. Запустите синхронизацию, чтобы прочитать маршруты с роутера.',
     action: 'sync',
-    actionLabel: auth.isAdmin ? 'Синхронизировать' : 'Обновить',
+    actionLabel: 'Обновить',
   }
 })
 
@@ -658,17 +655,6 @@ onBeforeUnmount(() => {
     >
       <template #actions>
         <button
-          type="button"
-          class="btn btn-secondary refresh-button"
-          aria-label="Обновить данные о маршрутах"
-          :disabled="loading"
-          @click="refreshNow"
-        >
-          <span v-if="loading" class="spinner spinner-sm" aria-hidden="true"></span>
-          <AppIcon v-else name="refresh" :size="17" />
-          <span>{{ showRefreshing ? 'Обновляем…' : 'Обновить' }}</span>
-        </button>
-        <button
           v-if="auth.isAdmin && data?.router_address && routes.length"
           type="button"
           class="btn btn-primary sync-button"
@@ -677,7 +663,7 @@ onBeforeUnmount(() => {
         >
           <span v-if="syncing" class="spinner spinner-sm" aria-hidden="true"></span>
           <AppIcon v-else name="refresh" :size="17" />
-          <span>{{ syncing ? 'Синхронизируем…' : 'Синхронизировать' }}</span>
+          <span>{{ syncing ? 'Обновляем…' : 'Обновить' }}</span>
         </button>
       </template>
     </PageHeader>
@@ -819,16 +805,25 @@ onBeforeUnmount(() => {
             <tbody>
               <tr v-for="route in sortedRoutes" :key="route.id">
                 <td class="route-destination-cell">
-                  <span class="route-destination">
-                    <span class="family-tag">{{ route.address_family === 'ipv6' ? 'IPv6' : 'IPv4' }}</span>
-                    <span class="mono route-destination-value">{{ route.destination }}</span>
-                  </span>
+                  <div class="route-destination-head">
+                    <span class="route-destination">
+                      <span class="family-tag">{{ route.address_family === 'ipv6' ? 'IPv6' : 'IPv4' }}</span>
+                      <span class="mono route-destination-value">{{ route.destination }}</span>
+                    </span>
+                    <button
+                      v-if="auth.isAdmin && route.is_static"
+                      type="button"
+                      class="route-action-button route-description-edit-button"
+                      :aria-label="`Редактировать описание маршрута ${route.destination}`"
+                      :title="route.description ? 'Редактировать описание' : 'Добавить описание'"
+                      :disabled="savingDescription || deletingRoute"
+                      @click="openDescriptionEditor(route)"
+                    >
+                      <AppIcon name="edit" :size="15" />
+                    </button>
+                  </div>
                   <code class="route-raw" :title="route.raw">{{ route.raw }}</code>
-                  <p
-                    v-if="route.description"
-                    class="route-description"
-                    :title="route.description"
-                  >
+                  <p v-if="route.description" class="route-description">
                     {{ route.description }}
                   </p>
                   <span v-if="route.vrf" class="extra-chip route-vrf">VRF {{ route.vrf }}</span>
@@ -861,16 +856,6 @@ onBeforeUnmount(() => {
                 </td>
                 <td v-if="auth.isAdmin" class="route-actions-cell">
                   <div v-if="route.is_static" class="route-row-actions">
-                    <button
-                      type="button"
-                      class="route-action-button"
-                      :aria-label="`Редактировать описание маршрута ${route.destination}`"
-                      :title="route.description ? 'Редактировать описание' : 'Добавить описание'"
-                      :disabled="savingDescription || deletingRoute"
-                      @click="openDescriptionEditor(route)"
-                    >
-                      <AppIcon name="edit" :size="15" />
-                    </button>
                     <button
                       type="button"
                       class="route-action-button is-danger"
@@ -1061,7 +1046,6 @@ onBeforeUnmount(() => {
   font-family: var(--font-mono);
 }
 
-.refresh-button,
 .sync-button {
   min-width: 145px;
 }
@@ -1462,11 +1446,26 @@ onBeforeUnmount(() => {
   min-width: 220px;
 }
 
+.route-destination-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .route-destination {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   flex-wrap: wrap;
   gap: 7px;
+  min-width: 0;
+}
+
+.route-description-edit-button {
+  flex: none;
+  margin-top: -3px;
+  margin-right: -2px;
 }
 
 .route-destination-value {
@@ -1489,15 +1488,15 @@ onBeforeUnmount(() => {
 }
 
 .route-description {
-  max-width: 260px;
+  max-width: 100%;
   margin-top: 5px;
-  overflow: hidden;
   color: var(--text-2);
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
+  white-space: normal;
+  word-break: normal;
 }
 
 .mono {
