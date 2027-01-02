@@ -1416,7 +1416,7 @@ onBeforeUnmount(() => {
 }
 
 .hosts-table th {
-  padding: 12px 18px;
+  padding: 10px 18px;
   background: var(--surface-2);
   color: var(--text-3);
   font-size: 10.5px;
@@ -1439,7 +1439,7 @@ onBeforeUnmount(() => {
 }
 
 .hosts-table td {
-  padding: 17px 18px;
+  padding: 15px 18px;
   border-top: 1px solid var(--border);
   color: var(--text-2);
   font-size: 13px;

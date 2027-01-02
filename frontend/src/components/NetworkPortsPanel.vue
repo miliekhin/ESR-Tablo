@@ -1035,7 +1035,7 @@ watch(
   grid-template-columns: var(--ports-columns);
   align-items: center;
   column-gap: 8px;
-  padding: 9px 16px;
+  padding: 7px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text-3);
@@ -1063,7 +1063,7 @@ watch(
   grid-template-columns: var(--ports-columns);
   align-items: center;
   column-gap: 8px;
-  padding: 10px 16px;
+  padding: 8px 16px;
   transition: background-color var(--dur) var(--ease);
 }
 

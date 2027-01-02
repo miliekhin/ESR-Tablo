@@ -937,7 +937,7 @@ onBeforeUnmount(() => {
 }
 
 .tunnels-table th {
-  padding: 12px 14px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text-3);
@@ -950,7 +950,7 @@ onBeforeUnmount(() => {
 }
 
 .tunnels-table td {
-  padding: 13px 14px;
+  padding: 11px 14px;
   border-bottom: 1px solid var(--border-soft);
   color: var(--text-2);
   font-size: 12.5px;

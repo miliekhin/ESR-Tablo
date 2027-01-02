@@ -1044,7 +1044,7 @@ onBeforeUnmount(() => {
 }
 
 .users-table th {
-  padding: 12px 14px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
   color: var(--text-3);
   font-size: 10.5px;
@@ -1066,7 +1066,7 @@ onBeforeUnmount(() => {
 }
 
 .users-table td {
-  padding: 14px;
+  padding: 12px;
   border-bottom: 1px solid var(--border);
   color: var(--text-2);
   font-size: 13px;

@@ -910,7 +910,7 @@ watch(
 }
 
 .nhrp-table th {
-  padding: 10px 12px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text-3);
@@ -924,7 +924,7 @@ watch(
 }
 
 .nhrp-table td {
-  padding: 13px 12px;
+  padding: 11px 12px;
   border-bottom: 1px solid var(--border);
   color: var(--text-2);
   font-size: 12.5px;

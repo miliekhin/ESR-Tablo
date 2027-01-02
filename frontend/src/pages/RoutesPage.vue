@@ -1314,7 +1314,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   width: 100%;
-  padding: 12px 8px;
+  padding: 10px 8px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -1378,7 +1378,7 @@ onBeforeUnmount(() => {
 
 .routes-table th.route-col-actions {
   width: 88px;
-  padding: 12px 8px;
+  padding: 10px 8px;
   text-align: left;
 }
 
@@ -1442,7 +1442,7 @@ onBeforeUnmount(() => {
 }
 
 .routes-table td {
-  padding: 12px 8px;
+  padding: 10px 8px;
   border-bottom: 1px solid var(--border-soft);
   color: var(--text-2);
   font-size: 12.5px;
